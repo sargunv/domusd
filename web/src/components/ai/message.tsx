@@ -1,14 +1,14 @@
-import { Bot, CircleAlert, RotateCw } from "lucide-react";
+import { CircleAlert, RotateCw } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
 
 import "streamdown/styles.css";
 
 import { formatClock, formatTimestamp } from "../../lib/time";
+import { Button } from "../../ui/button";
 import { cx } from "../../ui/cx";
-import { Key } from "../../ui/key";
 
-/** One turn in a conversation, from the person or the agent. */
+/** One turn in a conversation, from the person or the steward. */
 export function Message({
   from,
   children,
@@ -24,42 +24,12 @@ export function Message({
       className={cx(
         from === "user"
           ? "flex flex-col items-end gap-1"
-          : "grid grid-cols-[minmax(0,1fr)] gap-x-3 sm:grid-cols-[2rem_minmax(0,1fr)]",
+          : "flex min-w-0 flex-col gap-2.5",
         className,
       )}
     >
       {children}
     </article>
-  );
-}
-
-/** The agent's mark beside its turns. Its lamp glows while it works. */
-export function MessageAvatar({ busy = false }: { busy?: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className="cap relative hidden size-8 shrink-0 items-center justify-center rounded-[9px] sm:flex"
-    >
-      <Bot className="size-4 text-ink-2" strokeWidth={1.75} />
-      {busy && (
-        <span className="lamp-lit animate-converge absolute -top-0.5 -right-0.5 size-2 rounded-full" />
-      )}
-    </span>
-  );
-}
-
-/** The column holding an agent turn's reasoning, tools and reply. */
-export function MessageContent({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={cx("flex min-w-0 flex-col gap-3", className)}>
-      {children}
-    </div>
   );
 }
 
@@ -74,8 +44,8 @@ export function MessageMeta({
   children?: ReactNode;
 }) {
   return (
-    <p className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="text-sm font-semibold text-ink-2 capitalize">
+    <p className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="text-[12.5px] font-semibold text-ink capitalize">
         {author}
       </span>
       {at !== undefined && <MessageTime iso={at} />}
@@ -89,7 +59,7 @@ export function MessageTime({ iso }: { iso: string }) {
     <time
       dateTime={iso}
       title={formatTimestamp(iso)}
-      className="text-xs text-ink-3 tabular-nums"
+      className="text-[11.5px] text-ink-3 tabular-nums"
     >
       {formatClock(iso)}
     </time>
@@ -110,14 +80,14 @@ export function UserBubble({
     <>
       <div
         className={cx(
-          "cap max-w-[min(40rem,88%)] rounded-[16px] rounded-br-[5px] px-4 py-2.5 leading-relaxed break-words whitespace-pre-wrap text-ink",
+          "max-w-[min(38rem,88%)] rounded-[10px] rounded-br-[3px] bg-subtle px-3.5 py-2 text-[15px] leading-relaxed break-words whitespace-pre-wrap text-ink",
           pending && "opacity-70",
         )}
       >
         {children}
       </div>
       {pending ? (
-        <span className="text-xs text-ink-3">Sending…</span>
+        <span className="text-[11.5px] text-ink-3">Sending…</span>
       ) : (
         at !== undefined && <MessageTime iso={at} />
       )}
@@ -126,8 +96,9 @@ export function UserBubble({
 }
 
 /**
- * Markdown from the agent, rendered as it streams. Unterminated syntax such
- * as an open code fence or a half-written table renders sensibly mid-stream.
+ * Markdown from the steward. Unterminated syntax such as an open code fence
+ * or a half-written table renders sensibly mid-stream. Pacing is handled by
+ * the caller, so no per-token animation runs here.
  */
 export const MessageResponse = memo(function MessageResponse({
   children,
@@ -149,8 +120,7 @@ export const MessageResponse = memo(function MessageResponse({
       )}
       mode={streaming ? "streaming" : "static"}
       isAnimating={streaming}
-      animated={streaming ? { animation: "fadeIn", duration: 160 } : false}
-      caret={streaming && !muted ? "block" : undefined}
+      animated={false}
       controls={{
         code: { copy: true, download: false },
         table: { copy: true, download: false, fullscreen: true },
@@ -165,7 +135,7 @@ export const MessageResponse = memo(function MessageResponse({
 
 /** A run that ended in an error, with a way to try again. */
 export function MessageError({
-  title = "The agent stopped before finishing",
+  title = "The steward stopped before finishing",
   message,
   onRetry,
   retrying = false,
@@ -178,25 +148,25 @@ export function MessageError({
   return (
     <div
       role="alert"
-      className="flex flex-col gap-3 rounded-[12px] border border-fault/40 bg-[color-mix(in_oklab,var(--fault)_8%,transparent)] p-3.5 sm:flex-row sm:items-start"
+      className="flex flex-col gap-2.5 rounded-[6px] border border-fault/30 bg-fault/5 p-3 sm:flex-row sm:items-start"
     >
-      <CircleAlert className="mt-0.5 size-5 shrink-0 text-fault" />
+      <CircleAlert className="mt-0.5 size-4 shrink-0 text-fault" />
       <div className="min-w-0 flex-1">
-        <p className="font-semibold text-ink">{title}</p>
-        <p className="mt-1 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink-2">
+        <p className="text-[13px] font-semibold text-ink">{title}</p>
+        <p className="mt-1 font-mono text-[12px] leading-relaxed break-words whitespace-pre-wrap text-ink-2">
           {message}
         </p>
       </div>
       {onRetry !== undefined && (
-        <Key
-          size="sm"
+        <Button
+          size="xs"
           onClick={onRetry}
           disabled={retrying}
           className="self-start"
         >
-          <RotateCw className="size-3.5" />
+          <RotateCw className="size-3" />
           Retry
-        </Key>
+        </Button>
       )}
     </div>
   );

@@ -1,16 +1,31 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ScrollText } from "lucide-react";
+import { useState } from "react";
 
 import type { KernelEvent } from "../lib/api";
 import { eventsQuery } from "../lib/queries";
 import { formatClock, formatTimestamp } from "../lib/time";
 import { bool, str, summarizeValue } from "../lib/traits";
 import { cx } from "../ui/cx";
-import { Lamp, type LampTone } from "../ui/lamp";
-import { Empty, ErrorState, Loading } from "../ui/state";
+import { Dot, type DotTone } from "../ui/dot";
+import { Segmented } from "../ui/segmented";
+import { ErrorState, Loading } from "../ui/state";
 
-type Described = { title: string; detail: string; tone: LampTone };
+/** What sort of event this is, for filtering the log. */
+export type EventCategory =
+  | "lease"
+  | "command"
+  | "report"
+  | "automation"
+  | "problem"
+  | "other";
+
+type Described = {
+  title: string;
+  detail: string;
+  tone: DotTone;
+  category: EventCategory;
+};
 
 function record(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -28,51 +43,59 @@ function describeEvent(payload: Record<string, unknown>): Described {
       return {
         title: "Reported",
         detail: `${summarizeValue(record(payload.value))} from ${str(payload, "driver") ?? "driver"}`,
-        tone: str(payload, "quality") === "ok" ? "steel" : "warn",
+        tone: str(payload, "quality") === "ok" ? "off" : "warn",
+        category: "report",
       };
     case "button_pressed":
       return {
         title: "Button pressed",
         detail: `${str(payload, "button_id") ?? "button"}: ${str(payload, "press") ?? "press"}`,
-        tone: "signal",
+        tone: "off",
+        category: "report",
       };
     case "lease_acquired":
       return {
         title: "Lease acquired",
         detail:
           `${owner} (${str(payload, "priority") ?? "?"}) wants ${desired}. ${str(payload, "reason") ?? ""}`.trim(),
-        tone: "lit",
+        tone: "accent",
+        category: "lease",
       };
     case "lease_released":
       return {
         title: "Lease released",
         detail: `${owner} released ${str(payload, "trait_kind") ?? "a trait"}`,
         tone: "off",
+        category: "lease",
       };
     case "lease_expired":
       return {
         title: "Lease expired",
         detail: `${owner}'s hold on ${str(payload, "trait_kind") ?? "a trait"} ran out`,
         tone: "off",
+        category: "lease",
       };
     case "command_emitted":
       return {
         title: bool(payload, "dry_run") ? "Command (dry run)" : "Command sent",
         detail: `${desired} via ${str(payload, "driver") ?? "driver"}`,
-        tone: "ok",
+        tone: bool(payload, "dry_run") ? "off" : "ok",
+        category: "command",
       };
     case "shadow_intent":
       return {
         title: "Shadow intent",
         detail:
           `${str(payload, "automation") ?? "An automation"} would set ${desired}. ${str(payload, "reason") ?? ""}`.trim(),
-        tone: "violet",
+        tone: "off",
+        category: "automation",
       };
     case "guardrail_denied":
       return {
         title: "Guardrail denied",
         detail: `${owner}: ${str(payload, "reason") ?? "denied"}`,
         tone: "fault",
+        category: "problem",
       };
     case "driver_health_changed": {
       const health = record(payload.health);
@@ -80,77 +103,96 @@ function describeEvent(payload: Record<string, unknown>): Described {
         title: "Driver health",
         detail: `${str(health, "driver") ?? "driver"} is ${(str(health, "status") ?? "unknown").replaceAll("_", " ")}`,
         tone: str(health, "status") === "healthy" ? "ok" : "warn",
+        category: str(health, "status") === "healthy" ? "report" : "problem",
       };
     }
     case "alert_emitted":
       return {
         title: str(payload, "title") ?? "Alert",
         detail: str(payload, "message") ?? "",
-        tone: str(payload, "severity") === "info" ? "signal" : "fault",
+        tone: str(payload, "severity") === "info" ? "off" : "fault",
+        category: str(payload, "severity") === "info" ? "other" : "problem",
       };
     default:
       return {
         title: type.replaceAll("_", " "),
         detail: "",
         tone: "off",
+        category: "other",
       };
   }
 }
 
 function EventRow({
   event,
+  described,
   showEntity,
 }: {
   event: KernelEvent;
+  described: Described;
   showEntity: boolean;
 }) {
-  const described = describeEvent(event.payload);
   const entityId = str(event.payload, "entity_id");
   return (
-    <li className="grid grid-cols-[4.75rem_1rem_1fr] items-baseline gap-2 py-2">
+    <li className="grid grid-cols-[auto_0.375rem_minmax(0,1fr)] items-start gap-x-2.5 py-1.5">
       <time
         dateTime={event.timestamp}
         title={formatTimestamp(event.timestamp)}
-        className="readout text-sm text-ink-2"
+        className="text-[12px] leading-[18px] whitespace-nowrap text-ink-3 tabular-nums"
       >
         {formatClock(event.timestamp)}
       </time>
-      <Lamp tone={described.tone} size="sm" className="self-center" />
-      <div className="min-w-0">
-        <p className="text-[15px]">
-          <span className="font-semibold">{described.title}</span>
-          {showEntity && entityId && (
-            <>
-              {" on "}
-              <Link
-                to="/entities/$id"
-                params={{ id: entityId }}
-                className="font-medium text-signal hover:underline"
-              >
-                {entityId}
-              </Link>
-            </>
-          )}
-        </p>
-        {described.detail && (
-          <p className="text-sm break-words text-ink-2">{described.detail}</p>
+      <Dot tone={described.tone} size="sm" className="mt-[6px]" />
+      <p className="min-w-0 text-[13px] leading-[18px]">
+        <span className="font-medium text-ink">{described.title}</span>
+        {showEntity && entityId && (
+          <>
+            {" "}
+            <Link
+              to="/entities/$id"
+              params={{ id: entityId }}
+              className="font-mono text-[12px] text-focus hover:underline"
+            >
+              {entityId}
+            </Link>
+          </>
         )}
-      </div>
+        {described.detail && (
+          <span className="block break-words text-[12.5px] text-ink-2">
+            {described.detail}
+          </span>
+        )}
+      </p>
     </li>
   );
 }
 
-/** Recent kernel events, newest first. */
+const FILTERS: readonly { value: EventCategory | "all"; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "lease", label: "Leases" },
+  { value: "command", label: "Commands" },
+  { value: "report", label: "Reports" },
+  { value: "automation", label: "Automations" },
+  { value: "problem", label: "Problems" },
+];
+
+/**
+ * Recent kernel events, newest first. With `filterable`, a compact bar above
+ * narrows them to one kind.
+ */
 export function EventLog({
   entityId,
   limit = 50,
+  filterable = false,
   className,
 }: {
   entityId?: string;
   limit?: number;
+  filterable?: boolean;
   className?: string;
 }) {
   const events = useQuery(eventsQuery(entityId, limit));
+  const [filter, setFilter] = useState<EventCategory | "all">("all");
   if (events.isPending) {
     return <Loading rows={4} label="Loading events" />;
   }
@@ -163,21 +205,54 @@ export function EventLog({
       />
     );
   }
-  const list = [...events.data.events].sort((a, b) =>
-    b.timestamp.localeCompare(a.timestamp),
-  );
+  const list = [...events.data.events]
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+    .map((event) => ({ event, described: describeEvent(event.payload) }));
   if (list.length === 0) {
     return (
-      <Empty icon={<ScrollText />} title="No events yet">
-        Events appear here as drivers report state and leases change.
-      </Empty>
+      <p className="py-2 text-[12.5px] text-ink-3">
+        No events yet. They appear as drivers report state and leases change.
+      </p>
     );
   }
+  const count = (category: EventCategory | "all") =>
+    category === "all"
+      ? list.length
+      : list.filter((item) => item.described.category === category).length;
+  const shown =
+    filter === "all"
+      ? list
+      : list.filter((item) => item.described.category === filter);
   return (
-    <ol className={cx("divide-y divide-rule", className)}>
-      {list.map((event) => (
-        <EventRow key={event.id} event={event} showEntity={!entityId} />
-      ))}
-    </ol>
+    <div className={cx("grid gap-1", className)}>
+      {filterable && (
+        <div className="no-scrollbar -mx-1 overflow-x-auto px-1 pb-1">
+          <Segmented
+            label="Event type"
+            value={filter}
+            onValueChange={setFilter}
+            options={FILTERS.filter(
+              (option) => option.value === "all" || count(option.value) > 0,
+            ).map((option) => ({ ...option, count: count(option.value) }))}
+          />
+        </div>
+      )}
+      {shown.length === 0 ? (
+        <p className="py-2 text-[12.5px] text-ink-3">
+          No events of this kind in the last {list.length}.
+        </p>
+      ) : (
+        <ol className="divide-y divide-line">
+          {shown.map(({ event, described }) => (
+            <EventRow
+              key={event.id}
+              event={event}
+              described={described}
+              showEntity={!entityId}
+            />
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }

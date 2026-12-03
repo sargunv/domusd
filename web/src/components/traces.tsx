@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Waypoints } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useMemo } from "react";
 
 import type { TraceSpan } from "../lib/api";
@@ -12,8 +12,8 @@ import {
   useNow,
 } from "../lib/time";
 import { cx } from "../ui/cx";
-import { Lamp } from "../ui/lamp";
-import { Empty, ErrorState, Loading } from "../ui/state";
+import { Dot } from "../ui/dot";
+import { ErrorState, Loading } from "../ui/state";
 
 type Trace = {
   id: string;
@@ -93,60 +93,60 @@ function TraceView({ trace, now }: { trace: Trace; now: number }) {
   const total = Math.max(0.001, trace.end - trace.start);
   const entity = trace.spans.find(({ span }) => span.entity_id)?.span.entity_id;
   return (
-    <details className="group rounded-[12px] border border-rule open:bg-plate/60">
-      <summary className="flex cursor-pointer list-none items-center gap-3 rounded-[12px] px-3 py-2.5 hover:bg-cap/50 [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="size-4 shrink-0 text-ink-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-        <Lamp tone={trace.failed ? "fault" : "ok"} size="sm" />
-        <span className="min-w-0 flex-1 truncate font-semibold">
+    <details className="group border-b border-line last:border-b-0">
+      <summary className="flex h-9 cursor-pointer list-none items-center gap-2.5 text-[13px] hover:bg-subtle/60 [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+        <Dot tone={trace.failed ? "fault" : "ok"} size="sm" />
+        <span className="min-w-0 flex-1 truncate font-medium text-ink">
           {trace.root.name}
         </span>
         {entity && (
-          <span className="hidden truncate text-sm text-ink-2 sm:inline">
+          <span className="hidden max-w-[40%] truncate font-mono text-[11.5px] text-ink-3 sm:inline">
             {entity}
           </span>
         )}
-        <span className="readout text-sm text-ink-2">
+        <span className="w-16 shrink-0 text-right text-[12px] text-ink-2 tabular-nums">
           {formatDuration(Math.round(total * 1000))}
         </span>
         <time
-          className="w-24 text-right text-sm text-ink-3"
+          className="hidden w-24 shrink-0 text-right text-[12px] text-ink-3 sm:block"
           dateTime={trace.root.started_at}
           title={formatTimestamp(trace.root.started_at)}
         >
           {formatRelative(trace.root.started_at, now)}
         </time>
       </summary>
-      <ol className="grid gap-1 px-3 pt-1 pb-3">
+      <ol className="grid gap-1 pt-0.5 pb-2.5 pl-6">
         {trace.spans.map(({ span, depth }) => {
           const offset = (Date.parse(span.started_at) - trace.start) / total;
           const width = Math.max(0.01, span.duration_us / 1000 / total);
           return (
             <li
               key={span.span_id}
-              className="grid grid-cols-[minmax(0,1fr)_minmax(6rem,40%)] items-center gap-3 text-sm"
+              className="grid grid-cols-[minmax(0,1fr)_minmax(5rem,42%)] items-center gap-3 text-[12.5px]"
             >
               <div
                 className="flex min-w-0 items-center gap-2"
-                style={{ paddingLeft: `${depth * 14}px` }}
+                style={{ paddingLeft: `${depth * 12}px` }}
               >
-                <span className="truncate">{span.name}</span>
+                <span className="truncate text-ink-2">{span.name}</span>
                 {span.entity_id && (
                   <Link
                     to="/entities/$id"
                     params={{ id: span.entity_id }}
-                    className="truncate text-signal hover:underline"
+                    className="truncate font-mono text-[11.5px] text-focus hover:underline"
                   >
                     {span.entity_id}
                   </Link>
                 )}
               </div>
               <div
-                className="well relative h-4 rounded-[4px]"
+                className="relative h-2.5 rounded-[2px] bg-subtle"
                 title={`${span.status}, ${formatDuration(span.duration_us)}`}
               >
                 <div
                   className={cx(
-                    "absolute inset-y-0.5 rounded-[3px]",
+                    "absolute inset-y-0 rounded-[2px]",
                     isFailure(span.status) ? "bg-fault" : "bg-steel",
                   )}
                   style={{
@@ -191,13 +191,13 @@ export function TraceList({
   }
   if (grouped.length === 0) {
     return (
-      <Empty icon={<Waypoints />} title="No traces recorded">
-        Each command, lease and automation run leaves a trace here.
-      </Empty>
+      <p className="py-2 text-[12.5px] text-ink-3">
+        No traces yet. Each command, lease and automation run leaves one.
+      </p>
     );
   }
   return (
-    <div className="grid gap-2">
+    <div>
       {grouped.map((trace) => (
         <TraceView key={trace.id} trace={trace} now={now} />
       ))}

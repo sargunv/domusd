@@ -18,10 +18,14 @@ import {
 } from "./lib/queries";
 import { validateAgentSearch } from "./routes/agent-search";
 import { DashboardRoute } from "./routes/dashboard";
-import { EntitiesRoute, validateEntitiesSearch } from "./routes/entities";
+import {
+  DevicesIndex,
+  DevicesLayout,
+  validateEntitiesSearch,
+} from "./routes/entities";
 import { EntityRoute } from "./routes/entity";
 import { NotFound } from "./routes/not-found";
-import { SystemRoute } from "./routes/system";
+import { SystemRoute, validateSystemSearch } from "./routes/system";
 
 type Context = { queryClient: QueryClient };
 
@@ -40,6 +44,7 @@ const dashboardRoute = createRoute({
   component: DashboardRoute,
 });
 
+/** Devices: the list stays put while the inspector beside it changes. */
 const entitiesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/entities",
@@ -47,12 +52,18 @@ const entitiesRoute = createRoute({
   loader: ({ context }) => {
     void context.queryClient.prefetchQuery(entitiesQuery);
   },
-  component: EntitiesRoute,
+  component: DevicesLayout,
+});
+
+const entitiesIndexRoute = createRoute({
+  getParentRoute: () => entitiesRoute,
+  path: "/",
+  component: DevicesIndex,
 });
 
 const entityRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/entities/$id",
+  getParentRoute: () => entitiesRoute,
+  path: "$id",
   loader: ({ context, params }) => {
     void context.queryClient.prefetchQuery(entityQuery(params.id));
     void context.queryClient.prefetchQuery(explainQuery(params.id));
@@ -63,6 +74,7 @@ const entityRoute = createRoute({
 const systemRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/system",
+  validateSearch: validateSystemSearch,
   component: SystemRoute,
 });
 
@@ -84,8 +96,7 @@ const agentRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
-  entitiesRoute,
-  entityRoute,
+  entitiesRoute.addChildren([entitiesIndexRoute, entityRoute]),
   agentRoute,
   systemRoute,
 ]);
@@ -97,6 +108,8 @@ export function makeRouter(queryClient: QueryClient) {
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
     scrollRestoration: true,
+    // Views scroll inside the shell's main pane, not the window.
+    scrollToTopSelectors: ["#main"],
   });
 }
 

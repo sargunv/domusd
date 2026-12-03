@@ -1,27 +1,29 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { ArrowLeft, Layers, SlidersHorizontal } from "lucide-react";
-import { Tabs } from "radix-ui";
-import { useState } from "react";
+import { ChevronDown, ChevronLeft } from "lucide-react";
+import { Collapsible } from "radix-ui";
+import { useState, type ReactNode } from "react";
 
 import {
-  BrightnessControl,
-  ColorTempControl,
-  PowerControl,
-  VolumeControl,
+  BrightnessSlider,
+  ColorTempSlider,
+  PowerToggle,
+  VolumeSlider,
   type OverrideOptions,
 } from "../components/controls";
 import { EventLog } from "../components/events";
-import { ExplainStack } from "../components/explain";
-import { LeaseRow, ReleaseButton } from "../components/lease";
+import { Arbitration } from "../components/explain";
+import { ReleaseButton } from "../components/lease";
 import { TraceList } from "../components/traces";
-import { ApiError, type EntityView, type LeasePriority } from "../lib/api";
+import { ApiError, type EntityView } from "../lib/api";
+import { entityQuality, humanize } from "../lib/devices";
 import { WEB_OWNER } from "../lib/mutations";
 import { entitiesQuery, entityQuery, explainQuery } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
-import { priorityRank, summarizeValue, traitLabel } from "../lib/traits";
-import { Lamp } from "../ui/lamp";
-import { Plate } from "../ui/plate";
+import { summarizeValue, traitLabel } from "../lib/traits";
+import { Badge } from "../ui/badge";
+import { Dot } from "../ui/dot";
+import { Section } from "../ui/section";
 import { Segmented } from "../ui/segmented";
 import { Empty, ErrorState, Loading } from "../ui/state";
 
@@ -33,59 +35,76 @@ const QUALITY = {
   unavailable: { tone: "fault", text: "Unavailable" },
 } as const;
 
-function Observed({ entity }: { entity: EntityView }) {
+function BackLink() {
+  return (
+    <Link
+      to="/entities"
+      search={(prev) => prev}
+      className="-ml-1 inline-flex h-7 items-center gap-0.5 rounded-[5px] pr-2 text-[13px] font-medium text-ink-2 hover:text-ink lg:hidden"
+    >
+      <ChevronLeft className="size-4" />
+      Devices
+    </Link>
+  );
+}
+
+function Reported({ entity }: { entity: EntityView }) {
   const now = useNow(15_000);
   const kinds = [
     ...new Set([...entity.declared_traits, ...Object.keys(entity.observed)]),
   ];
   return (
-    <Plate title="Reported state">
-      <dl className="grid gap-px overflow-hidden rounded-[12px] sm:grid-cols-2">
+    <Section title="Reported state">
+      <dl className="divide-y divide-line">
         {kinds.map((kind) => {
           const obs = entity.observed[kind];
           return (
-            <div key={kind} className="well px-4 py-3">
-              <dt className="flex items-center justify-between gap-2 text-sm text-ink-2">
-                {traitLabel(kind)}
-                {obs && (
-                  <span className="flex items-center gap-1.5 text-xs">
-                    <Lamp tone={QUALITY[obs.quality].tone} size="sm" />
-                    {QUALITY[obs.quality].text}
-                  </span>
-                )}
-              </dt>
-              <dd>
-                <span className="readout block text-xl font-semibold">
-                  {obs ? summarizeValue(obs.value) : "No reading yet"}
-                </span>
-                {obs && (
-                  <span
-                    className="text-xs text-ink-3"
-                    title={`Last reported ${formatTimestamp(obs.last_reported)}`}
-                  >
-                    Changed {formatRelative(obs.last_changed, now)} via{" "}
-                    {obs.source_driver}
-                  </span>
-                )}
+            <div
+              key={kind}
+              className="grid grid-cols-[7.5rem_minmax(0,1fr)_auto] items-baseline gap-x-3 py-1.5"
+            >
+              <dt className="text-[12.5px] text-ink-3">{traitLabel(kind)}</dt>
+              <dd className="min-w-0 truncate text-[13px] font-medium text-ink tabular-nums">
+                {obs ? summarizeValue(obs.value) : "No reading yet"}
               </dd>
+              {obs ? (
+                <dd
+                  className="flex items-center gap-1.5 text-[11.5px] text-ink-3"
+                  title={`${QUALITY[obs.quality].text}. Last reported ${formatTimestamp(obs.last_reported)} by ${obs.source_driver}.`}
+                >
+                  <Dot tone={QUALITY[obs.quality].tone} size="sm" />
+                  {formatRelative(obs.last_changed, now)}
+                </dd>
+              ) : (
+                <dd />
+              )}
             </div>
           );
         })}
       </dl>
-    </Plate>
+    </Section>
   );
 }
 
 const TTLS = [
-  { value: "900", label: "15 min" },
-  { value: "3600", label: "1 hour" },
-  { value: "14400", label: "4 hours" },
+  { value: "900", label: "15m" },
+  { value: "3600", label: "1h" },
+  { value: "14400", label: "4h" },
   { value: "none", label: "Until released" },
 ] as const;
 
 type Ttl = (typeof TTLS)[number]["value"];
 
-function Override({ entity }: { entity: EntityView }) {
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid min-h-8 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-3">
+      <span className="text-[12.5px] text-ink-3">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+function Controls({ entity }: { entity: EntityView }) {
   const [priority, setPriority] = useState<"manual" | "safety">("manual");
   const [ttl, setTtl] = useState<Ttl>("3600");
   const options: OverrideOptions = {
@@ -105,17 +124,49 @@ function Override({ entity }: { entity: EntityView }) {
     traits.includes("dimmable") ||
     traits.includes("color_temp") ||
     traits.includes("media_player");
-
+  if (!controllable) {
+    return null;
+  }
   return (
-    <Plate
-      title="Override"
-      aside={<SlidersHorizontal className="size-4 text-ink-3" />}
+    <Section
+      title="Controls"
+      aside={mine[0] && <ReleaseButton lease={mine[0]} label={entity.name} />}
     >
-      {controllable ? (
-        <div className="grid gap-5">
-          <div className="grid gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm text-ink-2">Hold as</span>
+      <div className="grid gap-0.5">
+        {traits.includes("switchable") && (
+          <Field label="Power">
+            <PowerToggle entity={entity} options={options} />
+          </Field>
+        )}
+        {traits.includes("dimmable") && (
+          <Field label="Brightness">
+            <BrightnessSlider entity={entity} options={options} />
+          </Field>
+        )}
+        {traits.includes("color_temp") && (
+          <Field label="Color temp">
+            <ColorTempSlider entity={entity} options={options} />
+          </Field>
+        )}
+        {traits.includes("media_player") && (
+          <Field label="Volume">
+            <VolumeSlider entity={entity} options={options} />
+          </Field>
+        )}
+      </div>
+      <Collapsible.Root className="group/hold mt-2">
+        <Collapsible.Trigger className="-mx-1.5 inline-flex h-7 items-center gap-1.5 rounded-[5px] px-1.5 text-[12.5px] text-ink-2 hover:bg-subtle hover:text-ink">
+          <span className="text-ink-3">Hold as</span>
+          <span className="font-medium text-ink">
+            {priority === "safety" ? "Safety" : "Manual"}
+            {" · "}
+            {TTLS.find((item) => item.value === ttl)?.label}
+          </span>
+          <ChevronDown className="size-3.5 text-ink-3 transition-transform group-data-[state=open]/hold:rotate-180 motion-reduce:transition-none" />
+        </Collapsible.Trigger>
+        <Collapsible.Content className="disclose">
+          <div className="mt-1.5 grid gap-1.5 rounded-[6px] bg-bg p-2.5">
+            <Field label="Priority">
               <Segmented
                 label="Override priority"
                 value={priority}
@@ -125,102 +176,40 @@ function Override({ entity }: { entity: EntityView }) {
                   { value: "safety", label: "Safety" },
                 ]}
               />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm text-ink-2">For</span>
+            </Field>
+            <Field label="For">
               <Segmented
                 label="Override duration"
                 value={ttl}
                 onValueChange={setTtl}
                 options={TTLS}
               />
-            </div>
+            </Field>
+            <p className="text-[12px] leading-relaxed text-ink-3">
+              {priority === "safety"
+                ? "A safety hold outranks every automation, steward and manual lease."
+                : "A manual override outranks automations and the steward, but not safety holds."}{" "}
+              Guardrails may shorten it.
+            </p>
           </div>
-          <p className="text-sm text-ink-2">
-            {priority === "safety"
-              ? "A safety hold outranks every automation, agent and manual lease."
-              : "A manual override outranks automations and agents, but not safety holds."}{" "}
-            Guardrails may cap how long a hold can last.
-          </p>
-          <div className="grid gap-4">
-            {traits.includes("switchable") && (
-              <div className="flex items-center justify-between gap-4">
-                <span className="font-medium">Power</span>
-                <PowerControl entity={entity} options={options} />
-              </div>
-            )}
-            {traits.includes("dimmable") && (
-              <BrightnessControl entity={entity} options={options} />
-            )}
-            {traits.includes("color_temp") && (
-              <ColorTempControl entity={entity} options={options} />
-            )}
-            {traits.includes("media_player") && (
-              <VolumeControl entity={entity} options={options} />
-            )}
-          </div>
-          {mine.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-3">
-              <span className="text-sm text-ink-2">
-                You hold {mine.length}{" "}
-                {mine.length === 1 ? "override" : "overrides"} here.
-              </span>
-              {mine[0] && <ReleaseButton lease={mine[0]} label={entity.name} />}
-            </div>
-          )}
-        </div>
-      ) : (
-        <p className="text-sm text-ink-2">
-          This device only reports state; there's nothing to override.
-        </p>
-      )}
-    </Plate>
+        </Collapsible.Content>
+      </Collapsible.Root>
+    </Section>
   );
 }
 
-function Leases({ entity }: { entity: EntityView }) {
-  const leases = [...entity.active_leases].sort(
-    (a, b) => priorityRank(b.priority) - priorityRank(a.priority),
-  );
-  return (
-    <Plate
-      title="Active leases"
-      aside={<span className="tabular-nums">{leases.length}</span>}
-    >
-      {leases.length === 0 ? (
-        <p className="text-sm text-ink-2">
-          No one holds this device. Automations, agents or you can take it with
-          a lease.
-        </p>
-      ) : (
-        <div className="grid gap-2">
-          {leases.map((lease) => (
-            <LeaseRow key={lease.id} lease={lease} />
-          ))}
-        </div>
-      )}
-    </Plate>
-  );
-}
-
-function Explain({ id }: { id: string }) {
+function Leases({ id, count }: { id: string; count: number }) {
   const explain = useQuery(explainQuery(id));
   return (
-    <section aria-labelledby="explain-title" className="grid gap-3">
-      <div>
-        <h2
-          id="explain-title"
-          className="flex items-center gap-2 font-display text-2xl font-semibold"
-        >
-          <Layers className="size-5 text-ink-3" />
-          Why it's in this state
-        </h2>
-        <p className="text-sm text-ink-2">
-          Every lease on each trait, highest priority first. The top lease wins;
-          the rest wait their turn.
-        </p>
-      </div>
-      {explain.isPending && <Loading rows={2} className="[&>*]:h-40" />}
+    <Section
+      title="Leases and arbitration"
+      aside={
+        <span className="tabular-nums">
+          {count === 1 ? "1 active" : `${count} active`}
+        </span>
+      }
+    >
+      {explain.isPending && <Loading rows={2} />}
       {explain.isError && (
         <ErrorState
           error={explain.error}
@@ -228,8 +217,8 @@ function Explain({ id }: { id: string }) {
           onRetry={() => void explain.refetch()}
         />
       )}
-      {explain.isSuccess && <ExplainStack report={explain.data} />}
-    </section>
+      {explain.isSuccess && <Arbitration report={explain.data} />}
+    </Section>
   );
 }
 
@@ -241,28 +230,18 @@ export function EntityRoute() {
     select: (data) => data.rooms,
   }).data;
 
-  const back = (
-    <Link
-      to="/entities"
-      className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-ink-2 hover:text-ink"
-    >
-      <ArrowLeft className="size-4" />
-      All devices
-    </Link>
-  );
-
   if (entity.isPending) {
     return (
-      <>
-        {back}
-        <Loading rows={4} className="[&>*]:h-32" label="Loading device" />
-      </>
+      <div className="grid gap-3 p-4">
+        <BackLink />
+        <Loading rows={6} label="Loading device" />
+      </div>
     );
   }
   if (entity.isError) {
     return (
-      <>
-        {back}
+      <div className="grid gap-2 p-4">
+        <BackLink />
         {entity.error instanceof ApiError && entity.error.status === 404 ? (
           <Empty title={`No device called ${id}`}>
             It may have been renamed or removed from the topology.
@@ -274,86 +253,60 @@ export function EntityRoute() {
             onRetry={() => void entity.refetch()}
           />
         )}
-      </>
+      </div>
     );
   }
 
   const e = entity.data;
-  const top: LeasePriority | undefined = [...e.active_leases].sort(
-    (a, b) => priorityRank(b.priority) - priorityRank(a.priority),
-  )[0]?.priority;
+  const quality = entityQuality(e);
 
   return (
-    <>
-      {back}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="font-display text-4xl leading-none font-semibold tracking-tight sm:text-5xl">
-            {e.name}
-          </h1>
-          <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-2">
-            <span className="font-mono text-sm">{e.id}</span>
+    <article aria-label={e.name}>
+      <header className="sticky top-0 z-10 border-b border-line bg-surface px-4 pt-2 pb-3 lg:pt-3">
+        <BackLink />
+        <h1 className="text-[18px] leading-snug font-semibold tracking-[-0.015em] text-ink">
+          {e.name}
+        </h1>
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap">
+          <span className="font-mono text-[12px] text-ink-3">{e.id}</span>
+          <Link
+            to="/entities"
+            search={{ room: e.room }}
+            className="text-[12.5px] text-ink-2 hover:text-ink hover:underline"
+          >
+            {rooms?.[e.room] ?? humanize(e.room)}
+          </Link>
+          {e.tags.map((tag) => (
             <Link
+              key={tag}
               to="/entities"
-              search={{ room: e.room }}
-              className="hover:text-ink hover:underline"
+              search={{ tag }}
+              className="inline-flex hover:opacity-80"
             >
-              {rooms?.[e.room] ?? e.room}
+              <Badge>{tag}</Badge>
             </Link>
-            {e.tags.map((tag) => (
-              <Link
-                key={tag}
-                to="/entities"
-                search={{ tag }}
-                className="rounded-[6px] border border-rule px-1.5 text-sm hover:border-ink-3 hover:text-ink"
-              >
-                {tag}
-              </Link>
-            ))}
-            {e.matter_expose && (
-              <span className="text-sm">Shared over Matter</span>
-            )}
-          </p>
-        </div>
-        {top && <p className="text-sm text-ink-2">Held at {top} priority</p>}
-      </div>
-
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-        <div className="grid gap-5">
-          <Observed entity={e} />
-          <Override entity={e} />
-          <Leases entity={e} />
-        </div>
-        <Explain id={id} />
-      </div>
-
-      <Tabs.Root defaultValue="events" className="mt-8">
-        <Tabs.List
-          aria-label="History"
-          className="well mb-4 inline-flex gap-1 rounded-[11px] p-1"
-        >
-          {[
-            { value: "events", label: "Recent events" },
-            { value: "traces", label: "Traces" },
-          ].map((tab) => (
-            <Tabs.Trigger
-              key={tab.value}
-              value={tab.value}
-              className="h-9 rounded-[8px] px-3.5 text-[15px] font-medium text-ink-2 hover:text-ink data-[state=active]:cap data-[state=active]:text-ink"
-            >
-              {tab.label}
-            </Tabs.Trigger>
           ))}
-        </Tabs.List>
-        <Tabs.Content value="events">
-          <Plate>
-            <EventLog entityId={id} />
-          </Plate>
-        </Tabs.Content>
-        <Tabs.Content value="traces">
-          <TraceList entityId={id} />
-        </Tabs.Content>
-      </Tabs.Root>
-    </>
+          {e.matter_expose && (
+            <Badge
+              tone="focus"
+              title="Shared with Apple Home, Google Home and Alexa over Matter"
+            >
+              Matter
+            </Badge>
+          )}
+          {quality === "stale" && <Badge tone="warn">Stale</Badge>}
+          {quality === "unavailable" && <Badge tone="fault">Unavailable</Badge>}
+        </p>
+      </header>
+      <Controls entity={e} />
+      <Reported entity={e} />
+      <Leases id={id} count={e.active_leases.length} />
+      <Section title="Recent events">
+        <EventLog entityId={id} limit={20} />
+      </Section>
+      <Section title="Traces" className="border-b-0">
+        <TraceList entityId={id} limit={8} />
+      </Section>
+    </article>
   );
 }

@@ -1,15 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { Unlock } from "lucide-react";
 
 import type { Lease } from "../lib/api";
 import { useReleaseLease, WEB_OWNER } from "../lib/mutations";
 import { formatCountdown, formatRelative, useNow } from "../lib/time";
 import { summarizeValue, traitLabel } from "../lib/traits";
+import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
-import { Key } from "../ui/key";
 import { PriorityBadge } from "../ui/priority";
 
-/** Time left on a lease, as a draining bar and a countdown. */
+/** Time left on a lease, as a countdown with a thin draining bar. */
 export function TtlMeter({
   lease,
   className,
@@ -20,40 +19,42 @@ export function TtlMeter({
   const now = useNow();
   if (!lease.expires_at) {
     return (
-      <span className={cx("text-sm text-ink-2", className)}>
-        Holds until released
+      <span className={cx("text-[12px] text-ink-3", className)}>
+        Until released
       </span>
     );
   }
   const start = Date.parse(lease.acquired_at);
   const end = Date.parse(lease.expires_at);
   const remaining = end - now;
-  const span = Math.max(1, end - start);
-  const fraction = Math.min(1, Math.max(0, remaining / span));
+  const fraction = Math.min(
+    1,
+    Math.max(0, remaining / Math.max(1, end - start)),
+  );
   const ending = remaining < 60_000;
   return (
-    <div
-      className={cx("flex items-center gap-2.5", className)}
+    <span
+      className={cx("inline-flex items-center gap-2", className)}
       title={`Expires ${formatRelative(lease.expires_at, now)}`}
     >
-      <div className="well h-1.5 w-20 overflow-hidden rounded-full">
-        <div
+      <span className="h-1 w-16 overflow-hidden rounded-full bg-subtle shadow-[inset_0_0_0_1px_var(--border)]">
+        <span
           className={cx(
-            "h-full rounded-full transition-[width] duration-1000 ease-linear motion-reduce:transition-none",
-            ending ? "bg-warn" : "bg-ink-2",
+            "block h-full rounded-full",
+            ending ? "bg-warn" : "bg-ink-3",
           )}
           style={{ width: `${fraction * 100}%` }}
         />
-      </div>
+      </span>
       <span
         className={cx(
-          "readout min-w-[4.5ch] text-[15px] font-semibold",
-          ending ? "text-warn" : "text-ink",
+          "min-w-[4.5ch] text-right text-[12.5px] font-medium tabular-nums",
+          ending ? "text-warn" : "text-ink-2",
         )}
       >
         {remaining > 0 ? formatCountdown(remaining) : "Expiring"}
       </span>
-    </div>
+    </span>
   );
 }
 
@@ -69,9 +70,9 @@ export function ReleaseButton({
     return null;
   }
   return (
-    <Key
-      size="sm"
-      tone="quiet"
+    <Button
+      size="xs"
+      variant="subtle"
       disabled={release.isPending}
       onClick={() =>
         release.mutate({
@@ -81,18 +82,17 @@ export function ReleaseButton({
         })
       }
     >
-      <Unlock className="size-3.5" />
-      {lease.owner === WEB_OWNER ? "Release my override" : "Release"}
-    </Key>
+      {release.isPending ? "Releasing" : "Release"}
+    </Button>
   );
 }
 
-/** One lease: who holds it, what it asks for, and how long it lasts. */
-export function LeaseRow({
+/** One lease on one line: priority, what it asks for, who holds it, time left. */
+export function LeaseLine({
   lease,
   state,
   showEntity = false,
-  showTrait = true,
+  showTrait = false,
 }: {
   lease: Lease;
   state?: "winning" | "suppressed";
@@ -101,56 +101,42 @@ export function LeaseRow({
 }) {
   const suppressed = state === "suppressed";
   return (
-    <div
-      className={cx(
-        "grid gap-2 rounded-[12px] border p-3",
-        state === "winning" ? "cap border-cap-edge" : "border-rule",
-        suppressed && "opacity-70",
-      )}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="flex items-center gap-2">
-          <PriorityBadge priority={lease.priority} />
-          {state && (
-            <span
-              className={cx(
-                "text-[13px] font-medium",
-                state === "winning" ? "text-ink" : "text-ink-3 line-through",
-              )}
+    <li className={cx("grid gap-0.5 py-2", suppressed && "opacity-60")}>
+      <div className="flex min-w-0 items-center gap-2">
+        <PriorityBadge priority={lease.priority} />
+        <span
+          className={cx(
+            "min-w-0 truncate text-[13px] font-medium text-ink",
+            suppressed && "line-through decoration-ink-3",
+          )}
+        >
+          {showTrait ? `${traitLabel(lease.trait_kind)} ` : ""}
+          {summarizeValue(lease.desired)}
+        </span>
+        <span className="min-w-0 shrink truncate text-[12.5px] text-ink-3">
+          {lease.owner}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-3">
+          <TtlMeter lease={lease} />
+          {!suppressed && <ReleaseButton lease={lease} />}
+        </span>
+      </div>
+      {(showEntity || lease.reason || suppressed) && (
+        <p className="truncate pl-0.5 text-[12px] text-ink-3">
+          {suppressed && "Outranked. "}
+          {showEntity && (
+            <Link
+              to="/entities/$id"
+              params={{ id: lease.entity_id }}
+              className="font-medium text-focus hover:underline"
             >
-              {state === "winning" ? "Winning" : "Suppressed"}
-            </span>
+              {lease.entity_id}
+            </Link>
           )}
-        </div>
-        <TtlMeter lease={lease} />
-      </div>
-      <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
-        <div className="min-w-0">
-          <p className="text-[15px] text-ink">
-            <span className="font-semibold">
-              {showTrait ? `${traitLabel(lease.trait_kind)}: ` : ""}
-              {summarizeValue(lease.desired)}
-            </span>
-            <span className="text-ink-2"> held by {lease.owner}</span>
-          </p>
-          {(showEntity || lease.reason) && (
-            <p className="text-sm text-ink-2">
-              {showEntity && (
-                <Link
-                  to="/entities/$id"
-                  params={{ id: lease.entity_id }}
-                  className="font-medium text-signal hover:underline"
-                >
-                  {lease.entity_id}
-                </Link>
-              )}
-              {showEntity && lease.reason ? ": " : ""}
-              {lease.reason}
-            </p>
-          )}
-        </div>
-        {!suppressed && <ReleaseButton lease={lease} />}
-      </div>
-    </div>
+          {showEntity && lease.reason ? ": " : ""}
+          {lease.reason}
+        </p>
+      )}
+    </li>
   );
 }

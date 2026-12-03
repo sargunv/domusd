@@ -1,41 +1,42 @@
 import { cx } from "./cx";
 
-export type LampTone =
+export type DotTone =
   | "lit"
+  | "accent"
   | "off"
   | "ok"
   | "warn"
   | "fault"
-  | "steel"
+  | "focus"
   | "violet"
-  | "signal";
+  | "steel";
 
-const TONES: Record<LampTone, string> = {
-  lit: "lamp-lit",
-  off: "well",
-  ok: "bg-ok shadow-[0_0_8px_var(--ok)]",
-  warn: "bg-warn shadow-[0_0_8px_var(--warn)]",
-  fault: "bg-fault shadow-[0_0_8px_var(--fault)]",
-  steel: "bg-steel",
+const TONES: Record<DotTone, string> = {
+  lit: "bg-lit",
+  accent: "bg-accent",
+  off: "bg-line-strong",
+  ok: "bg-ok",
+  warn: "bg-warn",
+  fault: "bg-fault",
+  focus: "bg-focus",
   violet: "bg-violet",
-  signal: "bg-signal shadow-[0_0_8px_var(--signal)]",
+  steel: "bg-steel",
 };
 
 const SIZES = {
   sm: "size-1.5",
-  md: "size-2.5",
-  lg: "size-3.5",
+  md: "size-2",
 } as const;
 
-/** An indicator lamp. Pulses while a device converges on a new state. */
-export function Lamp({
+/** A status dot. Pulses while something is in progress. */
+export function Dot({
   tone,
   size = "md",
   pulse = false,
   label,
   className,
 }: {
-  tone: LampTone;
+  tone: DotTone;
   size?: keyof typeof SIZES;
   pulse?: boolean;
   label?: string;
@@ -51,7 +52,7 @@ export function Lamp({
         "inline-block shrink-0 rounded-full",
         SIZES[size],
         TONES[tone],
-        pulse && "animate-converge",
+        pulse && "animate-pulse-soft",
         className,
       )}
     />

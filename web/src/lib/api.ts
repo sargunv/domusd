@@ -38,6 +38,16 @@ export type AgentRunAcceptedResponse = Schemas["AgentRunAcceptedResponse"];
 export type ActiveAgentRun = Schemas["ActiveAgentRun"];
 export type ActiveToolCall = Schemas["ActiveToolCall"];
 export type ActiveToolStatus = Schemas["ActiveToolStatus"];
+export type AgentMessagePart = Schemas["AgentMessagePart"];
+export type AuthPrincipal = Schemas["AuthPrincipal"];
+export type AuthStatusResponse = Schemas["AuthStatusResponse"];
+export type UserRecord = Schemas["UserRecord"];
+export type UserRole = Schemas["UserRole"];
+export type CreateUserRequest = Schemas["CreateUserRequest"];
+export type UpdateUserRequest = Schemas["UpdateUserRequest"];
+export type MatterBridgeStatus = Schemas["MatterBridgeStatus"];
+export type MatterEndpoint = Schemas["MatterEndpoint"];
+export type MatterPairingInfo = Schemas["MatterPairingInfo"];
 
 export const api = createClient<paths>({ baseUrl: "/" });
 

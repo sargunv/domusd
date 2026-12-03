@@ -2,10 +2,10 @@ import { CircleAlert, RotateCw } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { errorMessage } from "../lib/api";
+import { Button } from "./button";
 import { cx } from "./cx";
-import { Key } from "./key";
 
-/** Placeholder plates shown while the first response is in flight. */
+/** Placeholder rows shown while the first response is in flight. */
 export function Loading({
   rows = 3,
   className,
@@ -19,13 +19,10 @@ export function Loading({
     <div
       role="status"
       aria-label={label}
-      className={cx("grid gap-3", className)}
+      className={cx("grid gap-2", className)}
     >
       {Array.from({ length: rows }, (_, index) => (
-        <div
-          key={index}
-          className="skeleton h-16 rounded-[14px] border border-plate-edge"
-        />
+        <div key={index} className="skeleton h-9 rounded-[5px]" />
       ))}
     </div>
   );
@@ -46,28 +43,28 @@ export function ErrorState({
     <div
       role="alert"
       className={cx(
-        "flex flex-col items-start gap-3 rounded-[14px] border border-fault/40 p-4",
-        "bg-[color-mix(in_oklab,var(--fault)_8%,transparent)]",
+        "flex items-start gap-2.5 rounded-[6px] border border-fault/30 bg-fault/5 p-3",
         className,
       )}
     >
-      <div className="flex items-start gap-2.5">
-        <CircleAlert className="mt-0.5 size-5 shrink-0 text-fault" />
-        <div>
-          <p className="font-semibold text-ink">{title}</p>
-          <p className="mt-0.5 text-sm text-ink-2">{errorMessage(error)}</p>
-        </div>
+      <CircleAlert className="mt-0.5 size-4 shrink-0 text-fault" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-semibold text-ink">{title}</p>
+        <p className="mt-0.5 text-[13px] break-words text-ink-2">
+          {errorMessage(error)}
+        </p>
       </div>
       {onRetry && (
-        <Key size="sm" onClick={onRetry}>
-          <RotateCw className="size-3.5" />
+        <Button size="xs" onClick={onRetry}>
+          <RotateCw className="size-3" />
           Try again
-        </Key>
+        </Button>
       )}
     </div>
   );
 }
 
+/** What to show when there's nothing here yet, and what to do about it. */
 export function Empty({
   icon,
   title,
@@ -82,18 +79,19 @@ export function Empty({
   className?: string;
 }) {
   return (
-    <div
-      className={cx(
-        "flex flex-col items-start gap-2 rounded-[14px] border border-dashed border-rule p-5",
-        className,
+    <div className={cx("flex items-start gap-3 py-4", className)}>
+      {icon && (
+        <div className="mt-0.5 shrink-0 text-ink-3 [&_svg]:size-4">{icon}</div>
       )}
-    >
-      {icon && <div className="text-ink-3 [&_svg]:size-6">{icon}</div>}
-      <p className="font-display text-lg font-semibold text-ink">{title}</p>
-      {children && (
-        <div className="max-w-prose text-sm text-ink-2">{children}</div>
-      )}
-      {action}
+      <div className="grid min-w-0 justify-items-start gap-1">
+        <p className="text-[13.5px] font-semibold text-ink">{title}</p>
+        {children && (
+          <div className="max-w-prose text-[13px] leading-relaxed text-ink-2">
+            {children}
+          </div>
+        )}
+        {action && <div className="mt-1.5">{action}</div>}
+      </div>
     </div>
   );
 }

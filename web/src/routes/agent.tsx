@@ -1,16 +1,6 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import {
-  Activity,
-  Lightbulb,
-  PanelLeft,
-  Plus,
-  Sparkles,
-  Stethoscope,
-  Timer,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { PanelLeft, Plus, Stethoscope, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import {
@@ -21,12 +11,10 @@ import {
 import {
   Conversation,
   ConversationContent,
-  ConversationEmptyState,
   ConversationScrollButton,
 } from "../components/ai/conversation";
 import { MessageError } from "../components/ai/message";
 import { PromptInput } from "../components/ai/prompt-input";
-import { PageTitle } from "../components/shell";
 import { runFromActive, useAgentRunStream } from "../lib/agent-stream";
 import type {
   AgentAutonomy,
@@ -45,131 +33,92 @@ import {
   agentStatusQuery,
 } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
-import { Key } from "../ui/key";
-import { Lamp, type LampTone } from "../ui/lamp";
-import { Plate } from "../ui/plate";
+import { Dot } from "../ui/dot";
 import { ErrorState, Loading } from "../ui/state";
 
 const route = getRouteApi("/agent");
 
-/** Environment variables the kernel reads to configure the built-in agent. */
+/** Environment variables the kernel reads to configure the built-in steward. */
 const AGENT_ENV = [
   {
     name: "DOMUSD_AGENT_BASE_URL",
     example: "https://api.openai.com/v1",
-    note: "OpenAI-compatible LLM endpoint (cloud provider, LiteLLM, or local gateway).",
+    note: "An OpenAI-compatible endpoint: a cloud provider, LiteLLM, or a local gateway.",
   },
   {
     name: "DOMUSD_AGENT_API_KEY",
     example: "sk-…",
-    note: "API key for the model endpoint.",
+    note: "The API key for that endpoint.",
   },
   {
     name: "DOMUSD_AGENT_MODEL",
     example: "deepseek-chat",
-    note: "Model identifier. Setting base URL, key, and model turns the agent on.",
+    note: "The model to use. Setting all three turns the steward on.",
   },
   {
     name: "DOMUSD_AGENT_AUTONOMY",
-    example: "direct",
-    note: "`direct` (default) applies validated commits and leases; `propose` drafts and simulates only.",
+    example: "propose",
+    note: "direct (the default) lets it apply changes; propose only drafts and simulates them.",
   },
 ] as const;
 
-const STARTERS: { prompt: string; icon: LucideIcon }[] = [
-  { prompt: "Triage broken integrations", icon: Stethoscope },
-  { prompt: "Why didn't the grow lights turn on?", icon: Lightbulb },
-  { prompt: "Draft a 45m auto-off rule for the towel warmer", icon: Timer },
-  { prompt: "What changed around the house in the last hour?", icon: Activity },
-];
+const STARTERS = [
+  "Triage broken integrations",
+  "Why didn't the grow lights turn on?",
+  "Draft a 45 minute auto-off rule for the towel warmer",
+  "What changed around the house in the last hour?",
+] as const;
 
-const AUTONOMY: Record<
-  AgentAutonomy,
-  { tone: LampTone; text: string; hint: string }
-> = {
+const AUTONOMY: Record<AgentAutonomy, { text: string; hint: string }> = {
   direct: {
-    tone: "warn",
-    text: "Direct",
-    hint: "The agent may change device state itself, holding agent-priority leases.",
+    text: "Acts directly",
+    hint: "The steward may change device state and configuration itself, holding steward-priority leases.",
   },
   propose: {
-    tone: "steel",
-    text: "Propose",
-    hint: "The agent drafts changes and rules for you to review; it won't act on devices.",
+    text: "Drafts only",
+    hint: "The steward drafts changes and rules for you to review; it won't act on devices.",
   },
 };
 
-/*
- * The workspace fills the viewport below the page title so the thread and the
- * session list scroll on their own while the composer stays docked. The
- * offsets cover the shell header, page title and, on phones, the tab bar.
- */
-const WORKSPACE_HEIGHT =
-  "h-[max(30rem,calc(100dvh-20rem))] md:h-[max(32rem,calc(100dvh-13rem))]";
-
-function AutonomyBadge({ autonomy }: { autonomy: AgentAutonomy }) {
-  const mode = AUTONOMY[autonomy];
-  return (
-    <span
-      title={mode.hint}
-      className="well inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold tracking-wide text-ink uppercase"
-    >
-      <Lamp tone={mode.tone} size="sm" />
-      {mode.text}
-    </span>
-  );
-}
-
-function StatusLine({ status }: { status: AgentStatusResponse }) {
-  return (
-    <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-      <span className="flex items-center gap-2">
-        <Lamp tone="ok" />
-        <span className="font-mono text-sm text-ink">
-          {status.model ?? "Default model"}
-        </span>
-      </span>
-      <AutonomyBadge autonomy={status.autonomy} />
-    </span>
-  );
-}
-
 function Disabled() {
   return (
-    <Plate title="The built-in agent is off" className="max-w-3xl">
-      <div className="grid gap-4">
-        <p className="max-w-prose text-ink-2">
-          domusd ships with a steward agent that can read your topology, traces
-          and driver health, triage what's broken, and draft rules. It runs
-          inside the kernel against the same typed API as this console. Set
-          these environment variables on the kernel and restart it to turn it
-          on.
-        </p>
-        <dl className="well grid gap-3 rounded-[12px] p-4">
-          {AGENT_ENV.map((variable) => (
-            <div
-              key={variable.name}
-              className="grid gap-x-4 gap-y-0.5 sm:grid-cols-[15rem_minmax(0,1fr)]"
-            >
-              <dt className="font-mono text-sm font-medium break-all text-ink">
-                {variable.name}
-              </dt>
-              <dd className="text-sm text-ink-2">
-                {variable.note}{" "}
-                <span className="font-mono text-xs text-ink-3">
-                  e.g. {variable.example}
-                </span>
-              </dd>
-            </div>
-          ))}
-        </dl>
-        <p className="text-sm text-ink-3">
-          Sessions are stored in the kernel's database, so they survive
-          restarts.
+    <div className="mx-auto grid max-w-2xl gap-4 px-4 py-8 md:py-12">
+      <div className="grid gap-1.5">
+        <h1 className="text-[17px] font-semibold text-ink">
+          The steward is off
+        </h1>
+        <p className="text-[14px] leading-relaxed text-ink-2">
+          domusd includes a steward that reads your topology, traces and driver
+          health, explains why a device is in its state, triages what's broken
+          and drafts rules. It runs inside the kernel against the same API as
+          this console. Set these on the kernel and restart it to turn it on.
         </p>
       </div>
-    </Plate>
+      <dl className="divide-y divide-line rounded-[6px] border border-line bg-surface">
+        {AGENT_ENV.map((variable) => (
+          <div
+            key={variable.name}
+            className="grid gap-x-4 gap-y-0.5 px-3 py-2.5 sm:grid-cols-[14rem_minmax(0,1fr)]"
+          >
+            <dt className="font-mono text-[12.5px] font-medium break-all text-ink">
+              {variable.name}
+            </dt>
+            <dd className="text-[13px] text-ink-2">
+              {variable.note}{" "}
+              <span className="font-mono text-[11.5px] text-ink-3">
+                {variable.example}
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-[12.5px] text-ink-3">
+        Sessions are stored in the kernel's database and survive restarts.
+      </p>
+    </div>
   );
 }
 
@@ -196,44 +145,34 @@ function SessionItem({
         onClick={onPick}
         aria-current={active ? "page" : undefined}
         className={cx(
-          "grid gap-0.5 rounded-[10px] border border-transparent px-3 py-2.5",
-          active ? "cap" : "hover:bg-cap/50",
+          "grid gap-px rounded-[5px] px-2 py-1.5",
+          active ? "bg-subtle" : "hover:bg-subtle/60",
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
           <span
             className={cx(
-              "min-w-0 flex-1 truncate font-medium",
+              "min-w-0 flex-1 truncate text-[13px] font-medium",
               active ? "text-ink" : "text-ink-2",
             )}
           >
-            {session.title.trim() || "Untitled session"}
+            {session.title.trim() || "Untitled chat"}
           </span>
-          {session.running && (
-            <Lamp tone="lit" size="sm" pulse label="Agent is working" />
-          )}
         </span>
-        <span className="flex items-center gap-2 text-xs text-ink-3">
+        <span className="text-[11.5px] text-ink-3">
           {session.running ? (
-            <span className="font-medium text-ink-2">Working…</span>
+            <span className="font-medium text-accent">Working…</span>
           ) : (
-            <span className="tabular-nums">
-              {session.message_count === 1
-                ? "1 message"
-                : `${session.message_count} messages`}
-            </span>
+            <time
+              dateTime={session.updated_at}
+              title={`Started ${formatTimestamp(session.created_at)}`}
+            >
+              {formatRelative(
+                session.updated_at,
+                Math.max(now, Date.parse(session.updated_at)),
+              )}
+            </time>
           )}
-          <span aria-hidden>·</span>
-          <time
-            dateTime={session.updated_at}
-            title={`Started ${formatTimestamp(session.created_at)}`}
-          >
-            {formatRelative(
-              session.updated_at,
-              // A session updated since the last tick isn't in the future.
-              Math.max(now, Date.parse(session.updated_at)),
-            )}
-          </time>
         </span>
       </Link>
     </li>
@@ -245,11 +184,15 @@ function SessionRail({
   open,
   onPick,
   onNew,
+  onTriage,
+  triaging,
 }: {
   selected: string | undefined;
   open: boolean;
   onPick: () => void;
   onNew: () => void;
+  onTriage: () => void;
+  triaging: boolean;
 }) {
   const sessions = useQuery(agentSessionsQuery);
   const now = useNow(30_000);
@@ -258,42 +201,46 @@ function SessionRail({
   );
   return (
     <aside
-      aria-label="Sessions"
+      aria-label="Chats"
       className={cx(
-        "absolute inset-y-0 left-0 z-30 w-[min(20rem,88%)] flex-col border-r border-rule bg-plate lg:static lg:z-auto lg:flex lg:w-auto lg:bg-[color-mix(in_oklab,var(--well)_40%,var(--plate))]",
+        "absolute inset-y-0 left-0 z-30 w-[min(17rem,85%)] flex-col border-r border-line bg-surface shadow-[8px_0_24px_-12px_rgb(0_0_0/0.2)] lg:static lg:z-auto lg:flex lg:w-auto lg:shadow-none",
         open ? "flex" : "hidden",
       )}
     >
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-rule/70 pr-2 pl-4">
-        <h2 className="flex items-baseline gap-2 font-display text-lg font-semibold text-ink">
-          Sessions
-          {list.length > 0 && (
-            <span className="text-sm font-medium text-ink-3 tabular-nums">
-              {list.length}
-            </span>
-          )}
-        </h2>
-        <Key size="sm" onClick={onNew}>
+      <div className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-line p-2">
+        <Button onClick={onNew} className="justify-center">
           <Plus className="size-3.5" />
-          New
-        </Key>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-        {sessions.isPending && <Loading rows={4} className="[&>*]:h-14" />}
+          New chat
+        </Button>
+        <Button
+          onClick={onTriage}
+          disabled={triaging}
+          className="justify-center"
+        >
+          {triaging ? (
+            <Dot tone="accent" size="sm" pulse />
+          ) : (
+            <Stethoscope className="size-3.5" />
+          )}
+          Run triage
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+        {sessions.isPending && <Loading rows={5} />}
         {sessions.isError && (
           <ErrorState
             error={sessions.error}
-            title="Couldn't load sessions"
+            title="Couldn't load chats"
             onRetry={() => void sessions.refetch()}
           />
         )}
         {sessions.isSuccess && list.length === 0 && (
-          <p className="p-3 text-sm text-ink-2">
-            No sessions yet. Ask something or run a triage to start one.
+          <p className="p-2 text-[12.5px] text-ink-3">
+            No chats yet. Ask something or run a triage.
           </p>
         )}
         {list.length > 0 && (
-          <ul className="grid gap-1">
+          <ul className="grid gap-px">
             {list.map((session) => (
               <SessionItem
                 key={session.id}
@@ -314,53 +261,33 @@ function SessionRail({
  * Thread
  * ------------------------------------------------------------------------- */
 
-function Starters({
-  onPick,
-  onTriage,
-  triaging,
-}: {
-  onPick: (prompt: string) => void;
-  onTriage: () => void;
-  triaging: boolean;
-}) {
+function Starters({ onPick }: { onPick: (prompt: string) => void }) {
   return (
     <div className="flex min-h-0 flex-1 overflow-y-auto">
-      <div className="m-auto w-full max-w-2xl px-4 py-8 sm:px-6">
-        <ConversationEmptyState icon={<Sparkles />} title="Ask the steward">
-          <p className="text-ink-2">
-            It reads entities, leases, traces and driver health, explains why a
-            device is in its state, and drafts rules for your configuration.
-          </p>
-        </ConversationEmptyState>
-        <ul className="mt-6 grid gap-2 sm:grid-cols-2" aria-label="Suggestions">
-          {STARTERS.map(({ prompt, icon: Icon }) => (
+      <div className="mx-auto mt-auto w-full max-w-[640px] px-4 pb-4 sm:px-0 md:mb-auto md:pb-0">
+        <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-ink">
+          Ask the steward
+        </h2>
+        <p className="mt-1 max-w-prose text-[14px] leading-relaxed text-ink-2">
+          It reads devices, leases, traces and driver health, explains why
+          something is in its state, and drafts rules for your configuration.
+        </p>
+        <ul
+          className="mt-4 grid gap-1.5 sm:grid-cols-2"
+          aria-label="Suggestions"
+        >
+          {STARTERS.map((prompt) => (
             <li key={prompt} className="grid">
               <button
                 type="button"
                 onClick={() => onPick(prompt)}
-                className="cap flex items-start gap-3 rounded-[12px] p-3 text-left text-[15px] leading-snug text-ink active:cap-pressed"
+                className="rounded-[6px] border border-line bg-surface px-3 py-2 text-left text-[13.5px] leading-snug text-ink hover:border-line-strong hover:bg-subtle"
               >
-                <Icon
-                  className="mt-0.5 size-4 shrink-0 text-ink-3"
-                  strokeWidth={1.75}
-                />
                 {prompt}
               </button>
             </li>
           ))}
         </ul>
-        <p className="mt-4 text-center text-sm text-ink-3">
-          Or{" "}
-          <button
-            type="button"
-            onClick={onTriage}
-            disabled={triaging}
-            className="font-medium text-signal underline decoration-1 underline-offset-3 disabled:opacity-50"
-          >
-            run a full triage
-          </button>{" "}
-          of drivers, discovery and stale sensors.
-        </p>
       </div>
     </div>
   );
@@ -426,6 +353,84 @@ function Thread({
   );
 }
 
+function ThreadPane({
+  selected,
+  session,
+  pendingPrompt,
+  onStarter,
+  onReset,
+  retrying,
+}: {
+  selected: string | undefined;
+  session: UseQueryResult<AgentSessionDetail>;
+  pendingPrompt: string | null;
+  onStarter: (prompt: string) => void;
+  onReset: () => void;
+  retrying: boolean;
+}) {
+  if (selected === undefined) {
+    if (pendingPrompt !== null) {
+      // Creating the session; the thread takes over once it exists.
+      return (
+        <Conversation>
+          <ConversationContent>
+            <PendingPrompt content={pendingPrompt} />
+            <LiveTurn run={null} />
+          </ConversationContent>
+        </Conversation>
+      );
+    }
+    return <Starters onPick={onStarter} />;
+  }
+  if (session.isError) {
+    return (
+      <div className="flex min-h-0 flex-1 overflow-y-auto">
+        <div className="m-auto grid w-full max-w-xl justify-items-start gap-3 p-6">
+          <ErrorState
+            error={session.error}
+            title="Couldn't open this chat"
+            onRetry={() => void session.refetch()}
+            className="w-full"
+          />
+          <Button onClick={onReset}>
+            <Plus className="size-3.5" />
+            Start a new chat
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (session.data === undefined) {
+    return (
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <Loading
+          rows={4}
+          className="mx-auto max-w-[640px] px-4 pt-6 sm:px-0 [&>*]:h-14"
+          label="Loading chat"
+        />
+      </div>
+    );
+  }
+  const detail = session.data;
+  if (
+    detail.messages.length === 0 &&
+    !detail.running &&
+    pendingPrompt === null &&
+    (detail.last_error ?? null) === null
+  ) {
+    return <Starters onPick={onStarter} />;
+  }
+  return (
+    <Thread
+      key={detail.id}
+      session={detail}
+      pendingPrompt={pendingPrompt}
+      onRetry={onStarter}
+      retrying={retrying}
+    />
+  );
+}
+
 type Pending = { sessionId: string | null; content: string };
 
 function Workspace({ status }: { status: AgentStatusResponse }) {
@@ -449,7 +454,6 @@ function Workspace({ status }: { status: AgentStatusResponse }) {
 
   const open = (id: string | undefined) =>
     void navigate({ search: id === undefined ? {} : { session: id } });
-
   const focusInput = () => requestAnimationFrame(() => input.current?.focus());
 
   const submit = (text: string) => {
@@ -479,10 +483,12 @@ function Workspace({ status }: { status: AgentStatusResponse }) {
     );
   };
 
-  const runTriage = () =>
+  const runTriage = () => {
+    setRailOpen(false);
     triage.mutate(undefined, {
       onSuccess: (accepted) => open(accepted.session_id),
     });
+  };
 
   const newSession = () => {
     open(undefined);
@@ -498,250 +504,132 @@ function Workspace({ status }: { status: AgentStatusResponse }) {
 
   const title =
     selected === undefined
-      ? "New session"
-      : detail?.title.trim() || (session.isPending ? "" : "Untitled session");
+      ? "New chat"
+      : detail?.title.trim() || (session.isPending ? "" : "Untitled chat");
+  const autonomy = AUTONOMY[status.autonomy];
 
   return (
-    <>
-      <PageTitle
-        title="Agent"
-        actions={
-          <Key
-            onClick={runTriage}
-            disabled={triage.isPending}
-            className="font-semibold"
+    <div className="relative grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)]">
+      {railOpen && (
+        <button
+          type="button"
+          aria-label="Close chats"
+          onClick={() => setRailOpen(false)}
+          className="absolute inset-0 z-20 bg-ink/15 lg:hidden"
+        />
+      )}
+      <SessionRail
+        selected={selected}
+        open={railOpen}
+        onPick={() => setRailOpen(false)}
+        onNew={newSession}
+        onTriage={runTriage}
+        triaging={triage.isPending}
+      />
+
+      <section
+        aria-label={title || "Chat"}
+        className="flex min-h-0 min-w-0 flex-col bg-bg"
+      >
+        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-2 sm:px-4">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="lg:hidden"
+            aria-label={railOpen ? "Hide chats" : "Show chats"}
+            aria-expanded={railOpen}
+            onClick={() => setRailOpen((value) => !value)}
           >
-            {triage.isPending ? (
-              <Lamp tone="lit" size="sm" pulse />
+            {railOpen ? (
+              <X className="size-4" />
             ) : (
-              <Stethoscope className="size-4 text-signal" />
+              <PanelLeft className="size-4" />
             )}
-            {triage.isPending ? "Starting triage" : "Run triage"}
-          </Key>
-        }
-      >
-        <StatusLine status={status} />
-      </PageTitle>
+          </Button>
+          <h1 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
+            {title}
+          </h1>
+          <span
+            className="hidden max-w-48 truncate text-[12px] text-ink-3 md:block"
+            title="Model"
+          >
+            {status.model ?? "Default model"}
+          </span>
+          <Badge title={autonomy.hint}>{autonomy.text}</Badge>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="lg:hidden"
+            aria-label="New chat"
+            onClick={newSession}
+          >
+            <Plus className="size-4" />
+          </Button>
+        </header>
 
-      <div
-        className={cx(
-          "plate relative grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-[18px] lg:grid-cols-[18rem_minmax(0,1fr)]",
-          WORKSPACE_HEIGHT,
-        )}
-      >
-        {railOpen && (
-          <button
-            type="button"
-            aria-label="Close sessions"
-            onClick={() => setRailOpen(false)}
-            className="absolute inset-0 z-20 bg-[color-mix(in_oklab,var(--ink)_18%,transparent)] lg:hidden"
-          />
-        )}
-        <SessionRail
+        <ThreadPane
           selected={selected}
-          open={railOpen}
-          onPick={() => setRailOpen(false)}
-          onNew={newSession}
+          session={session}
+          pendingPrompt={pendingPrompt}
+          onStarter={submit}
+          onReset={newSession}
+          retrying={send.isPending}
         />
 
-        <section
-          aria-label={title || "Session"}
-          className="flex min-h-0 min-w-0 flex-col"
-        >
-          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-rule/70 px-2 sm:px-4">
-            <Key
-              tone="quiet"
-              size="icon"
-              className="lg:hidden"
-              aria-label={railOpen ? "Hide sessions" : "Show sessions"}
-              aria-expanded={railOpen}
-              onClick={() => setRailOpen((value) => !value)}
-            >
-              {railOpen ? (
-                <X className="size-4" />
-              ) : (
-                <PanelLeft className="size-4" />
-              )}
-            </Key>
-            <h2 className="min-w-0 flex-1 truncate font-display text-lg leading-tight font-semibold text-ink">
-              {title}
-            </h2>
-            {running && (
-              <span className="well inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold tracking-wide text-ink-2 uppercase">
-                <Lamp tone="lit" size="sm" pulse />
-                Running
-              </span>
-            )}
-            <Key
-              size="sm"
-              tone="quiet"
-              className="lg:hidden"
-              onClick={newSession}
-            >
-              <Plus className="size-3.5" />
-              New
-            </Key>
-          </header>
-
-          <ThreadPane
-            selected={selected}
-            session={session}
-            pendingPrompt={pendingPrompt}
-            onStarter={submit}
-            onTriage={runTriage}
-            triaging={triage.isPending}
-            onReset={newSession}
-            retrying={send.isPending}
+        <div className="shrink-0 px-3 pt-1 pb-3 sm:px-6">
+          <PromptInput
+            className="mx-auto max-w-[640px]"
+            value={draft}
+            onChange={setDraft}
+            onSubmit={() => submit(draft)}
+            onStop={
+              selected === undefined ? undefined : () => cancel.mutate(selected)
+            }
+            running={running}
+            sending={send.isPending}
+            stopping={cancel.isPending}
+            inputRef={input}
+            placeholder={
+              running
+                ? "The steward is working…"
+                : "Ask about your home or draft a rule"
+            }
+            hint={
+              running
+                ? "Working. It keeps going if you leave or refresh this page."
+                : "Enter to send, Shift+Enter for a new line"
+            }
           />
-
-          <div className="shrink-0 border-t border-rule/70 px-3 py-3 sm:px-6">
-            <PromptInput
-              className="mx-auto max-w-3xl"
-              value={draft}
-              onChange={setDraft}
-              onSubmit={() => submit(draft)}
-              onStop={
-                selected === undefined
-                  ? undefined
-                  : () => cancel.mutate(selected)
-              }
-              running={running}
-              sending={send.isPending}
-              stopping={cancel.isPending}
-              inputRef={input}
-              placeholder={
-                running
-                  ? "The steward is working…"
-                  : "Ask about your home or draft a rule"
-              }
-              hint={
-                running ? (
-                  "Keeps running if you leave or refresh this page."
-                ) : (
-                  <>
-                    <kbd className="font-sans font-semibold">Enter</kbd> to send
-                    · <kbd className="font-sans font-semibold">Shift+Enter</kbd>{" "}
-                    for a new line
-                  </>
-                )
-              }
-            />
-          </div>
-        </section>
-      </div>
-    </>
-  );
-}
-
-function ThreadPane({
-  selected,
-  session,
-  pendingPrompt,
-  onStarter,
-  onTriage,
-  triaging,
-  onReset,
-  retrying,
-}: {
-  selected: string | undefined;
-  session: UseQueryResult<AgentSessionDetail>;
-  pendingPrompt: string | null;
-  onStarter: (prompt: string) => void;
-  onTriage: () => void;
-  triaging: boolean;
-  onReset: () => void;
-  retrying: boolean;
-}) {
-  if (selected === undefined) {
-    if (pendingPrompt !== null) {
-      // Creating the session; the thread takes over once it exists.
-      return (
-        <Conversation>
-          <ConversationContent>
-            <PendingPrompt content={pendingPrompt} />
-            <LiveTurn run={null} />
-          </ConversationContent>
-        </Conversation>
-      );
-    }
-    return (
-      <Starters onPick={onStarter} onTriage={onTriage} triaging={triaging} />
-    );
-  }
-  if (session.isError) {
-    return (
-      <div className="flex min-h-0 flex-1 overflow-y-auto">
-        <div className="m-auto grid w-full max-w-xl justify-items-start gap-3 p-6">
-          <ErrorState
-            error={session.error}
-            title="Couldn't open this session"
-            onRetry={() => void session.refetch()}
-            className="w-full"
-          />
-          <Key size="sm" onClick={onReset}>
-            <Plus className="size-3.5" />
-            Start a new session
-          </Key>
         </div>
-      </div>
-    );
-  }
-  if (session.data === undefined) {
-    return (
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <Loading
-          rows={3}
-          className="mx-auto max-w-3xl px-4 pt-6 sm:px-6 [&>*]:h-20"
-          label="Loading session"
-        />
-      </div>
-    );
-  }
-  const detail = session.data;
-  if (
-    detail.messages.length === 0 &&
-    !detail.running &&
-    pendingPrompt === null &&
-    (detail.last_error ?? null) === null
-  ) {
-    return (
-      <Starters onPick={onStarter} onTriage={onTriage} triaging={triaging} />
-    );
-  }
-  return (
-    <Thread
-      key={detail.id}
-      session={detail}
-      pendingPrompt={pendingPrompt}
-      onRetry={onStarter}
-      retrying={retrying}
-    />
+      </section>
+    </div>
   );
 }
 
 export function AgentRoute() {
   const status = useQuery(agentStatusQuery);
-
   if (status.data?.enabled === true) {
     return <Workspace status={status.data} />;
   }
-
-  return (
-    <>
-      <PageTitle title="Agent">
-        {status.data?.enabled === false
-          ? "A built-in steward that triages your home and drafts rules."
-          : "Checking whether the built-in agent is configured."}
-      </PageTitle>
-      {status.isPending && <Loading rows={2} />}
-      {status.isError && (
+  if (status.isError) {
+    return (
+      <div className="p-3 md:p-4">
         <ErrorState
           error={status.error}
-          title="Couldn't reach the agent"
+          title="Couldn't reach the steward"
           onRetry={() => void status.refetch()}
         />
-      )}
-      {status.data?.enabled === false && <Disabled />}
-    </>
-  );
+      </div>
+    );
+  }
+  if (status.isPending) {
+    return (
+      <Loading
+        rows={3}
+        className="mx-auto max-w-2xl p-4"
+        label="Checking the steward"
+      />
+    );
+  }
+  return <Disabled />;
 }

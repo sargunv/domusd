@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { EntityView, LeasePriority } from "../lib/api";
+import { powerState } from "../lib/devices";
 import { useAcquireLease } from "../lib/mutations";
 import {
   bool,
@@ -10,9 +11,8 @@ import {
   strings,
   winningLease,
 } from "../lib/traits";
-import { Fader } from "../ui/fader";
-import { Lamp } from "../ui/lamp";
-import { Rocker } from "../ui/rocker";
+import { Slider } from "../ui/slider";
+import { Toggle } from "../ui/toggle";
 
 export type OverrideOptions = {
   priority?: LeasePriority;
@@ -21,27 +21,23 @@ export type OverrideOptions = {
 };
 
 /**
- * Power state for an entity: the paddle follows the winning lease (what was
- * commanded); the lamp follows what the device reports.
+ * Power state for an entity: the switch follows the winning lease (what was
+ * commanded); `reported` is what the device says.
  */
 export function usePower(entity: EntityView | undefined) {
-  const reported = bool(observedTrait(entity, "switchable")?.value, "on");
-  const lease = winningLease(entity, "switchable");
-  const commanded = bool(lease?.desired, "on");
-  const target = commanded ?? reported ?? false;
-  const converging = commanded !== null && commanded !== reported;
-  return { reported, target, converging, lease };
+  return {
+    ...powerState(entity),
+    lease: winningLease(entity, "switchable"),
+  };
 }
 
-export function PowerControl({
+export function PowerToggle({
   entity,
   label,
-  size = "md",
   options,
 }: {
   entity: EntityView;
   label?: string;
-  size?: "sm" | "md";
   options?: OverrideOptions;
 }) {
   const acquire = useAcquireLease();
@@ -53,44 +49,55 @@ export function PowerControl({
       : power.target;
   const name = label ?? entity.name;
   return (
-    <div className="flex items-center gap-3">
-      <Rocker
-        size={size}
-        checked={target}
-        disabled={pending}
-        label={`${name} power`}
-        onCheckedChange={(on) =>
-          acquire.mutate({
-            entityId: entity.id,
-            label: name,
-            desired: { kind: "switchable", on },
-            reason:
-              options?.reason ??
-              `Turned ${on ? "on" : "off"} from the web console`,
-            priority: options?.priority,
-            ttlSeconds: options?.ttlSeconds,
-            quiet: true,
-          })
-        }
-      />
-      <Lamp
-        tone={power.reported ? "lit" : "off"}
-        size={size === "md" ? "lg" : "md"}
-        pulse={power.converging || pending}
-        label={power.reported ? "Reports on" : "Reports off"}
-      />
-    </div>
+    <Toggle
+      checked={target}
+      disabled={pending}
+      pending={pending}
+      label={`${name} power`}
+      onCheckedChange={(on) =>
+        acquire.mutate({
+          entityId: entity.id,
+          label: name,
+          desired: { kind: "switchable", on },
+          reason:
+            options?.reason ??
+            `Turned ${on ? "on" : "off"} from the web console`,
+          priority: options?.priority,
+          ttlSeconds: options?.ttlSeconds,
+          quiet: true,
+        })
+      }
+    />
   );
 }
 
-export function BrightnessControl({
+/** The brightness the console should show: a drag, the lease, or the device. */
+function useLevel(
+  reported: number | null,
+  commanded: number | null,
+  fallback: number,
+) {
+  const [draft, setDraft] = useState<number | null>(null);
+  return {
+    value: draft ?? commanded ?? reported ?? fallback,
+    setDraft,
+    clear: () => setDraft(null),
+  };
+}
+
+/** A slim brightness slider with its percentage, for rows and inspectors. */
+export function BrightnessSlider({
   entity,
   label,
   options,
+  dim = false,
+  showValue = true,
 }: {
   entity: EntityView;
   label?: string;
   options?: OverrideOptions;
+  dim?: boolean;
+  showValue?: boolean;
 }) {
   const acquire = useAcquireLease();
   const reported = num(
@@ -101,23 +108,16 @@ export function BrightnessControl({
     winningLease(entity, "dimmable")?.desired,
     "brightness_pct",
   );
-  const [draft, setDraft] = useState<number | null>(null);
-  const value = draft ?? commanded ?? reported ?? 0;
+  const level = useLevel(reported, commanded, 0);
   const name = label ?? entity.name;
   return (
-    <div className="grid gap-1">
-      <div className="flex items-baseline justify-between">
-        <span className="text-sm text-ink-2">Brightness</span>
-        <span className="readout text-2xl font-semibold">
-          {Math.round(value)}
-          <span className="ml-0.5 text-base text-ink-2">%</span>
-        </span>
-      </div>
-      <Fader
+    <div className="flex items-center gap-2.5">
+      <Slider
         label={`${name} brightness`}
-        value={value}
+        value={level.value}
+        dim={dim}
         disabled={acquire.isPending}
-        onChange={setDraft}
+        onChange={level.setDraft}
         onCommit={(next) => {
           acquire.mutate(
             {
@@ -129,22 +129,20 @@ export function BrightnessControl({
               ttlSeconds: options?.ttlSeconds,
               quiet: true,
             },
-            { onSettled: () => setDraft(null) },
+            { onSettled: level.clear },
           );
         }}
       />
-      {reported !== null &&
-        commanded !== null &&
-        Math.round(reported) !== Math.round(commanded) && (
-          <span className="text-xs text-ink-3">
-            Device reports {Math.round(reported)}%
-          </span>
-        )}
+      {showValue && (
+        <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+          {Math.round(level.value)}%
+        </span>
+      )}
     </div>
   );
 }
 
-export function ColorTempControl({
+export function ColorTempSlider({
   entity,
   options,
 }: {
@@ -154,26 +152,18 @@ export function ColorTempControl({
   const acquire = useAcquireLease();
   const reported = num(observedTrait(entity, "color_temp")?.value, "kelvin");
   const commanded = num(winningLease(entity, "color_temp")?.desired, "kelvin");
-  const [draft, setDraft] = useState<number | null>(null);
-  const value = draft ?? commanded ?? reported ?? 2700;
+  const level = useLevel(reported, commanded, 2700);
   return (
-    <div className="grid gap-1">
-      <div className="flex items-baseline justify-between">
-        <span className="text-sm text-ink-2">Color temperature</span>
-        <span className="readout text-2xl font-semibold">
-          {Math.round(value)}
-          <span className="ml-0.5 text-base text-ink-2">K</span>
-        </span>
-      </div>
-      <Fader
+    <div className="flex items-center gap-2.5">
+      <Slider
         label={`${entity.name} color temperature`}
-        value={value}
+        value={level.value}
         min={2000}
         max={6500}
         step={50}
-        tone="signal"
+        tone="ink"
         disabled={acquire.isPending}
-        onChange={setDraft}
+        onChange={level.setDraft}
         onCommit={(kelvin) => {
           acquire.mutate(
             {
@@ -186,10 +176,13 @@ export function ColorTempControl({
               ttlSeconds: options?.ttlSeconds,
               quiet: true,
             },
-            { onSettled: () => setDraft(null) },
+            { onSettled: level.clear },
           );
         }}
       />
+      <span className="w-12 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+        {Math.round(level.value)} K
+      </span>
     </div>
   );
 }
@@ -211,7 +204,7 @@ export function mediaDesired(
   };
 }
 
-export function VolumeControl({
+export function VolumeSlider({
   entity,
   options,
 }: {
@@ -224,23 +217,19 @@ export function VolumeControl({
     winningLease(entity, "media_player")?.desired,
     "volume",
   );
-  const [draft, setDraft] = useState<number | null>(null);
-  const value = draft ?? Math.round((commanded ?? reported ?? 0) * 100);
+  const level = useLevel(
+    reported === null ? null : Math.round(reported * 100),
+    commanded === null ? null : Math.round(commanded * 100),
+    0,
+  );
   return (
-    <div className="grid gap-1">
-      <div className="flex items-baseline justify-between">
-        <span className="text-sm text-ink-2">Volume</span>
-        <span className="readout text-xl font-semibold">
-          {value}
-          <span className="ml-0.5 text-sm text-ink-2">%</span>
-        </span>
-      </div>
-      <Fader
+    <div className="flex items-center gap-2.5">
+      <Slider
         label={`${entity.name} volume`}
-        value={value}
-        tone="signal"
+        value={level.value}
+        tone="ink"
         disabled={acquire.isPending}
-        onChange={setDraft}
+        onChange={level.setDraft}
         onCommit={(next) => {
           acquire.mutate(
             {
@@ -252,10 +241,13 @@ export function VolumeControl({
               ttlSeconds: options?.ttlSeconds,
               quiet: true,
             },
-            { onSettled: () => setDraft(null) },
+            { onSettled: level.clear },
           );
         }}
       />
+      <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+        {Math.round(level.value)}%
+      </span>
     </div>
   );
 }

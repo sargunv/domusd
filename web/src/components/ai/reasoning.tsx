@@ -1,7 +1,8 @@
-import { Brain, ChevronDown } from "lucide-react";
+import { Brain, ChevronRight } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { useStickToBottom } from "use-stick-to-bottom";
 
+import { useSmoothedText } from "../../lib/smooth-text";
 import { useNow } from "../../lib/time";
 import { cx } from "../../ui/cx";
 import { useAutoDisclosure } from "./disclosure";
@@ -12,49 +13,47 @@ function seconds(ms: number): number {
   return Math.max(1, Math.round(ms / 1000));
 }
 
-function ThinkingLabel({ since, priorMs }: { since: number; priorMs: number }) {
+function ThinkingLabel({ since }: { since: number }) {
   const now = useNow(1000);
   return (
     <>
-      <Shimmer>Thinking…</Shimmer>
-      <span className="text-ink-3 tabular-nums">
-        {seconds(priorMs + now - since)}s
-      </span>
+      <Shimmer>Thinking</Shimmer>
+      <span className="text-ink-3 tabular-nums">{seconds(now - since)}s</span>
     </>
   );
 }
 
-function settledLabel(durationMs: number | null | undefined): string {
-  if (durationMs === null || durationMs === undefined) {
+function settledLabel(
+  startedAt: number | null,
+  endedAt: number | null,
+): string {
+  if (startedAt === null || endedAt === null) {
     return "Reasoning";
   }
-  if (durationMs < 1000) {
-    return "Thought for a moment";
-  }
-  return `Thought for ${seconds(durationMs)}s`;
+  const ms = endedAt - startedAt;
+  return ms < 1000 ? "Thought for a moment" : `Thought for ${seconds(ms)}s`;
 }
 
 /**
- * The agent's reasoning. Opens while the agent is thinking, then folds away
- * once it starts acting or answering.
+ * One stretch of the steward's reasoning. Opens while it streams, revealed
+ * at a steady pace, then folds away once the steward acts or answers.
  */
 export function Reasoning({
   text,
   streaming = false,
-  since = null,
-  durationMs,
+  startedAt = null,
+  endedAt = null,
   className,
 }: {
   text: string;
-  /** Whether reasoning is arriving right now. */
+  /** Whether this reasoning is arriving right now. */
   streaming?: boolean;
-  /** When the current thinking phase began, while streaming. */
-  since?: number | null;
-  /** Time already spent thinking; null or omitted when unknown. */
-  durationMs?: number | null;
+  startedAt?: number | null;
+  endedAt?: number | null;
   className?: string;
 }) {
   const [open, setOpen] = useAutoDisclosure(streaming);
+  const shown = useSmoothedText(text, streaming);
   // Keep the newest reasoning in view while it streams into a short panel.
   const { scrollRef, contentRef } = useStickToBottom({
     initial: "instant",
@@ -69,32 +68,38 @@ export function Reasoning({
       onOpenChange={setOpen}
       className={cx("group/reasoning", className)}
     >
-      <Collapsible.Trigger className="-mx-1.5 inline-flex h-7 items-center gap-2 rounded-[7px] px-1.5 text-sm text-ink-2 hover:bg-cap/60 hover:text-ink">
+      <Collapsible.Trigger className="touch-hit -mx-1.5 inline-flex h-6 items-center gap-1.5 rounded-[4px] px-1.5 text-[12.5px] text-ink-2 hover:bg-subtle hover:text-ink pointer-coarse:min-h-11">
         <Brain
           className={cx(
-            "size-4 shrink-0",
-            streaming ? "animate-converge text-ink-2" : "text-ink-3",
+            "size-3.5 shrink-0",
+            streaming ? "text-ink-2" : "text-ink-3",
           )}
           strokeWidth={1.75}
         />
-        {streaming && since !== null ? (
-          <ThinkingLabel since={since} priorMs={durationMs ?? 0} />
+        {streaming && startedAt !== null ? (
+          <ThinkingLabel since={startedAt} />
         ) : (
-          <span>{streaming ? "Thinking…" : settledLabel(durationMs)}</span>
+          <span>
+            {streaming ? (
+              <Shimmer>Thinking</Shimmer>
+            ) : (
+              settledLabel(startedAt, endedAt)
+            )}
+          </span>
         )}
-        <ChevronDown className="size-3.5 shrink-0 text-ink-3 transition-transform group-data-[state=open]/reasoning:rotate-180" />
+        <ChevronRight className="size-3 shrink-0 text-ink-3 transition-transform group-data-[state=open]/reasoning:rotate-90 motion-reduce:transition-none" />
       </Collapsible.Trigger>
       <Collapsible.Content className="disclose">
         <div
           ref={scrollRef}
-          className="mt-2 max-h-72 overflow-y-auto border-l-2 border-rule pr-2 pl-4"
+          className="mt-1.5 max-h-64 overflow-y-auto border-l-2 border-line pr-2 pl-3.5"
         >
           <div ref={contentRef}>
-            {text.trim() === "" ? (
-              <p className="text-sm text-ink-3">…</p>
+            {shown.trim() === "" ? (
+              <p className="text-[13px] text-ink-3">…</p>
             ) : (
               <MessageResponse streaming={streaming} muted>
-                {text}
+                {shown}
               </MessageResponse>
             )}
           </div>

@@ -1,37 +1,279 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  GitCommitHorizontal,
-  Inbox,
-  KeyRound,
-  RefreshCw,
-  ServerCog,
-  Undo2,
-} from "lucide-react";
-import { useEffect, useState } from "react";
+import { getRouteApi, Link } from "@tanstack/react-router";
+import { ChevronRight, KeyRound, RefreshCw, Undo2, Unplug } from "lucide-react";
+import { Tabs } from "radix-ui";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { PageTitle } from "../components/shell";
+import { EventLog } from "../components/events";
+import { MatterPanel } from "../components/matter";
 import { TraceList } from "../components/traces";
-import type { DiscoveredDevice, DriverHealth, DriverStatus } from "../lib/api";
+import { UsersPanel } from "../components/users";
+import type { DiscoveredDevice, DriverStatus } from "../lib/api";
 import { useReloadConfig, useRollbackConfig } from "../lib/mutations";
 import {
   configHistoryQuery,
   discoveryQuery,
   driversQuery,
   entitiesQuery,
+  healthQuery,
 } from "../lib/queries";
-import { formatRelative, formatTimestamp, useNow } from "../lib/time";
+import {
+  formatRelative,
+  formatTimestamp,
+  formatUptime,
+  useNow,
+} from "../lib/time";
 import { traitLabel } from "../lib/traits";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { CopyButton } from "../ui/copy";
 import { cx } from "../ui/cx";
-import { Key } from "../ui/key";
-import { Lamp, type LampTone } from "../ui/lamp";
-import { Plate } from "../ui/plate";
+import { Dot, type DotTone } from "../ui/dot";
 import { Select } from "../ui/select";
 import { Empty, ErrorState, Loading } from "../ui/state";
+import { TabBar, TabBarItem } from "../ui/tabs";
+
+const TABS = [
+  { value: "overview", label: "Overview" },
+  { value: "discovery", label: "Discovery" },
+  { value: "config", label: "Config" },
+  { value: "matter", label: "Matter" },
+  { value: "users", label: "Users" },
+  { value: "events", label: "Events" },
+] as const;
+
+export type SystemTab = (typeof TABS)[number]["value"];
+export type SystemSearch = { tab?: SystemTab };
+
+function isTab(value: unknown): value is SystemTab {
+  return TABS.some((tab) => tab.value === value);
+}
+
+export function validateSystemSearch(
+  search: Record<string, unknown>,
+): SystemSearch {
+  return { tab: isTab(search.tab) ? search.tab : undefined };
+}
+
+const route = getRouteApi("/system");
+
+/** A table header cell: small, quiet, sentence case. */
+function Th({
+  children,
+  className,
+}: {
+  children?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <th
+      scope="col"
+      className={cx(
+        "h-8 px-3 text-left text-[12px] font-medium text-ink-3 first:pl-3 md:first:pl-4",
+        className,
+      )}
+    >
+      {children}
+    </th>
+  );
+}
+
+function Td({
+  children,
+  className,
+}: {
+  children?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <td
+      className={cx(
+        "h-10 px-3 align-middle text-[13px] first:pl-3 md:first:pl-4",
+        className,
+      )}
+    >
+      {children}
+    </td>
+  );
+}
+
+function Pane({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return <div className={cx("px-3 py-3 md:px-4", className)}>{children}</div>;
+}
+
+/* ---------------------------------------------------------------------------
+ * Overview: kernel facts and driver health
+ * ------------------------------------------------------------------------- */
+
+function ReloadButton() {
+  const reload = useReloadConfig();
+  return (
+    <Button disabled={reload.isPending} onClick={() => reload.mutate()}>
+      <RefreshCw
+        className={cx("size-3.5", reload.isPending && "animate-spin")}
+      />
+      {reload.isPending ? "Reloading" : "Reload config"}
+    </Button>
+  );
+}
+
+const GIT_MODE = {
+  embedded: "Embedded Git",
+  remote: "Remote Git",
+  readonly: "Read-only",
+} as const;
+
+function KernelFacts() {
+  const health = useQuery(healthQuery);
+  if (health.isError) {
+    return (
+      <Pane>
+        <ErrorState
+          error={health.error}
+          title="Couldn't reach the kernel"
+          onRetry={() => void health.refetch()}
+        />
+      </Pane>
+    );
+  }
+  const h = health.data;
+  const facts: { label: string; value: ReactNode }[] = [
+    { label: "Home", value: h?.home_name ?? "…" },
+    {
+      label: "Version",
+      value: h ? (
+        <span className="font-mono text-[13px]">{h.version}</span>
+      ) : (
+        "…"
+      ),
+    },
+    { label: "Uptime", value: h ? formatUptime(h.uptime_seconds) : "…" },
+    { label: "Config", value: h ? GIT_MODE[h.git_mode] : "…" },
+    { label: "Entities", value: h?.entities_count ?? "…" },
+    { label: "Automations", value: h?.automations_count ?? "…" },
+    { label: "Dashboards", value: h?.dashboards_count ?? "…" },
+  ];
+  return (
+    <div className="flex flex-wrap items-stretch border-b border-line bg-surface">
+      <dl className="hairline-grid flex-1 grid-cols-2 sm:grid-cols-4 xl:grid-cols-7">
+        {facts.map((fact) => (
+          <div key={fact.label} className="bg-surface px-3 py-2.5 md:px-4">
+            <dt className="text-[12px] text-ink-3">{fact.label}</dt>
+            <dd className="truncate text-[14px] font-semibold text-ink tabular-nums">
+              {fact.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <div className="flex w-full items-center justify-end border-t border-line px-3 py-2 md:w-auto md:border-t-0 md:border-l md:px-4">
+        <ReloadButton />
+      </div>
+    </div>
+  );
+}
+
+const BRIDGE_SNIPPET = `[bridges.home_assistant]
+url = "http://homeassistant.local:8123"
+read_only = true          # shadow mode: observe, never command
+token_env = "DOMUSD_HA_TOKEN"
+`;
+
+const BRIDGES = [
+  "Zigbee2MQTT",
+  "LIFX",
+  "Awair",
+  "ESPHome",
+  "LG webOS",
+  "Lutron Caséta",
+  "Sonos",
+] as const;
+
+/** The empty drivers state: what to do next, right where it's needed. */
+function ConnectDriver() {
+  return (
+    <div className="grid gap-x-8 gap-y-4 rounded-[8px] border border-line p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+      <div className="grid content-start justify-items-start gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="flex size-8 items-center justify-center rounded-[6px] bg-subtle text-ink-2">
+            <Unplug className="size-4" strokeWidth={1.75} />
+          </span>
+          <h3 className="text-[17px] font-semibold tracking-[-0.01em] text-ink">
+            Connect your first driver
+          </h3>
+        </div>
+        <p className="max-w-prose text-[13.5px] leading-relaxed text-ink-2">
+          Drivers connect domusd to your devices. Until one is running, Home and
+          Devices show what you've commanded but no live readings.
+        </p>
+        <ol className="grid gap-1.5 text-[13px] text-ink-2">
+          {[
+            <>
+              Add a bridge to{" "}
+              <code className="font-mono text-[12px] text-ink">
+                domusd.toml
+              </code>
+              , like the Home Assistant example.
+            </>,
+            <>
+              Put its token in{" "}
+              <code className="font-mono text-[12px] text-ink">
+                DOMUSD_HA_TOKEN
+              </code>{" "}
+              on the kernel.
+            </>,
+            <>Commit the change and reload the configuration.</>,
+          ].map((step, index) => (
+            <li key={index} className="flex gap-2.5">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-line text-[11px] font-semibold text-ink-2 tabular-nums">
+                {index + 1}
+              </span>
+              <span className="pt-px">{step}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <ReloadButton />
+          <Link
+            to="/system"
+            search={{ tab: "config" }}
+            className="inline-flex h-7 items-center rounded-[5px] px-2.5 text-[13px] font-medium text-ink-2 hover:bg-subtle hover:text-ink"
+          >
+            Config history
+          </Link>
+        </div>
+      </div>
+      <div className="grid min-w-0 content-start gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12px] font-medium text-ink-3">
+            domusd.toml
+          </span>
+          <CopyButton text={BRIDGE_SNIPPET} label="Copy" />
+        </div>
+        <pre className="overflow-x-auto rounded-[6px] border border-line bg-bg p-3 font-mono text-[12.5px] leading-relaxed text-ink">
+          <code>{BRIDGE_SNIPPET}</code>
+        </pre>
+        <p className="text-[12px] text-ink-3">Also built in:</p>
+        <ul className="flex flex-wrap gap-1.5">
+          {BRIDGES.map((name) => (
+            <li key={name}>
+              <Badge>{name}</Badge>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
 
 const DRIVER: Record<
   DriverStatus,
-  { tone: LampTone; text: string; hint?: string; rank: number }
+  { tone: DotTone; text: string; hint?: string; rank: number }
 > = {
   auth_expired: {
     tone: "fault",
@@ -54,49 +296,6 @@ const DRIVER: Record<
   healthy: { tone: "ok", text: "Healthy", rank: 3 },
 };
 
-function DriverCell({ driver, now }: { driver: DriverHealth; now: number }) {
-  const status = DRIVER[driver.status];
-  const attention = driver.status !== "healthy";
-  return (
-    <li
-      className={cx(
-        "flex flex-col gap-2 rounded-[12px] border p-3.5",
-        driver.status === "auth_expired" || driver.status === "unreachable"
-          ? "border-fault/50 bg-[color-mix(in_oklab,var(--fault)_7%,transparent)]"
-          : "border-rule",
-        driver.status === "degraded" &&
-          "border-warn/50 bg-[color-mix(in_oklab,var(--warn)_7%,transparent)]",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-semibold">{driver.driver}</span>
-        {driver.status === "auth_expired" ? (
-          <KeyRound className="size-4 text-fault" />
-        ) : (
-          <Lamp tone={status.tone} pulse={attention} />
-        )}
-      </div>
-      <p
-        className={cx(
-          "font-display text-lg leading-none font-semibold",
-          attention ? "text-ink" : "text-ink-2",
-        )}
-      >
-        {status.text}
-      </p>
-      {(driver.message ?? status.hint) && (
-        <p className="text-sm text-ink-2">{driver.message ?? status.hint}</p>
-      )}
-      <p
-        className="mt-auto text-xs text-ink-3"
-        title={formatTimestamp(driver.last_seen)}
-      >
-        Last heard {formatRelative(driver.last_seen, now)}
-      </p>
-    </li>
-  );
-}
-
 function Drivers() {
   const drivers = useQuery(driversQuery);
   const now = useNow(15_000);
@@ -105,46 +304,95 @@ function Drivers() {
       DRIVER[a.status].rank - DRIVER[b.status].rank ||
       a.driver.localeCompare(b.driver),
   );
-  const attention = list.filter((driver) => driver.status !== "healthy");
+  const attention = list.filter((driver) => driver.status !== "healthy").length;
   return (
-    <Plate
-      title="Drivers"
-      aside={
-        drivers.isSuccess &&
-        list.length > 0 && (
-          <span className="flex items-center gap-2">
-            <Lamp tone={attention.length > 0 ? "warn" : "ok"} size="sm" />
-            {attention.length > 0
-              ? `${attention.length} need attention`
-              : "All healthy"}
+    <section aria-labelledby="drivers-title">
+      <div className="flex h-10 items-center justify-between gap-3 px-3 md:px-4">
+        <h2 id="drivers-title" className="text-[13px] font-semibold text-ink">
+          Drivers
+        </h2>
+        {drivers.isSuccess && list.length > 0 && (
+          <span className="flex items-center gap-1.5 text-[12px] text-ink-2">
+            <Dot tone={attention > 0 ? "warn" : "ok"} size="sm" />
+            {attention > 0 ? `${attention} need attention` : "All healthy"}
           </span>
-        )
-      }
-    >
-      {drivers.isPending && <Loading rows={2} />}
+        )}
+      </div>
+      {drivers.isPending && <Loading rows={3} className="px-3 md:px-4" />}
       {drivers.isError && (
-        <ErrorState
-          error={drivers.error}
-          title="Couldn't load driver health"
-          onRetry={() => void drivers.refetch()}
-        />
+        <Pane>
+          <ErrorState
+            error={drivers.error}
+            title="Couldn't load driver health"
+            onRetry={() => void drivers.refetch()}
+          />
+        </Pane>
       )}
       {drivers.isSuccess && list.length === 0 && (
-        <Empty icon={<ServerCog />} title="No drivers running">
-          Drivers connect domusd to your devices. Configure one in{" "}
-          <code className="font-mono text-ink">domusd.toml</code>.
-        </Empty>
+        <Pane className="pt-0">
+          <ConnectDriver />
+        </Pane>
       )}
       {list.length > 0 && (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3">
-          {list.map((driver) => (
-            <DriverCell key={driver.driver} driver={driver} now={now} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[36rem] border-collapse">
+            <thead className="border-y border-line bg-bg">
+              <tr>
+                <Th className="w-48">Driver</Th>
+                <Th className="w-40">Status</Th>
+                <Th>Detail</Th>
+                <Th className="w-36 text-right">Last heard</Th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line bg-surface">
+              {list.map((driver) => {
+                const status = DRIVER[driver.status];
+                return (
+                  <tr key={driver.driver}>
+                    <Td className="font-medium text-ink">{driver.driver}</Td>
+                    <Td>
+                      <span
+                        className={cx(
+                          "inline-flex items-center gap-1.5",
+                          driver.status === "healthy"
+                            ? "text-ink-2"
+                            : "font-medium text-ink",
+                        )}
+                      >
+                        {driver.status === "auth_expired" ? (
+                          <KeyRound className="size-3.5 text-fault" />
+                        ) : (
+                          <Dot
+                            tone={status.tone}
+                            size="sm"
+                            pulse={driver.status !== "healthy"}
+                          />
+                        )}
+                        {status.text}
+                      </span>
+                    </Td>
+                    <Td className="text-ink-2">
+                      {driver.message ?? status.hint ?? ""}
+                    </Td>
+                    <Td className="text-right text-[12.5px] text-ink-3">
+                      <span title={formatTimestamp(driver.last_seen)}>
+                        {formatRelative(driver.last_seen, now)}
+                      </span>
+                    </Td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
-    </Plate>
+    </section>
   );
 }
+
+/* ---------------------------------------------------------------------------
+ * Discovery
+ * ------------------------------------------------------------------------- */
 
 function slug(text: string): string {
   return (
@@ -183,7 +431,7 @@ export function adoptionToml(device: DiscoveredDevice, room: string): string {
   return `${lines.join("\n")}\n`;
 }
 
-function DiscoveredCard({
+function DiscoveredRow({
   device,
   rooms,
   now,
@@ -196,57 +444,58 @@ function DiscoveredCard({
   const toml = adoptionToml(device, room);
   const maker = [device.manufacturer, device.model].filter(Boolean).join(" ");
   return (
-    <li className="grid gap-3 rounded-[14px] border border-rule p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
-      <div className="grid content-start gap-2">
-        <div>
-          <p className="font-display text-lg leading-tight font-semibold">
-            {device.name}
-          </p>
-          <p className="text-sm text-ink-2">
-            {maker ? `${maker}, via ${device.driver}` : `Via ${device.driver}`}
-          </p>
-        </div>
-        <p className="font-mono text-xs break-all text-ink-3">
-          {device.external_id}
-        </p>
-        {device.suggested_traits.length > 0 && (
-          <ul className="flex flex-wrap gap-1.5" aria-label="Suggested traits">
+    <li className="border-b border-line bg-surface">
+      <details className="group">
+        <summary className="grid cursor-pointer list-none grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 hover:bg-subtle/60 md:grid-cols-[1rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:px-4 [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="size-3.5 text-ink-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+          <span className="grid min-w-0 leading-tight">
+            <span className="truncate text-[13.5px] font-medium text-ink">
+              {device.name}
+            </span>
+            <span className="truncate text-[12px] text-ink-3">
+              {maker || "Unknown maker"}
+            </span>
+          </span>
+          <span
+            className="hidden min-w-0 truncate font-mono text-[11.5px] text-ink-3 md:block"
+            title={device.external_id}
+          >
+            {device.driver}: {device.external_id}
+          </span>
+          <span className="hidden flex-wrap gap-1 md:flex">
             {device.suggested_traits.map((trait) => (
-              <li
-                key={trait}
-                className="rounded-[6px] border border-rule px-1.5 text-sm leading-6 text-ink-2"
-              >
-                {traitLabel(trait)}
-              </li>
+              <Badge key={trait}>{traitLabel(trait)}</Badge>
             ))}
-          </ul>
-        )}
-        <p
-          className="text-xs text-ink-3"
-          title={`First seen ${formatTimestamp(device.first_seen)}`}
-        >
-          Last seen {formatRelative(device.last_seen, now)}
-        </p>
-      </div>
-      <div className="grid min-w-0 content-start gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {rooms.length > 0 ? (
-            <Select
-              label="Room"
-              value={room}
-              onValueChange={setRoom}
-              options={rooms}
-              className="h-8 min-w-0 text-sm"
-            />
-          ) : (
-            <span className="text-sm text-ink-2">Add to your topology</span>
-          )}
-          <CopyButton text={toml} label="Copy TOML" />
+          </span>
+          <span
+            className="text-[12px] text-ink-3"
+            title={`First seen ${formatTimestamp(device.first_seen)}`}
+          >
+            {formatRelative(device.last_seen, now)}
+          </span>
+        </summary>
+        <div className="grid gap-2 px-3 pb-3 pl-10 md:px-4 md:pl-11">
+          <div className="flex flex-wrap items-center gap-2">
+            {rooms.length > 0 && (
+              <Select
+                label="Room"
+                value={room}
+                onValueChange={setRoom}
+                options={rooms}
+                className="min-w-40"
+              />
+            )}
+            <CopyButton text={toml} label="Copy TOML" />
+            <span className="text-[12px] text-ink-3">
+              Paste into a file under{" "}
+              <code className="font-mono">topology/</code>, commit, and reload.
+            </span>
+          </div>
+          <pre className="overflow-x-auto rounded-[5px] border border-line bg-bg p-2.5 font-mono text-[12px] leading-relaxed text-ink">
+            <code>{toml}</code>
+          </pre>
         </div>
-        <pre className="well overflow-x-auto rounded-[10px] p-3 font-mono text-[13px] leading-relaxed text-ink">
-          <code>{toml}</code>
-        </pre>
-      </div>
+      </details>
     </li>
   );
 }
@@ -260,37 +509,33 @@ function Discovery() {
   );
   const devices = discovery.data?.devices ?? [];
   return (
-    <Plate
-      title="New devices"
-      aside={
-        devices.length > 0 && (
-          <span className="tabular-nums">{devices.length} waiting</span>
-        )
-      }
-    >
-      <p className="mb-4 max-w-prose text-sm text-ink-2">
-        Drivers found these devices but your topology doesn't use them yet. Copy
-        a snippet into a file under{" "}
-        <code className="font-mono text-ink">topology/</code>, commit it, and
-        reload.
+    <>
+      <p className="border-b border-line px-3 py-2.5 text-[13px] text-ink-2 md:px-4">
+        {devices.length > 0
+          ? `${devices.length} ${devices.length === 1 ? "device" : "devices"} found by your drivers but not in your topology yet. Open one to copy a snippet that adopts it.`
+          : "Devices your drivers find but your topology doesn't use yet show up here."}
       </p>
-      {discovery.isPending && <Loading rows={2} className="[&>*]:h-28" />}
+      {discovery.isPending && <Loading rows={3} className="p-3 md:p-4" />}
       {discovery.isError && (
-        <ErrorState
-          error={discovery.error}
-          title="Couldn't load discovered devices"
-          onRetry={() => void discovery.refetch()}
-        />
+        <Pane>
+          <ErrorState
+            error={discovery.error}
+            title="Couldn't load discovered devices"
+            onRetry={() => void discovery.refetch()}
+          />
+        </Pane>
       )}
       {discovery.isSuccess && devices.length === 0 && (
-        <Empty icon={<Inbox />} title="Nothing waiting">
-          Every device your drivers can see is already in your topology.
-        </Empty>
+        <Pane>
+          <Empty title="Nothing waiting">
+            Every device your drivers can see is already in your topology.
+          </Empty>
+        </Pane>
       )}
       {devices.length > 0 && (
-        <ul className="grid gap-3">
+        <ul>
           {devices.map((device) => (
-            <DiscoveredCard
+            <DiscoveredRow
               key={`${device.driver}:${device.external_id}`}
               device={device}
               rooms={rooms}
@@ -299,18 +544,19 @@ function Discovery() {
           ))}
         </ul>
       )}
-    </Plate>
+    </>
   );
 }
 
-/** How long the Rollback key stays armed waiting for a second press. */
+/* ---------------------------------------------------------------------------
+ * Config and Git
+ * ------------------------------------------------------------------------- */
+
+/** How long Rollback stays armed waiting for a second press. */
 const ROLLBACK_ARM_MS = 4000;
 
-/**
- * Reverts the latest configuration commit. The first press arms the key and
- * the second, within a few seconds, fires it.
- */
-function RollbackKey({
+/** Reverts the latest commit: the first press arms it, the second fires. */
+function RollbackButton({
   disabled,
   title,
 }: {
@@ -328,16 +574,7 @@ function RollbackKey({
     return () => window.clearTimeout(timer);
   }, [armed]);
 
-  const press = () => {
-    if (!armed) {
-      setArmed(true);
-      return;
-    }
-    setArmed(false);
-    rollback.mutate();
-  };
-
-  let label = "Rollback";
+  let label = "Roll back";
   if (rollback.isPending) {
     label = "Rolling back";
   } else if (armed) {
@@ -345,141 +582,204 @@ function RollbackKey({
   }
 
   return (
-    <Key
-      size="sm"
-      tone={armed ? "danger" : "cap"}
+    <Button
+      variant={armed ? "danger" : "default"}
       disabled={disabled || rollback.isPending}
-      onClick={press}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        setArmed(false);
+        rollback.mutate();
+      }}
       onBlur={() => setArmed(false)}
       title={title}
       aria-live="polite"
     >
       <Undo2
-        className={cx("size-3.5", rollback.isPending && "animate-converge")}
+        className={cx("size-3.5", rollback.isPending && "animate-pulse-soft")}
       />
       {label}
-    </Key>
+    </Button>
   );
 }
 
-function rollbackHint(readonly: boolean, latest: string | undefined): string {
-  if (readonly) {
-    return "Read-only configuration can't be rolled back";
-  }
-  return latest === undefined
-    ? "Revert the latest configuration commit and reload"
-    : `Revert "${latest}" and reload`;
-}
+const MODE_TEXT = {
+  embedded:
+    "Tracked in a Git repository inside domusd. Every change is a commit you can roll back.",
+  remote: "Synced from a remote Git repository.",
+  readonly: "Read from a mounted directory; domusd won't write to it.",
+} as const;
 
 function ConfigHistory() {
   const history = useQuery(configHistoryQuery);
-  const reload = useReloadConfig();
   const now = useNow(30_000);
   const commits = history.data?.commits ?? [];
   const readonly = history.data?.mode === "readonly";
   const latest = commits[0];
   return (
-    <Plate
-      title="Configuration"
-      aside={
-        <>
-          <RollbackKey
-            disabled={readonly || reload.isPending}
-            title={rollbackHint(readonly, latest?.message)}
-          />
-          <Key
-            size="sm"
-            disabled={reload.isPending}
-            onClick={() => reload.mutate()}
-          >
-            <RefreshCw
-              className={cx("size-3.5", reload.isPending && "animate-spin")}
-            />
-            {reload.isPending ? "Reloading" : "Reload"}
-          </Key>
-        </>
-      }
-    >
-      {history.data && (
-        <p className="mb-3 text-sm text-ink-2">
-          {history.data.mode === "embedded" &&
-            "Tracked in a Git repository inside domusd."}
-          {history.data.mode === "remote" &&
-            "Synced from a remote Git repository."}
-          {history.data.mode === "readonly" &&
-            "Read from a mounted directory; domusd won't write to it."}
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 md:px-4">
+        <p className="min-w-0 flex-1 text-[13px] text-ink-2">
+          {history.data
+            ? MODE_TEXT[history.data.mode]
+            : "Loading configuration history"}
         </p>
-      )}
-      {history.isPending && <Loading rows={3} className="[&>*]:h-12" />}
-      {history.isError && (
-        <ErrorState
-          error={history.error}
-          title="Couldn't load configuration history"
-          onRetry={() => void history.refetch()}
+        <RollbackButton
+          disabled={readonly || latest === undefined}
+          title={
+            readonly
+              ? "Read-only configuration can't be rolled back"
+              : `Revert ${latest ? `"${latest.message}"` : "the latest commit"} and reload`
+          }
         />
+        <ReloadButton />
+      </div>
+      {history.isPending && <Loading rows={4} className="p-3 md:p-4" />}
+      {history.isError && (
+        <Pane>
+          <ErrorState
+            error={history.error}
+            title="Couldn't load configuration history"
+            onRetry={() => void history.refetch()}
+          />
+        </Pane>
       )}
       {history.isSuccess && commits.length === 0 && (
-        <Empty icon={<GitCommitHorizontal />} title="No history">
-          {history.data.mode === "readonly"
-            ? "Read-only configuration has no commit history."
-            : "Commit a change to your configuration to see it here."}
-        </Empty>
+        <Pane>
+          <Empty title="No history">
+            {readonly
+              ? "Read-only configuration has no commit history."
+              : "Commit a change to your configuration to see it here."}
+          </Empty>
+        </Pane>
       )}
       {commits.length > 0 && (
-        <ol className="grid">
+        <ol className="divide-y divide-line bg-surface">
           {commits.map((commit, index) => (
-            <li key={commit.hash} className="grid grid-cols-[1rem_1fr] gap-3">
-              <span aria-hidden className="flex flex-col items-center">
-                <span
-                  className={cx(
-                    "mt-1.5 size-2.5 rounded-full border-2",
-                    index === 0 ? "border-signal bg-signal" : "border-ink-3",
-                  )}
-                />
-                {index < commits.length - 1 && (
-                  <span className="w-px flex-1 bg-rule" />
-                )}
+            <li
+              key={commit.hash}
+              className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-baseline gap-x-3 px-3 py-2 md:grid-cols-[4.5rem_minmax(0,1fr)_10rem_7rem] md:px-4"
+            >
+              <span className="font-mono text-[12px] text-ink-3">
+                {commit.hash.slice(0, 7)}
               </span>
-              <div className="min-w-0 pb-4">
-                <p className="font-medium break-words">{commit.message}</p>
-                <p className="flex flex-wrap gap-x-3 text-sm text-ink-2">
-                  <span className="font-mono text-xs leading-5 text-ink-3">
-                    {commit.hash.slice(0, 8)}
-                  </span>
-                  <span>{commit.author}</span>
-                  <time
-                    dateTime={commit.timestamp}
-                    title={formatTimestamp(commit.timestamp)}
-                  >
-                    {formatRelative(commit.timestamp, now)}
-                  </time>
-                </p>
-              </div>
+              <span className="flex min-w-0 items-baseline gap-2">
+                <span className="min-w-0 text-[13.5px] break-words text-ink">
+                  {commit.message}
+                </span>
+                {index === 0 && <Badge tone="ok">Running</Badge>}
+              </span>
+              <span className="hidden truncate text-[12.5px] text-ink-2 md:block">
+                {commit.author}
+              </span>
+              <time
+                dateTime={commit.timestamp}
+                title={formatTimestamp(commit.timestamp)}
+                className="text-right text-[12.5px] text-ink-3"
+              >
+                {formatRelative(commit.timestamp, now)}
+              </time>
             </li>
           ))}
         </ol>
       )}
-    </Plate>
+    </>
   );
 }
 
+/* ---------------------------------------------------------------------------
+ * The page
+ * ------------------------------------------------------------------------- */
+
 export function SystemRoute() {
+  const search = route.useSearch();
+  const navigate = route.useNavigate();
+  const tab = search.tab ?? "overview";
   return (
-    <>
-      <PageTitle title="System">
-        Driver health, newly found devices, what the kernel did recently, and
-        your configuration's history.
-      </PageTitle>
-      <div className="grid gap-5">
+    <Tabs.Root
+      value={tab}
+      onValueChange={(next) => {
+        if (isTab(next)) {
+          void navigate({
+            search: { tab: next === "overview" ? undefined : next },
+            replace: true,
+          });
+        }
+      }}
+      className="flex min-h-full flex-col"
+    >
+      <TabBar label="System" className="sticky top-0 z-10">
+        {TABS.map((item) => (
+          <TabBarItem key={item.value} value={item.value}>
+            {item.label}
+          </TabBarItem>
+        ))}
+      </TabBar>
+      <Tabs.Content
+        value="overview"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
+        <KernelFacts />
         <Drivers />
+      </Tabs.Content>
+      <Tabs.Content
+        value="discovery"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
         <Discovery />
-        <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-          <Plate title="Recent traces">
-            <TraceList limit={25} />
-          </Plate>
-          <ConfigHistory />
+      </Tabs.Content>
+      <Tabs.Content
+        value="config"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
+        <ConfigHistory />
+      </Tabs.Content>
+      <Tabs.Content
+        value="matter"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
+        <MatterPanel />
+      </Tabs.Content>
+      <Tabs.Content
+        value="users"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
+        <UsersPanel />
+      </Tabs.Content>
+      <Tabs.Content
+        value="events"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
+        <div className="grid xl:grid-cols-2 xl:divide-x xl:divide-line">
+          <section
+            aria-labelledby="events-title"
+            className="min-w-0 border-b border-line xl:border-b-0"
+          >
+            <h2
+              id="events-title"
+              className="flex h-10 items-center px-3 text-[13px] font-semibold text-ink md:px-4"
+            >
+              Live events
+            </h2>
+            <div className="px-3 pb-3 md:px-4">
+              <EventLog limit={80} filterable />
+            </div>
+          </section>
+          <section aria-labelledby="traces-title" className="min-w-0">
+            <h2
+              id="traces-title"
+              className="flex h-10 items-center px-3 text-[13px] font-semibold text-ink md:px-4"
+            >
+              Traces
+            </h2>
+            <div className="px-3 pb-3 md:px-4">
+              <TraceList limit={40} />
+            </div>
+          </section>
         </div>
-      </div>
-    </>
+      </Tabs.Content>
+    </Tabs.Root>
   );
 }

@@ -1,176 +1,370 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
-import { Bot, Boxes, Cpu, LayoutGrid } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  Bot,
+  Boxes,
+  House,
+  LogIn,
+  LogOut,
+  Settings2,
+  type LucideIcon,
+} from "lucide-react";
 
+import type { UserRole } from "../lib/api";
 import { useLiveStatus, type LiveStatus } from "../lib/live";
-import { agentStatusQuery, healthQuery } from "../lib/queries";
-import { formatUptime } from "../lib/time";
+import {
+  agentSessionsQuery,
+  agentStatusQuery,
+  authMeQuery,
+  authStatusQuery,
+  entitiesQuery,
+  healthQuery,
+} from "../lib/queries";
 import { cx } from "../ui/cx";
-import { Lamp, type LampTone } from "../ui/lamp";
+import { Dot, type DotTone } from "../ui/dot";
 import { Toaster } from "../ui/toaster";
 
-const NAV = [
-  { to: "/", label: "Home", icon: LayoutGrid, exact: true },
-  { to: "/entities", label: "Devices", icon: Boxes, exact: false },
-  { to: "/agent", label: "Agent", icon: Bot, exact: false },
-  { to: "/system", label: "System", icon: Cpu, exact: false },
-] as const;
-
-const LIVE: Record<LiveStatus, { tone: LampTone; text: string }> = {
-  open: { tone: "ok", text: "Live" },
-  connecting: { tone: "warn", text: "Connecting" },
-  closed: { tone: "fault", text: "Offline, retrying" },
+type NavItem = {
+  to: "/" | "/entities" | "/agent" | "/system";
+  label: string;
+  icon: LucideIcon;
+  exact: boolean;
 };
 
-function LiveIndicator({ className }: { className?: string }) {
-  const status = useLiveStatus();
-  const live = LIVE[status];
+const NAV: readonly NavItem[] = [
+  { to: "/", label: "Home", icon: House, exact: true },
+  { to: "/entities", label: "Devices", icon: Boxes, exact: false },
+  { to: "/agent", label: "Steward", icon: Bot, exact: false },
+  { to: "/system", label: "System", icon: Settings2, exact: false },
+];
+
+const LIVE: Record<LiveStatus, { tone: DotTone; text: string; hint: string }> =
+  {
+    open: {
+      tone: "ok",
+      text: "Live",
+      hint: "Receiving changes from the kernel as they happen",
+    },
+    connecting: {
+      tone: "accent",
+      text: "Connecting",
+      hint: "Connecting to the kernel's event stream",
+    },
+    closed: {
+      tone: "fault",
+      text: "Offline, retrying",
+      hint: "Not connected to the kernel's event stream; refreshing every 15 seconds",
+    },
+  };
+
+export const ROLE_LABEL: Record<UserRole, string> = {
+  admin: "Admin",
+  member: "Member",
+  guest: "Guest",
+};
+
+/**
+ * The brand mark: a graphite switch plate with its lamp lit. It stays
+ * graphite in both themes, with a hairline edge on dark backgrounds.
+ */
+function Mark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      aria-hidden
+      className={cx("size-5 shrink-0", className)}
+    >
+      <rect
+        x="0.5"
+        y="0.5"
+        width="19"
+        height="19"
+        rx="4.5"
+        className="fill-[#1b1e23] stroke-[#1b1e23] dark:fill-[#20242b] dark:stroke-[#3a414d]"
+      />
+      <rect
+        x="7.5"
+        y="4"
+        width="5"
+        height="12"
+        rx="2.5"
+        className="fill-[#3d434e] dark:fill-[#3a414d]"
+      />
+      <circle cx="10" cy="6.75" r="1.75" className="fill-lit" />
+    </svg>
+  );
+}
+
+function HomeName({ className }: { className?: string }) {
+  const health = useQuery(healthQuery);
+  let name = "domusd";
+  if (health.data) {
+    name = health.data.home_name;
+  } else if (health.isError) {
+    name = "Kernel unreachable";
+  }
   return (
     <span
-      className={cx("flex items-center gap-2 text-sm text-ink-2", className)}
-      title={
-        status === "open"
-          ? "Receiving changes from the kernel as they happen"
-          : "Not connected to the kernel's event stream; refreshing periodically"
-      }
+      className={cx(
+        "truncate text-[14px] font-semibold text-ink",
+        health.isError && "text-fault",
+        className,
+      )}
     >
-      <Lamp tone={live.tone} pulse={status !== "open"} />
-      {live.text}
+      {name}
     </span>
   );
 }
 
-function Mark() {
+function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const letters =
+    words.length > 1
+      ? `${words[0]?.[0] ?? ""}${words.at(-1)?.[0] ?? ""}`
+      : name.slice(0, 2);
+  return letters.toUpperCase();
+}
+
+function Avatar({ name, className }: { name: string; className?: string }) {
   return (
     <span
       aria-hidden
-      className="cap flex size-10 items-center justify-center rounded-[10px]"
+      className={cx(
+        "flex size-7 shrink-0 items-center justify-center rounded-full bg-subtle text-[11px] font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--border)]",
+        className,
+      )}
     >
-      <span className="well flex h-6 w-3.5 items-start justify-center rounded-[4px] pt-1">
-        <span className="lamp-lit size-1.5 rounded-full" />
-      </span>
+      {initials(name)}
     </span>
   );
 }
 
-function HouseLine() {
-  const health = useQuery(healthQuery);
-  if (!health.data) {
-    return (
-      <p className="font-display text-xl font-semibold text-ink-2">
-        {health.isError ? "Kernel unreachable" : "domusd"}
-      </p>
+function useStewardDot(): {
+  tone: DotTone;
+  pulse: boolean;
+  label: string;
+} | null {
+  const agent = useQuery(agentStatusQuery);
+  const enabled = agent.data?.enabled === true;
+  const sessions = useQuery({ ...agentSessionsQuery, enabled });
+  if (!enabled) {
+    return null;
+  }
+  const running =
+    sessions.data?.sessions.some((session) => session.running) === true;
+  return running
+    ? { tone: "accent", pulse: true, label: "The steward is working" }
+    : { tone: "ok", pulse: false, label: "The steward is ready" };
+}
+
+function Account() {
+  const me = useQuery(authMeQuery);
+  const status = useQuery(authStatusQuery);
+  const oidc = status.data?.oidc_enabled === true;
+  if (me.isError) {
+    const login = status.data?.login_url;
+    return oidc && login ? (
+      <a
+        href={login}
+        className="flex h-8 items-center gap-2 rounded-[5px] px-2 text-[13px] font-medium text-ink hover:bg-subtle"
+      >
+        <LogIn className="size-4 text-ink-3" />
+        Sign in
+      </a>
+    ) : (
+      <p className="px-2 text-[12px] text-ink-3">Not signed in</p>
     );
   }
-  const h = health.data;
+  if (me.data === undefined) {
+    return <div className="skeleton mx-2 h-8 rounded-[5px]" />;
+  }
+  const logout = oidc ? status.data?.logout_url : null;
   return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-5 gap-y-1">
-      <p className="truncate font-display text-xl font-semibold">
-        {h.home_name}
-      </p>
-      <dl className="flex flex-wrap gap-x-4 text-sm text-ink-2">
-        <div className="flex gap-1">
-          <dt className="text-ink-3">Up</dt>
-          <dd className="font-medium tabular-nums">
-            {formatUptime(h.uptime_seconds)}
-          </dd>
-        </div>
-        <div className="flex gap-1">
-          <dt className="text-ink-3">Config</dt>
-          <dd className="font-medium capitalize">{h.git_mode}</dd>
-        </div>
-        <div className="hidden gap-1 sm:flex">
-          <dt className="text-ink-3">Kernel</dt>
-          <dd className="font-medium">{h.version}</dd>
-        </div>
-      </dl>
+    <div className="flex items-center gap-2 px-2">
+      <Link
+        to="/system"
+        search={{ tab: "users" }}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-[5px] hover:opacity-80"
+      >
+        <Avatar name={me.data.display_name} />
+        <span className="grid min-w-0 leading-tight">
+          <span className="truncate text-[13px] font-medium text-ink">
+            {me.data.display_name}
+          </span>
+          <span className="truncate text-[11.5px] text-ink-3">
+            {ROLE_LABEL[me.data.role]}
+          </span>
+        </span>
+      </Link>
+      {logout && (
+        <a
+          href={logout}
+          aria-label="Sign out"
+          title="Sign out"
+          className="flex size-7 shrink-0 items-center justify-center rounded-[5px] text-ink-3 hover:bg-subtle hover:text-ink"
+        >
+          <LogOut className="size-3.5" />
+        </a>
+      )}
     </div>
   );
 }
 
-export function Shell() {
-  const agent = useQuery(agentStatusQuery);
-  const agentOn = agent.data?.enabled === true;
+function LiveLine() {
+  const status = useLiveStatus();
+  const live = LIVE[status];
   return (
-    <div className="min-h-dvh md:grid md:grid-cols-[5.5rem_1fr]">
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-cap focus:px-3 focus:py-2"
-      >
-        Skip to content
-      </a>
-      <nav
-        aria-label="Primary"
-        className={cx(
-          "plate fixed inset-x-0 bottom-0 z-40 flex justify-around gap-1 rounded-none border-x-0 border-b-0 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]",
-          "md:sticky md:top-0 md:h-dvh md:flex-col md:justify-start md:gap-2 md:border-t-0 md:border-r md:px-3 md:py-4",
-        )}
-      >
-        <div className="mb-4 hidden justify-center md:flex">
-          <Mark />
-        </div>
+    <p
+      className="flex h-7 items-center gap-2 px-2 text-[12px] text-ink-2"
+      title={live.hint}
+    >
+      <Dot tone={live.tone} size="sm" pulse={status !== "open"} />
+      {live.text}
+    </p>
+  );
+}
+
+function Sidebar() {
+  const count = useQuery({
+    ...entitiesQuery,
+    select: (data) => data.entities.length,
+  }).data;
+  const steward = useStewardDot();
+  return (
+    <aside className="hidden w-[212px] shrink-0 flex-col border-r border-line bg-surface md:flex">
+      <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-line px-4">
+        <Mark />
+        <HomeName />
+      </div>
+      <nav aria-label="Primary" className="grid gap-px p-2">
         {NAV.map(({ to, label, icon: Icon, exact }) => (
           <Link
             key={to}
             to={to}
-            activeOptions={{ exact }}
+            activeOptions={{ exact, includeSearch: false }}
             className={cx(
-              "group flex flex-1 flex-col items-center gap-1 rounded-[11px] px-1 py-2 text-xs font-medium text-ink-2 md:flex-none",
-              "hover:text-ink data-[status=active]:cap data-[status=active]:text-ink",
+              "flex h-8 items-center gap-2.5 rounded-[5px] px-2 text-[13.5px] font-medium text-ink-2",
+              "hover:bg-subtle hover:text-ink data-[status=active]:bg-subtle data-[status=active]:text-ink",
             )}
           >
-            <span className="relative">
-              <Icon className="size-5" strokeWidth={1.75} />
-              {to === "/agent" && agentOn && (
-                <Lamp
-                  tone="ok"
-                  size="sm"
-                  label="Agent enabled"
-                  className="absolute -top-0.5 -right-1.5"
-                />
-              )}
-            </span>
-            {label}
+            <Icon className="size-4 shrink-0" strokeWidth={1.75} />
+            <span className="flex-1">{label}</span>
+            {to === "/entities" && count !== undefined && (
+              <span className="text-[12px] text-ink-3 tabular-nums">
+                {count}
+              </span>
+            )}
+            {to === "/agent" && steward && (
+              <Dot
+                tone={steward.tone}
+                size="sm"
+                pulse={steward.pulse}
+                label={steward.label}
+              />
+            )}
           </Link>
         ))}
-        <div className="mt-auto hidden justify-center md:flex">
-          <LiveIndicator className="flex-col gap-1 text-xs" />
-        </div>
       </nav>
-
-      <div className="min-w-0 pb-24 md:pb-0">
-        <header className="flex items-center justify-between gap-4 border-b border-rule px-4 py-3 sm:px-8">
-          <HouseLine />
-          <LiveIndicator className="md:hidden" />
-        </header>
-        <main id="main" className="mx-auto max-w-[88rem] px-4 py-6 sm:px-8">
-          <Outlet />
-        </main>
+      <div className="mt-auto grid gap-1 border-t border-line p-2">
+        <LiveLine />
+        <Account />
       </div>
-      <Toaster />
-    </div>
+    </aside>
   );
 }
 
-export function PageTitle({
-  title,
-  children,
-  actions,
-}: {
-  title: string;
-  children?: ReactNode;
-  actions?: ReactNode;
-}) {
+function MobileHeader() {
+  const status = useLiveStatus();
+  const live = LIVE[status];
+  const me = useQuery(authMeQuery);
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div className="max-w-2xl">
-        <h1 className="font-display text-4xl leading-none font-semibold tracking-tight sm:text-5xl">
-          {title}
-        </h1>
-        {children && <div className="mt-2 text-ink-2">{children}</div>}
-      </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+    <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-line bg-surface px-3 md:hidden">
+      <Mark />
+      <HomeName className="flex-1" />
+      {status !== "open" && (
+        <span
+          role="status"
+          title={live.hint}
+          className={cx(
+            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11.5px] font-medium",
+            status === "closed"
+              ? "border-fault/35 text-fault"
+              : "border-line text-ink-2",
+          )}
+        >
+          <Dot tone={live.tone} size="sm" pulse />
+          {status === "closed" ? "Offline" : "Connecting"}
+        </span>
+      )}
+      {me.data && (
+        <Link
+          to="/system"
+          search={{ tab: "users" }}
+          aria-label={`${me.data.display_name}, ${ROLE_LABEL[me.data.role]}`}
+          className="touch-hit inline-flex items-center justify-center"
+        >
+          <Avatar name={me.data.display_name} />
+        </Link>
+      )}
+    </header>
+  );
+}
+
+function MobileTabs() {
+  const steward = useStewardDot();
+  return (
+    <nav
+      aria-label="Primary"
+      className="flex h-14 shrink-0 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
+    >
+      {NAV.map(({ to, label, icon: Icon, exact }) => (
+        <Link
+          key={to}
+          to={to}
+          activeOptions={{ exact, includeSearch: false }}
+          className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-ink-3 data-[status=active]:text-ink"
+        >
+          <span className="relative">
+            <Icon className="size-5" strokeWidth={1.75} />
+            {to === "/agent" && steward && (
+              <Dot
+                tone={steward.tone}
+                size="sm"
+                pulse={steward.pulse}
+                className="absolute -top-0.5 -right-1"
+              />
+            )}
+          </span>
+          {label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+/**
+ * The app frame: a slim sidebar on desktop, a 48px header and a tab bar on
+ * phones. Everything between is content, and each view fills it edge to edge.
+ */
+export function Shell() {
+  return (
+    <div className="flex h-dvh flex-col bg-bg text-ink md:flex-row">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[5px] focus:bg-surface focus:px-3 focus:py-2"
+      >
+        Skip to content
+      </a>
+      <Sidebar />
+      <MobileHeader />
+      <main
+        id="main"
+        className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
+      >
+        <Outlet />
+      </main>
+      <MobileTabs />
+      <Toaster />
     </div>
   );
 }

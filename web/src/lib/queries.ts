@@ -20,6 +20,10 @@ export const keys = {
   agentStatus: ["agent", "status"] as const,
   agentSessions: ["agent", "sessions"] as const,
   agentSession: (id: string) => ["agent", "sessions", id] as const,
+  authMe: ["auth", "me"] as const,
+  authStatus: ["auth", "status"] as const,
+  users: ["users"] as const,
+  matter: ["matter"] as const,
 };
 
 export const healthQuery = queryOptions({
@@ -150,3 +154,25 @@ export const agentSessionQuery = (id: string) =>
     refetchInterval: (query) =>
       query.state.data?.running === true ? RUNNING_POLL_MS : idlePoll(),
   });
+
+export const authMeQuery = queryOptions({
+  queryKey: keys.authMe,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/auth/me", { signal })),
+  staleTime: 60_000,
+});
+
+export const authStatusQuery = queryOptions({
+  queryKey: keys.authStatus,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/auth/status", { signal })),
+  staleTime: 60_000,
+});
+
+export const usersQuery = queryOptions({
+  queryKey: keys.users,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/users", { signal })),
+});
+
+export const matterQuery = queryOptions({
+  queryKey: keys.matter,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/matter/status", { signal })),
+});

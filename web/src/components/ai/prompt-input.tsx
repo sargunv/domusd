@@ -1,8 +1,8 @@
 import { SendHorizontal, Square } from "lucide-react";
 import { useLayoutEffect, type ReactNode, type RefObject } from "react";
 
+import { Button } from "../../ui/button";
 import { cx } from "../../ui/cx";
-import { Key } from "../../ui/key";
 
 const MAX_HEIGHT_PX = 224;
 
@@ -53,7 +53,8 @@ export function PromptInput({
   return (
     <form
       className={cx(
-        "well rounded-[16px] p-1.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-signal",
+        "rounded-[8px] border border-line bg-surface p-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-focus",
+        (disabled || running) && "bg-subtle shadow-none",
         className,
       )}
       onSubmit={(event) => {
@@ -64,7 +65,7 @@ export function PromptInput({
       }}
     >
       <label htmlFor="agent-prompt" className="sr-only">
-        Message the agent
+        Message the steward
       </label>
       <textarea
         id="agent-prompt"
@@ -72,7 +73,8 @@ export function PromptInput({
         value={value}
         rows={1}
         placeholder={placeholder}
-        disabled={disabled}
+        disabled={disabled || running}
+        aria-describedby={hint ? "agent-prompt-hint" : undefined}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           if (
@@ -86,32 +88,30 @@ export function PromptInput({
             }
           }
         }}
-        className="block max-h-56 min-h-11 w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[15px] leading-6 text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
+        className="block max-h-56 min-h-10 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[15px] leading-6 text-ink placeholder:text-ink-3 focus:outline-none disabled:cursor-not-allowed disabled:text-ink-2"
       />
-      <div className="flex items-center justify-between gap-3 pt-1 pl-3">
-        <p className="min-w-0 truncate text-xs text-ink-3">{hint}</p>
+      <div className="flex items-center justify-between gap-3 pt-0.5 pl-2.5">
+        <p
+          id="agent-prompt-hint"
+          className="min-w-0 truncate text-[11.5px] text-ink-3"
+        >
+          {hint}
+        </p>
         {running ? (
-          <Key
-            size="sm"
-            tone="danger"
+          <Button
+            variant="danger"
             onClick={onStop}
             disabled={stopping || onStop === undefined}
-            aria-label="Stop the agent"
+            aria-label="Stop the steward"
           >
-            <Square className="size-3 fill-current" />
+            <Square className="size-2.5 fill-current" />
             {stopping ? "Stopping" : "Stop"}
-          </Key>
+          </Button>
         ) : (
-          <Key
-            type="submit"
-            size="sm"
-            disabled={!canSend}
-            aria-label="Send"
-            className="font-semibold"
-          >
-            <SendHorizontal className="size-3.5 text-signal" />
+          <Button type="submit" variant="primary" disabled={!canSend}>
+            <SendHorizontal className="size-3.5" />
             {sending ? "Sending" : "Send"}
-          </Key>
+          </Button>
         )}
       </div>
     </form>

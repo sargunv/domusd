@@ -6,6 +6,7 @@ import type {
   ActiveToolCall,
   ActiveToolStatus,
   AgentMessage,
+  AgentMessagePart,
   AgentSessionDetail,
   AgentToolCallRecord,
 } from "./api";
@@ -53,6 +54,10 @@ function text(fields: Fields, key: string): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function isToolStatus(value: unknown): value is ActiveToolStatus {
+  return value === "running" || value === "ok" || value === "error";
+}
+
 function isToolCallRecord(value: unknown): value is AgentToolCallRecord {
   return (
     isFields(value) &&
@@ -63,40 +68,98 @@ function isToolCallRecord(value: unknown): value is AgentToolCallRecord {
   );
 }
 
-function isAgentMessage(value: unknown): value is AgentMessage {
-  return (
-    isFields(value) &&
-    typeof value.id === "string" &&
-    typeof value.role === "string" &&
-    typeof value.content === "string" &&
-    typeof value.created_at === "string" &&
-    Array.isArray(value.tool_calls) &&
-    value.tool_calls.every(isToolCallRecord)
-  );
-}
-
 function isActiveToolCall(value: unknown): value is ActiveToolCall {
   return (
     isFields(value) &&
     typeof value.id === "string" &&
     typeof value.tool === "string" &&
     isFields(value.arguments) &&
-    (value.status === "running" ||
-      value.status === "ok" ||
-      value.status === "error")
+    isToolStatus(value.status)
   );
 }
 
-function isActiveRun(value: unknown): value is ActiveAgentRun {
-  return (
-    isFields(value) &&
-    typeof value.session_id === "string" &&
-    typeof value.started_at === "string" &&
-    typeof value.thinking === "string" &&
-    typeof value.text === "string" &&
-    Array.isArray(value.tool_calls) &&
-    value.tool_calls.every(isActiveToolCall)
-  );
+/** Reads one ordered part, or returns null for anything unrecognised. */
+function parsePart(value: unknown): AgentMessagePart | null {
+  if (!isFields(value)) {
+    return null;
+  }
+  switch (value.type) {
+    case "reasoning":
+    case "text": {
+      const body = text(value, "text");
+      return body === null ? null : { type: value.type, text: body };
+    }
+    case "tool_call": {
+      const id = text(value, "id");
+      const tool = text(value, "tool");
+      if (id === null || tool === null || !isToolStatus(value.status)) {
+        return null;
+      }
+      return {
+        type: "tool_call",
+        id,
+        tool,
+        arguments: isFields(value.arguments) ? value.arguments : {},
+        status: value.status,
+        result: text(value, "result"),
+      };
+    }
+    default: {
+      return null;
+    }
+  }
+}
+
+function parseParts(value: unknown): AgentMessagePart[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map(parsePart)
+    .filter((part): part is AgentMessagePart => part !== null);
+}
+
+function parseMessage(value: unknown): AgentMessage | null {
+  if (
+    !isFields(value) ||
+    typeof value.id !== "string" ||
+    typeof value.role !== "string" ||
+    typeof value.content !== "string" ||
+    typeof value.created_at !== "string" ||
+    !Array.isArray(value.tool_calls) ||
+    !value.tool_calls.every(isToolCallRecord)
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    role: value.role,
+    content: value.content,
+    thinking: text(value, "thinking") ?? "",
+    tool_calls: value.tool_calls,
+    parts: parseParts(value.parts),
+    created_at: value.created_at,
+  };
+}
+
+function parseActiveRun(value: unknown): ActiveAgentRun | null {
+  if (
+    !isFields(value) ||
+    typeof value.session_id !== "string" ||
+    typeof value.started_at !== "string" ||
+    !Array.isArray(value.tool_calls) ||
+    !value.tool_calls.every(isActiveToolCall)
+  ) {
+    return null;
+  }
+  return {
+    session_id: value.session_id,
+    started_at: value.started_at,
+    thinking: text(value, "thinking") ?? "",
+    text: text(value, "text") ?? "",
+    tool_calls: value.tool_calls,
+    parts: parseParts(value.parts),
+  };
 }
 
 /** Parses one `data:` payload, or returns null for anything unrecognised. */
@@ -115,7 +178,7 @@ export function parseStreamEvent(data: string): AgentStreamEvent | null {
       return {
         type: "snapshot",
         running: parsed.running === true,
-        active_run: isActiveRun(parsed.active_run) ? parsed.active_run : null,
+        active_run: parseActiveRun(parsed.active_run),
         last_error: text(parsed, "last_error"),
       };
     }
@@ -160,14 +223,13 @@ export function parseStreamEvent(data: string): AgentStreamEvent | null {
       };
     }
     case "run_completed": {
-      return isAgentMessage(parsed.message)
-        ? { type: "run_completed", message: parsed.message }
-        : null;
+      const message = parseMessage(parsed.message);
+      return message === null ? null : { type: "run_completed", message };
     }
     case "run_failed": {
       return {
         type: "run_failed",
-        error: text(parsed, "error") ?? "The agent stopped unexpectedly.",
+        error: text(parsed, "error") ?? "The steward stopped unexpectedly.",
       };
     }
     case "run_cancelled": {
@@ -180,25 +242,27 @@ export function parseStreamEvent(data: string): AgentStreamEvent | null {
 }
 
 /* ---------------------------------------------------------------------------
- * The run in flight, folded from stream events
+ * The run in flight, folded from stream events into ordered parts
  * ------------------------------------------------------------------------- */
 
-/** What the agent is doing right now. */
-export type RunPhase = "starting" | "thinking" | "tools" | "writing";
+/** When a reasoning part began and ended, where the stream saw it happen. */
+export type PartTiming = { startedAt?: number | null; endedAt?: number | null };
+
+/** One ordered part of a turn, with timing for reasoning seen live. */
+export type LivePart = AgentMessagePart & PartTiming;
+
+/** What the steward is doing right now. */
+export type RunPhase =
+  | "starting"
+  | "thinking"
+  | "tools"
+  | "between"
+  | "writing";
 
 export type LiveRun = {
   startedAt: number;
-  thinking: string;
-  text: string;
-  toolCalls: ActiveToolCall[];
-  phase: RunPhase;
-  /**
-   * Milliseconds spent in finished thinking phases, or null when the run was
-   * joined part-way through and the time isn't known.
-   */
-  thinkingMs: number | null;
-  /** When the current thinking phase began, while the agent is thinking. */
-  thinkingSince: number | null;
+  /** Reasoning, tool calls and text in the exact order they happened. */
+  parts: LivePart[];
 };
 
 function parseTime(iso: string, fallback: number): number {
@@ -207,60 +271,140 @@ function parseTime(iso: string, fallback: number): number {
 }
 
 function freshRun(startedAt: number): LiveRun {
-  return {
-    startedAt,
-    thinking: "",
-    text: "",
-    toolCalls: [],
-    phase: "starting",
-    thinkingMs: 0,
-    thinkingSince: null,
-  };
+  return { startedAt, parts: [] };
+}
+
+/**
+ * Orders a turn recorded before the kernel kept parts: reasoning, then tool
+ * calls, then the reply. Only used when `parts` is empty.
+ */
+export function legacyParts(
+  thinking: string,
+  calls: readonly {
+    id: string;
+    tool: string;
+    arguments: Record<string, unknown>;
+    status: ActiveToolStatus;
+    result?: string | null;
+  }[],
+  reply: string,
+): AgentMessagePart[] {
+  const parts: AgentMessagePart[] = [];
+  if (thinking.trim() !== "") {
+    parts.push({ type: "reasoning", text: thinking });
+  }
+  for (const call of calls) {
+    parts.push({ type: "tool_call", ...call, result: call.result ?? null });
+  }
+  if (reply !== "") {
+    parts.push({ type: "text", text: reply });
+  }
+  return parts;
+}
+
+/** A finished message's parts in order, rebuilt for older messages. */
+export function messageParts(message: AgentMessage): AgentMessagePart[] {
+  if (message.parts.length > 0) {
+    return message.parts;
+  }
+  return legacyParts(
+    message.thinking,
+    message.tool_calls.map((call, index) => ({
+      id: `${message.id}:${index}`,
+      tool: call.tool,
+      arguments: call.arguments,
+      status: call.ok ? "ok" : "error",
+      result: call.result,
+    })),
+    message.content,
+  );
 }
 
 /** Rebuilds the live view from a server-side snapshot of the run. */
 export function runFromActive(active: ActiveAgentRun): LiveRun {
   const startedAt = parseTime(active.started_at, Date.now());
-  let phase: RunPhase = "starting";
-  if (active.tool_calls.some((call) => call.status === "running")) {
-    phase = "tools";
-  } else if (active.text !== "") {
-    phase = "writing";
-  } else if (active.tool_calls.length > 0) {
-    phase = "tools";
-  } else if (active.thinking !== "") {
-    phase = "thinking";
+  const parts: LivePart[] =
+    active.parts.length > 0
+      ? active.parts
+      : legacyParts(active.thinking, active.tool_calls, active.text);
+  // A run that has only thought so far can be timed from its start.
+  const only = parts[0];
+  if (parts.length === 1 && only?.type === "reasoning") {
+    return { startedAt, parts: [{ ...only, startedAt, endedAt: null }] };
   }
-  const thinkingOnly = phase === "thinking";
-  return {
-    startedAt,
-    thinking: active.thinking,
-    text: active.text,
-    toolCalls: active.tool_calls,
-    phase,
-    // Only a run that has done nothing but think can be timed from its start.
-    thinkingMs: thinkingOnly ? 0 : null,
-    thinkingSince: thinkingOnly ? startedAt : null,
-  };
+  return { startedAt, parts };
 }
 
-function stopThinking(run: LiveRun, now: number): LiveRun {
-  if (run.thinkingSince === null) {
-    return run;
+/**
+ * Carries reasoning timings seen live over to a fresh snapshot of the same
+ * run, so a reconnect doesn't reset "Thinking 12s" or "Thought for 8s".
+ * Parts are matched by position, since a run only ever appends. Reasoning
+ * that something has since followed is closed at `now` if it was still open.
+ */
+export function withTimings(
+  previous: LiveRun | null,
+  next: LiveRun,
+  now: number,
+): LiveRun {
+  if (previous === null) {
+    return next;
   }
-  return {
-    ...run,
-    thinkingMs:
-      run.thinkingMs === null ? null : run.thinkingMs + now - run.thinkingSince,
-    thinkingSince: null,
-  };
+  const parts = next.parts.map((part, index): LivePart => {
+    const before = previous.parts[index];
+    if (part.type !== "reasoning" || before?.type !== "reasoning") {
+      return part;
+    }
+    const followed = index < next.parts.length - 1;
+    const startedAt = before.startedAt ?? part.startedAt ?? null;
+    const endedAt = before.endedAt ?? part.endedAt ?? (followed ? now : null);
+    return { ...part, startedAt, endedAt };
+  });
+  return { ...next, parts };
 }
 
-function hasRunningTool(calls: ActiveToolCall[]): boolean {
-  return calls.some((call) => call.status === "running");
+/** What the run is doing, read from its newest part. */
+export function runPhase(run: LiveRun | null): RunPhase {
+  const parts = run?.parts ?? [];
+  const last = parts.at(-1);
+  if (last === undefined) {
+    return "starting";
+  }
+  if (
+    parts.some((part) => part.type === "tool_call" && part.status === "running")
+  ) {
+    return "tools";
+  }
+  switch (last.type) {
+    case "reasoning": {
+      return "thinking";
+    }
+    case "text": {
+      return "writing";
+    }
+    case "tool_call": {
+      return "between";
+    }
+  }
 }
 
-/** Folds one incremental event into the run. */
+/** Marks a trailing reasoning part finished once something else begins. */
+function closeReasoning(parts: LivePart[], now: number): LivePart[] {
+  const last = parts.at(-1);
+  if (last?.type !== "reasoning" || (last.endedAt ?? null) !== null) {
+    return parts;
+  }
+  return [...parts.slice(0, -1), { ...last, endedAt: now }];
+}
+
+function replaceAt(
+  parts: LivePart[],
+  index: number,
+  part: LivePart,
+): LivePart[] {
+  return parts.map((existing, at) => (at === index ? part : existing));
+}
+
+/** Folds one incremental event into the run, keeping parts in order. */
 export function applyStreamEvent(
   current: LiveRun | null,
   event: AgentStreamEvent,
@@ -272,63 +416,95 @@ export function applyStreamEvent(
     }
     case "thinking_delta": {
       const run = current ?? freshRun(now);
+      const last = run.parts.at(-1);
+      if (last?.type === "reasoning") {
+        return {
+          ...run,
+          parts: replaceAt(run.parts, run.parts.length - 1, {
+            ...last,
+            text: last.text + event.text,
+          }),
+        };
+      }
       return {
         ...run,
-        thinking: run.thinking + event.text,
-        phase: "thinking",
-        thinkingSince: run.thinkingSince ?? now,
+        parts: [
+          ...run.parts,
+          {
+            type: "reasoning",
+            text: event.text,
+            startedAt: now,
+            endedAt: null,
+          },
+        ],
       };
     }
     case "tool_call_started": {
-      const run = stopThinking(current ?? freshRun(now), now);
-      const call: ActiveToolCall = {
+      const run = current ?? freshRun(now);
+      const parts = closeReasoning(run.parts, now);
+      const call: LivePart = {
+        type: "tool_call",
         id: event.id,
         tool: event.tool,
         arguments: event.arguments,
         status: "running",
         result: null,
       };
-      const known = run.toolCalls.some((existing) => existing.id === event.id);
+      const index = parts.findIndex(
+        (part) => part.type === "tool_call" && part.id === event.id,
+      );
       return {
         ...run,
-        phase: "tools",
-        toolCalls: known
-          ? run.toolCalls.map((existing) =>
-              existing.id === event.id ? call : existing,
-            )
-          : [...run.toolCalls, call],
+        parts: index === -1 ? [...parts, call] : replaceAt(parts, index, call),
       };
     }
     case "tool_call_finished": {
-      const run = stopThinking(current ?? freshRun(now), now);
+      const run = current ?? freshRun(now);
+      const parts = closeReasoning(run.parts, now);
       const status: ActiveToolStatus = event.ok ? "ok" : "error";
-      const known = run.toolCalls.some((existing) => existing.id === event.id);
-      const toolCalls = known
-        ? run.toolCalls.map((existing) =>
-            existing.id === event.id
-              ? { ...existing, status, result: event.result }
-              : existing,
-          )
-        : [
-            ...run.toolCalls,
-            {
-              id: event.id,
-              tool: event.tool,
-              arguments: {},
-              status,
-              result: event.result,
-            },
-          ];
+      const index = parts.findIndex(
+        (part) => part.type === "tool_call" && part.id === event.id,
+      );
+      const existing = parts[index];
+      if (existing?.type === "tool_call") {
+        return {
+          ...run,
+          parts: replaceAt(parts, index, {
+            ...existing,
+            status,
+            result: event.result,
+          }),
+        };
+      }
       return {
         ...run,
-        toolCalls,
-        phase:
-          hasRunningTool(toolCalls) || run.text === "" ? "tools" : "writing",
+        parts: [
+          ...parts,
+          {
+            type: "tool_call",
+            id: event.id,
+            tool: event.tool,
+            arguments: {},
+            status,
+            result: event.result,
+          },
+        ],
       };
     }
     case "text_delta": {
-      const run = stopThinking(current ?? freshRun(now), now);
-      return { ...run, text: run.text + event.text, phase: "writing" };
+      const run = current ?? freshRun(now);
+      const parts = closeReasoning(run.parts, now);
+      const last = parts.at(-1);
+      if (last?.type === "text") {
+        return {
+          ...run,
+          parts: replaceAt(parts, parts.length - 1, {
+            ...last,
+            text: last.text + event.text,
+          }),
+        };
+      }
+      return { ...run, parts: [...parts, { type: "text", text: event.text }] };
     }
     default: {
       return current;
@@ -463,8 +639,11 @@ export function useAgentRunStream(
             return;
           }
           const active = event.active_run;
-          update(() =>
-            active === null ? freshRun(Date.now()) : runFromActive(active),
+          const now = Date.now();
+          update((current) =>
+            active === null
+              ? (current ?? freshRun(now))
+              : withTimings(current, runFromActive(active), now),
           );
           return;
         }

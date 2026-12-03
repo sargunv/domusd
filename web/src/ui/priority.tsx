@@ -1,19 +1,23 @@
 import type { LeasePriority } from "../lib/api";
-import { cx } from "./cx";
-import { Lamp, type LampTone } from "./lamp";
+import { Badge, type BadgeTone } from "./badge";
+import type { DotTone } from "./dot";
 
 const STYLE: Record<
   LeasePriority,
-  { label: string; tone: LampTone; text: string }
+  { label: string; tone: BadgeTone & DotTone }
 > = {
-  safety: { label: "Safety", tone: "fault", text: "text-fault" },
-  manual: { label: "Manual", tone: "warn", text: "text-warn" },
-  agent: { label: "Agent", tone: "violet", text: "text-violet" },
-  automation: { label: "Automation", tone: "steel", text: "text-steel" },
+  safety: { label: "Safety", tone: "fault" },
+  manual: { label: "Manual", tone: "focus" },
+  agent: { label: "Steward", tone: "violet" },
+  automation: { label: "Automation", tone: "steel" },
 };
 
-export function priorityTone(priority: LeasePriority): LampTone {
+export function priorityTone(priority: LeasePriority): DotTone {
   return STYLE[priority].tone;
+}
+
+export function priorityLabel(priority: LeasePriority): string {
+  return STYLE[priority].label;
 }
 
 export function PriorityBadge({
@@ -25,16 +29,8 @@ export function PriorityBadge({
 }) {
   const style = STYLE[priority];
   return (
-    <span
-      className={cx(
-        "inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-current/25 px-2",
-        "text-[13px] font-semibold",
-        style.text,
-        className,
-      )}
-    >
-      <Lamp tone={style.tone} size="sm" />
+    <Badge tone={style.tone} className={className}>
       {style.label}
-    </span>
+    </Badge>
   );
 }

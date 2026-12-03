@@ -2,7 +2,7 @@ import { ToggleGroup } from "radix-ui";
 
 import { cx } from "./cx";
 
-/** A row of latching keys where exactly one is down. */
+/** A row of options where exactly one is selected. */
 export function Segmented<T extends string>({
   value,
   onValueChange,
@@ -28,7 +28,7 @@ export function Segmented<T extends string>({
         }
       }}
       className={cx(
-        "well inline-flex flex-wrap gap-1 rounded-[11px] p-1",
+        "inline-flex shrink-0 rounded-[6px] bg-subtle p-0.5",
         className,
       )}
     >
@@ -37,14 +37,14 @@ export function Segmented<T extends string>({
           key={option.value}
           value={option.value}
           className={cx(
-            "inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-sm font-medium",
+            "inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2 text-[12.5px] font-medium whitespace-nowrap pointer-coarse:h-10 pointer-coarse:px-2.5",
             "text-ink-2 hover:text-ink",
-            "data-[state=on]:cap data-[state=on]:text-ink",
+            "data-[state=on]:bg-surface data-[state=on]:text-ink data-[state=on]:shadow-[0_0_0_1px_var(--border),0_1px_1px_rgb(0_0_0/0.04)]",
           )}
         >
           {option.label}
           {option.count !== undefined && (
-            <span className="text-xs text-ink-3 tabular-nums">
+            <span className="text-[11.5px] text-ink-3 tabular-nums">
               {option.count}
             </span>
           )}

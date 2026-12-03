@@ -1,32 +1,146 @@
-import type { LiveRun } from "../lib/agent-stream";
-import type { AgentMessage, AgentToolCallRecord } from "../lib/api";
+import {
+  messageParts,
+  runPhase,
+  type LivePart,
+  type LiveRun,
+} from "../lib/agent-stream";
+import type { AgentMessage } from "../lib/api";
+import { useSmoothedText } from "../lib/smooth-text";
 import { useNow } from "../lib/time";
-import { Lamp } from "../ui/lamp";
 import {
   Message,
-  MessageAvatar,
-  MessageContent,
   MessageMeta,
   MessageResponse,
   UserBubble,
 } from "./ai/message";
 import { Reasoning } from "./ai/reasoning";
 import { Shimmer } from "./ai/shimmer";
-import { ToolGroup, type ToolCallView } from "./ai/tool";
+import { Tool, ToolGroup, type ToolCallView } from "./ai/tool";
 
 const AGENT_NAME = "Steward";
 
-function recordedTools(
-  messageId: string,
-  calls: AgentToolCallRecord[],
-): ToolCallView[] {
-  return calls.map((call, index) => ({
-    id: `${messageId}:${index}`,
-    tool: call.tool,
-    arguments: call.arguments,
-    status: call.ok ? "ok" : "error",
-    result: call.result,
-  }));
+/** A run of parts to draw: one reasoning, one reply, or consecutive tools. */
+type Segment =
+  | {
+      kind: "reasoning";
+      key: string;
+      part: Extract<LivePart, { type: "reasoning" }>;
+      last: boolean;
+    }
+  | { kind: "text"; key: string; text: string; last: boolean }
+  | { kind: "tools"; key: string; calls: ToolCallView[]; last: boolean };
+
+/**
+ * Splits ordered parts into segments without reordering anything:
+ * reasoning, tools, reasoning, tools, text stays exactly that. Only
+ * neighbouring tool calls share a group.
+ */
+export function segmentParts(parts: readonly LivePart[]): Segment[] {
+  const segments: Segment[] = [];
+  parts.forEach((part, index) => {
+    const last = index === parts.length - 1;
+    if (part.type === "tool_call") {
+      const call: ToolCallView = {
+        id: part.id,
+        tool: part.tool,
+        arguments: part.arguments,
+        status: part.status,
+        result: part.result ?? null,
+      };
+      const previous = segments.at(-1);
+      if (previous?.kind === "tools") {
+        previous.calls.push(call);
+        previous.last = last;
+      } else {
+        segments.push({
+          kind: "tools",
+          key: `tools:${index}`,
+          calls: [call],
+          last,
+        });
+      }
+      return;
+    }
+    if (part.type === "reasoning") {
+      segments.push({
+        kind: "reasoning",
+        key: `reasoning:${index}`,
+        part,
+        last,
+      });
+      return;
+    }
+    segments.push({
+      kind: "text",
+      key: `text:${index}`,
+      text: part.text,
+      last,
+    });
+  });
+  return segments;
+}
+
+/** The reply as it streams in, revealed a few words at a time. */
+function StreamingText({
+  text,
+  streaming,
+}: {
+  text: string;
+  streaming: boolean;
+}) {
+  const shown = useSmoothedText(text, streaming);
+  return <MessageResponse streaming={streaming}>{shown}</MessageResponse>;
+}
+
+function Segments({
+  segments,
+  live,
+  streamingTail,
+}: {
+  segments: Segment[];
+  live: boolean;
+  /** Whether the newest part is still growing. */
+  streamingTail: boolean;
+}) {
+  return segments.map((segment) => {
+    const streaming = streamingTail && segment.last;
+    switch (segment.kind) {
+      case "reasoning": {
+        return (
+          <Reasoning
+            key={segment.key}
+            text={segment.part.text}
+            streaming={streaming}
+            startedAt={segment.part.startedAt ?? null}
+            endedAt={segment.part.endedAt ?? null}
+          />
+        );
+      }
+      case "tools": {
+        // One call needs no group around it.
+        const [only] = segment.calls;
+        if (segment.calls.length === 1 && only !== undefined) {
+          return <Tool key={segment.key} call={only} standalone />;
+        }
+        return (
+          <ToolGroup
+            key={segment.key}
+            calls={segment.calls}
+            live={live && segment.last}
+          />
+        );
+      }
+      case "text": {
+        return (
+          <StreamingText
+            key={segment.key}
+            text={segment.text}
+            streaming={streaming}
+          />
+        );
+      }
+    }
+  });
 }
 
 /** A finished message from the session's history. */
@@ -38,23 +152,22 @@ export function MessageItem({ message }: { message: AgentMessage }) {
       </Message>
     );
   }
-  const reply = message.content.trim();
+  const parts = messageParts(message);
+  const replied = parts.some(
+    (part) => part.type === "text" && part.text.trim() !== "",
+  );
   return (
     <Message from="assistant">
-      <MessageAvatar />
-      <MessageContent>
-        <MessageMeta
-          author={message.role === "assistant" ? AGENT_NAME : message.role}
-          at={message.created_at}
-        />
-        <Reasoning text={message.thinking} />
-        <ToolGroup calls={recordedTools(message.id, message.tool_calls)} />
-        {reply === "" ? (
-          <p className="text-sm text-ink-3 italic">No written reply.</p>
-        ) : (
-          <MessageResponse>{message.content}</MessageResponse>
-        )}
-      </MessageContent>
+      <MessageMeta
+        author={message.role === "assistant" ? AGENT_NAME : message.role}
+        at={message.created_at}
+      />
+      <Segments
+        segments={segmentParts(parts)}
+        live={false}
+        streamingTail={false}
+      />
+      {!replied && <p className="text-[13px] text-ink-3">No written reply.</p>}
     </Message>
   );
 }
@@ -62,68 +175,41 @@ export function MessageItem({ message }: { message: AgentMessage }) {
 function Elapsed({ since }: { since: number }) {
   const now = useNow(1000);
   const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  if (seconds < 1) {
+    return null;
+  }
   const text =
     seconds < 60
       ? `${seconds}s`
       : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-  return <span className="text-xs text-ink-3 tabular-nums">{text}</span>;
+  return <span className="text-[11.5px] text-ink-3 tabular-nums">{text}</span>;
 }
 
-/** The agent's status line while it works. */
-function WorkingBadge({ since }: { since: number | null }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-2">
-      <Lamp tone="lit" size="sm" pulse />
-      Working
-      {since !== null && <Elapsed since={since} />}
-    </span>
-  );
-}
-
-/** The turn in flight, drawn from the live stream. */
+/** The turn in flight, drawn from the live stream in the order it happened. */
 export function LiveTurn({ run }: { run: LiveRun | null }) {
-  const phase = run?.phase ?? "starting";
-  const thinking = phase === "thinking";
-  const tools: ToolCallView[] = (run?.toolCalls ?? []).map((call) => ({
-    id: call.id,
-    tool: call.tool,
-    arguments: call.arguments,
-    status: call.status,
-    result: call.result ?? null,
-  }));
-  const toolRunning = tools.some((call) => call.status === "running");
-  const text = run?.text ?? "";
-  // Between steps (after a tool returns, before the model says what's next)
-  // say so rather than leaving a gap.
-  const between = !thinking && !toolRunning && text === "";
+  const phase = runPhase(run);
+  const segments = segmentParts(run?.parts ?? []);
+  const streamingTail = phase === "thinking" || phase === "writing";
 
   return (
-    <Message from="assistant" className="min-h-24">
-      <MessageAvatar busy />
-      <MessageContent>
-        <MessageMeta author={AGENT_NAME}>
-          <WorkingBadge since={run?.startedAt ?? null} />
-        </MessageMeta>
-        {run !== null && (run.thinking !== "" || thinking) && (
-          <Reasoning
-            text={run.thinking}
-            streaming={thinking}
-            since={run.thinkingSince}
-            durationMs={run.thinkingMs}
-          />
-        )}
-        <ToolGroup calls={tools} live />
-        {text !== "" && <MessageResponse streaming>{text}</MessageResponse>}
-        {between && (
-          <p className="text-sm" role="status">
-            <Shimmer>
-              {phase === "starting"
-                ? "Getting started…"
-                : "Working out next step…"}
-            </Shimmer>
-          </p>
-        )}
-      </MessageContent>
+    <Message from="assistant" className="min-h-20">
+      <MessageMeta author={AGENT_NAME}>
+        <span
+          role="status"
+          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
+        >
+          <Shimmer>Working</Shimmer>
+          {run !== null && <Elapsed since={run.startedAt} />}
+        </span>
+      </MessageMeta>
+      <Segments segments={segments} live streamingTail={streamingTail} />
+      {(phase === "starting" || phase === "between") && (
+        <p className="text-[13px] text-ink-3">
+          {phase === "starting"
+            ? "Getting started…"
+            : "Working out the next step…"}
+        </p>
+      )}
     </Message>
   );
 }

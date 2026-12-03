@@ -12,8 +12,10 @@ import {
   type AcquireLeaseRequest,
   type AgentRunAcceptedResponse,
   type AgentSessionDetail,
+  type CreateUserRequest,
   type LeasePriority,
   type MutationResponse,
+  type UpdateUserRequest,
 } from "./api";
 import { keys } from "./queries";
 import { toast } from "./toast";
@@ -317,5 +319,88 @@ export function useCancelAgentRun() {
         body: errorMessage(error),
       });
     },
+  });
+}
+
+/* ---------------------------------------------------------------------------
+ * Household members
+ * ------------------------------------------------------------------------- */
+
+function useInvalidateUsers() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: keys.users });
+    void queryClient.invalidateQueries({ queryKey: keys.authMe });
+  };
+}
+
+export function useCreateUser() {
+  const invalidate = useInvalidateUsers();
+  return useMutation({
+    mutationFn: (body: CreateUserRequest) =>
+      unwrap(api.POST("/api/v1/users", { body })),
+    onSuccess: (user) => {
+      toast({
+        tone: "ok",
+        title: `Added ${user.display_name}`,
+        body: `They can sign in as ${user.username}.`,
+      });
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Couldn't add this member",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+export function useUpdateUser() {
+  const invalidate = useInvalidateUsers();
+  return useMutation({
+    mutationFn: (input: {
+      id: string;
+      label: string;
+      body: UpdateUserRequest;
+    }) =>
+      unwrap(
+        api.PATCH("/api/v1/users/{id}", {
+          params: { path: { id: input.id } },
+          body: input.body,
+        }),
+      ),
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't update ${input.label}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+export function useDeleteUser() {
+  const invalidate = useInvalidateUsers();
+  return useMutation({
+    mutationFn: (input: { id: string; label: string }) =>
+      unwrap(
+        api.DELETE("/api/v1/users/{id}", {
+          params: { path: { id: input.id } },
+        }),
+      ),
+    onSuccess: (_result, input) => {
+      toast({ tone: "ok", title: `Removed ${input.label}` });
+    },
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't remove ${input.label}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
   });
 }

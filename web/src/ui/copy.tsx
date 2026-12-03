@@ -2,14 +2,16 @@ import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { toast } from "../lib/toast";
-import { Key } from "./key";
+import { Button } from "./button";
 
 export function CopyButton({
   text,
   label = "Copy",
+  className,
 }: {
   text: string;
   label?: string;
+  className?: string;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -35,13 +37,18 @@ export function CopyButton({
   };
 
   return (
-    <Key size="sm" onClick={() => void copy()} aria-live="polite">
+    <Button
+      size="xs"
+      onClick={() => void copy()}
+      aria-live="polite"
+      className={className}
+    >
       {copied ? (
-        <Check className="size-3.5 text-ok" />
+        <Check className="size-3 text-ok" />
       ) : (
-        <Copy className="size-3.5" />
+        <Copy className="size-3" />
       )}
       {copied ? "Copied" : label}
-    </Key>
+    </Button>
   );
 }
