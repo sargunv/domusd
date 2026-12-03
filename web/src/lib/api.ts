@@ -1,0 +1,78 @@
+import createClient from "openapi-fetch";
+
+import type { components, paths } from "../gen/api";
+
+type Schemas = components["schemas"];
+
+export type HealthResponse = Schemas["HealthResponse"];
+export type EntityView = Schemas["EntityView"];
+export type EntitiesResponse = Schemas["EntitiesResponse"];
+export type ObservedTrait = Schemas["ObservedTrait"];
+export type Lease = Schemas["Lease"];
+export type LeasePriority = Schemas["LeasePriority"];
+export type TraitKind = Schemas["TraitKind"];
+export type ValueQuality = Schemas["ValueQuality"];
+export type ExplainReport = Schemas["ExplainReport"];
+export type TraitExplanation = Schemas["TraitExplanation"];
+export type AcquireLeaseRequest = Schemas["AcquireLeaseRequest"];
+export type MutationResponse = Schemas["MutationResponse"];
+export type DashboardPage = Schemas["DashboardPage"];
+export type DashboardSection = Schemas["DashboardSection"];
+export type DashboardWidget = Schemas["DashboardWidget"];
+export type DiscoveredDevice = Schemas["DiscoveredDevice"];
+export type DriverHealth = Schemas["DriverHealth"];
+export type DriverStatus = Schemas["DriverStatus"];
+export type KernelEvent = Schemas["KernelEvent"];
+export type TraceSpan = Schemas["TraceSpan"];
+export type ConfigCommit = Schemas["ConfigCommit"];
+export type ConfigHistoryResponse = Schemas["ConfigHistoryResponse"];
+export type GitMode = Schemas["GitMode"];
+
+export const api = createClient<paths>({ baseUrl: "/" });
+
+/** A failed kernel request, with the HTTP status and the kernel's reason. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function describe(error: unknown, response: Response): string {
+  if (typeof error === "string" && error.trim() !== "") {
+    return error;
+  }
+  if (typeof error === "object" && error !== null) {
+    for (const key of ["message", "error", "detail"]) {
+      const value: unknown = Reflect.get(error, key);
+      if (typeof value === "string" && value !== "") {
+        return value;
+      }
+    }
+  }
+  if (response.status === 0 || response.status >= 502) {
+    return "The kernel isn't responding. Check that domusd is running.";
+  }
+  return `${response.status} ${response.statusText}`.trim();
+}
+
+/** Returns a request's data, or throws an {@link ApiError}. */
+export async function unwrap<T>(
+  request: Promise<{ data?: T; error?: unknown; response: Response }>,
+): Promise<T> {
+  const { data, error, response } = await request;
+  if (!response.ok || data === undefined) {
+    throw new ApiError(response.status, describe(error, response));
+  }
+  return data;
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return "Something went wrong talking to the kernel.";
+}

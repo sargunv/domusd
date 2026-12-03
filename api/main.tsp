@@ -1,0 +1,277 @@
+import "@typespec/http";
+import "@typespec/openapi";
+
+using TypeSpec.Http;
+using TypeSpec.OpenAPI;
+
+@service(#{ title: "domusd Kernel API" })
+@info(#{ version: "0.1.0" })
+namespace Domusd;
+
+enum GitMode {
+  embedded,
+  remote,
+  readonly,
+}
+
+enum TraitKind {
+  switchable,
+  dimmable,
+  color_temp,
+  color_rgb,
+  contact_sensor,
+  button,
+  air_quality,
+  media_player,
+  climate,
+  energy_meter,
+  sensor,
+  binary_sensor,
+  trigger_only,
+}
+
+enum ValueQuality {
+  ok,
+  stale,
+  unavailable,
+}
+
+enum LeasePriority {
+  automation,
+  agent,
+  manual,
+  safety,
+}
+
+enum DriverStatus {
+  healthy,
+  degraded,
+  auth_expired,
+  unreachable,
+}
+
+model HealthResponse {
+  status: string;
+  version: string;
+  home_name: string;
+  git_mode: GitMode;
+  uptime_seconds: int64;
+  entities_count: int32;
+  automations_count: int32;
+  dashboards_count: int32;
+}
+
+model ObservedTrait {
+  value: Record<unknown>;
+  quality: ValueQuality;
+  last_reported: utcDateTime;
+  last_changed: utcDateTime;
+  source_driver: string;
+}
+
+model Lease {
+  id: string;
+  entity_id: string;
+  trait_kind: TraitKind;
+  owner: string;
+  priority: LeasePriority;
+  desired: Record<unknown>;
+  reason: string;
+  acquired_at: utcDateTime;
+  expires_at?: utcDateTime | null;
+  trace_id?: string | null;
+}
+
+model EntityView {
+  id: string;
+  name: string;
+  room: string;
+  tags: string[];
+  declared_traits: TraitKind[];
+  observed: Record<ObservedTrait>;
+  active_leases: Lease[];
+  matter_expose: boolean;
+}
+
+model EntitiesResponse {
+  entities: EntityView[];
+  rooms: Record<string>;
+}
+
+model TraitExplanation {
+  trait_kind: TraitKind;
+  observed?: ObservedTrait | null;
+  winning_lease?: Lease | null;
+  suppressed_leases: Lease[];
+  converged: boolean;
+}
+
+model ExplainReport {
+  entity_id: string;
+  room: string;
+  traits: TraitExplanation[];
+  evaluated_at: utcDateTime;
+}
+
+model AcquireLeaseRequest {
+  owner: string;
+  priority: LeasePriority;
+  desired: Record<unknown>;
+  reason: string;
+  ttl_seconds?: int64 | null;
+}
+
+model MutationResponse {
+  events_recorded: int32;
+  commands_emitted: int32;
+  trace_id: string;
+}
+
+model DashboardWidget {
+  type: string;
+  label?: string | null;
+  scene?: string | null;
+  entity_id?: string | null;
+  room_id?: string | null;
+  title?: string | null;
+  entity_ids?: string[];
+  metrics?: string[];
+}
+
+model DashboardSection {
+  title: string;
+  widgets: DashboardWidget[];
+}
+
+model DashboardPage {
+  id: string;
+  title: string;
+  sections: DashboardSection[];
+}
+
+model DashboardsResponse {
+  dashboards: DashboardPage[];
+}
+
+model DiscoveredDevice {
+  driver: string;
+  external_id: string;
+  name: string;
+  manufacturer?: string | null;
+  `model`?: string | null;
+  suggested_traits: TraitKind[];
+  first_seen: utcDateTime;
+  last_seen: utcDateTime;
+}
+
+model DiscoveryResponse {
+  devices: DiscoveredDevice[];
+}
+
+model DriverHealth {
+  driver: string;
+  status: DriverStatus;
+  message?: string | null;
+  last_seen: utcDateTime;
+}
+
+model DriversResponse {
+  drivers: DriverHealth[];
+}
+
+model KernelEvent {
+  id: string;
+  trace_id: string;
+  timestamp: utcDateTime;
+  payload: Record<unknown>;
+}
+
+model EventsResponse {
+  events: KernelEvent[];
+}
+
+model TraceSpan {
+  trace_id: string;
+  span_id: string;
+  parent_span_id?: string | null;
+  name: string;
+  entity_id?: string | null;
+  started_at: utcDateTime;
+  duration_us: int64;
+  status: string;
+  attributes: Record<unknown>;
+}
+
+model TracesResponse {
+  spans: TraceSpan[];
+}
+
+model MetricPoint {
+  entity_id: string;
+  metric_name: string;
+  timestamp: utcDateTime;
+  value: float64;
+}
+
+model MetricsResponse {
+  points: MetricPoint[];
+}
+
+model ConfigCommit {
+  hash: string;
+  timestamp: string;
+  author: string;
+  message: string;
+}
+
+model ConfigHistoryResponse {
+  mode: GitMode;
+  commits: ConfigCommit[];
+}
+
+@route("/api/v1")
+interface KernelApi {
+  @get @route("/health") getHealth(): HealthResponse;
+  @get @route("/entities") listEntities(): EntitiesResponse;
+  @get @route("/entities/{id}") getEntity(@path id: string): EntityView;
+  @get @route("/entities/{id}/explain") explainEntity(
+    @path id: string,
+  ): ExplainReport;
+
+  @post @route("/entities/{id}/leases") acquireLease(
+    @path id: string,
+    @body body: AcquireLeaseRequest,
+  ): MutationResponse;
+
+  @delete @route("/entities/{id}/leases/{owner}") releaseLease(
+    @path id: string,
+    @path owner: string,
+  ): MutationResponse;
+
+  @post @route("/scenes/{id}/activate") activateScene(
+    @path id: string,
+  ): MutationResponse;
+
+  @get @route("/dashboards") listDashboards(): DashboardsResponse;
+  @get @route("/discovery") listDiscovery(): DiscoveryResponse;
+  @get @route("/drivers") listDrivers(): DriversResponse;
+
+  @get @route("/events") listEvents(
+    @query entity_id?: string,
+    @query limit?: int32,
+  ): EventsResponse;
+
+  @get @route("/traces") listTraces(
+    @query entity_id?: string,
+    @query limit?: int32,
+  ): TracesResponse;
+
+  @get @route("/metrics/{entity_id}/{metric_name}") queryMetrics(
+    @path entity_id: string,
+    @path metric_name: string,
+    @query limit?: int32,
+  ): MetricsResponse;
+
+  @get @route("/config/history") configHistory(): ConfigHistoryResponse;
+  @post @route("/config/reload") reloadConfig(): HealthResponse;
+}

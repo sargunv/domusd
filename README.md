@@ -25,16 +25,41 @@ while staying self-contained enough to run as a single binary in any homelab:
   optional OpenTelemetry (OTLP) export to whatever observability stack you
   already run.
 - **Voice, native mobile, and web UI.** Embedded Rust Matter Bridge
-  (`rs-matter`) for local LAN voice and phone control via Alexa, Apple
+  (`rs-matter`, planned) for local LAN voice and phone control via Alexa, Apple
   Home/Siri, and Google Home—paired with a clean React SPA rendering
   Starlark-declared dashboards, OIDC + API-token auth, and an embedded LLM agent
   harness that makes declarative home automation effortless even for
   non-engineers.
 
-## Status
+## Quick Start
 
-Early architecture and prototyping phase. Read the full design in
-[`docs/vision.md`](docs/vision.md).
+Requires [mise](https://mise.jdx.dev):
+
+```sh
+mise install
+mise run api-gen
+pnpm --filter @domusd/web run build
+
+# Validate the example declarative home (TOML + Starlark + dashboard refs)
+cargo run --bin domusctl -- check examples/demo-home
+
+# Simulate 24 hours of solar-noon reconciliation offline
+cargo run --bin domusctl -- simulate examples/demo-home --hours 24
+
+# Boot domusd with the bundled web UI
+cargo run --bin domusd -- \
+  --config examples/demo-home \
+  --db /tmp/domusd-demo.db \
+  --web-dir web/dist \
+  --addr 127.0.0.1:8080
+```
+
+Open `http://127.0.0.1:8080` or query via `domusctl health`, `domusctl get`,
+`domusctl explain bedroom.lamp`, and `domusctl drivers`.
+
+## Architecture
+
+Read the full vision and architecture in [`docs/vision.md`](docs/vision.md).
 
 ## License
 

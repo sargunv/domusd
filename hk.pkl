@@ -4,4 +4,20 @@ import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtin
 steps {
   ["dprint"] = Builtins.dprint
   ["jactionlint"] = Builtins.jactionlint
+  ["cargo-clippy"] {
+    glob = List("**/*.rs")
+    check = "cargo clippy --workspace --all-targets -- -D warnings"
+    fix = "cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged"
+  }
+  ["tsp-format"] {
+    glob = List("api/**/*.tsp")
+    check = "cd api && pnpm exec tsp format . --check"
+    fix = "cd api && pnpm exec tsp format ."
+  }
+  ["vp-check"] {
+    glob = List("web/**/*.ts", "web/**/*.tsx", "web/**/*.js", "web/**/*.jsx")
+    workspace_indicator = "vite.config.ts"
+    check = "cd {{workspace}} && pnpm exec vp check --no-fmt"
+    fix = "cd {{workspace}} && pnpm exec vp check --no-fmt --fix"
+  }
 }

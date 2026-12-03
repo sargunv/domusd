@@ -1,0 +1,490 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::guardrails::GuardrailRule;
+use crate::traits::{TraitKind, TraitValue};
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config path {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse TOML in {path}: {source}")]
+    Toml {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+    #[error("validation error: {0}")]
+    Validation(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitMode {
+    #[default]
+    Embedded,
+    Remote,
+    Readonly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationMode {
+    #[default]
+    Enforce,
+    Shadow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HomeLocation {
+    pub latitude: f64,
+    pub longitude: f64,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+}
+
+fn default_timezone() -> String {
+    "UTC".to_string()
+}
+
+impl Default for HomeLocation {
+    fn default() -> Self {
+        Self {
+            latitude: 47.6062,
+            longitude: -122.3321,
+            timezone: "America/Los_Angeles".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HomeAssistantBridgeConfig {
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+    /// Optional env var name holding the Home Assistant long-lived access token.
+    #[serde(default = "default_ha_token_env")]
+    pub token_env: String,
+    /// Optional path to a file holding the token (e.g., mounted secret).
+    pub token_file: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ha_token_env() -> String {
+    "DOMUSD_HA_TOKEN".to_string()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BridgesConfig {
+    pub home_assistant: Option<HomeAssistantBridgeConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RoomSpec {
+    pub name: String,
+    #[serde(default)]
+    pub floor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TraitBinding {
+    pub driver: String,
+    pub device: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EntitySpec {
+    pub name: Option<String>,
+    pub room: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub traits: BTreeMap<TraitKind, TraitBinding>,
+    #[serde(default)]
+    pub matter_expose: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupSpec {
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SceneSpec {
+    pub name: String,
+    pub description: Option<String>,
+    pub actions: BTreeMap<String, Vec<TraitValue>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AutomationFile {
+    pub name: String,
+    pub path: String,
+    pub mode: AutomationMode,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DashboardFile {
+    pub name: String,
+    pub path: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RootFile {
+    #[serde(default = "default_home_name")]
+    name: String,
+    #[serde(default)]
+    location: HomeLocation,
+    #[serde(default)]
+    git_mode: GitMode,
+    #[serde(default)]
+    bridges: BridgesConfig,
+    #[serde(default)]
+    params: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    rooms: BTreeMap<String, RoomSpec>,
+    #[serde(default)]
+    entities: BTreeMap<String, EntitySpec>,
+    #[serde(default)]
+    groups: BTreeMap<String, GroupSpec>,
+    #[serde(default)]
+    scenes: BTreeMap<String, SceneSpec>,
+    #[serde(default)]
+    guardrails: Vec<GuardrailRule>,
+    #[serde(default)]
+    automation_modes: BTreeMap<String, AutomationMode>,
+}
+
+fn default_home_name() -> String {
+    "Home".to_string()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TopologyFragment {
+    #[serde(default)]
+    rooms: BTreeMap<String, RoomSpec>,
+    #[serde(default)]
+    entities: BTreeMap<String, EntitySpec>,
+    #[serde(default)]
+    groups: BTreeMap<String, GroupSpec>,
+    #[serde(default)]
+    scenes: BTreeMap<String, SceneSpec>,
+    #[serde(default)]
+    guardrails: Vec<GuardrailRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DomusConfig {
+    pub name: String,
+    pub location: HomeLocation,
+    pub git_mode: GitMode,
+    pub bridges: BridgesConfig,
+    pub params: BTreeMap<String, serde_json::Value>,
+    pub rooms: BTreeMap<String, RoomSpec>,
+    pub entities: BTreeMap<String, EntitySpec>,
+    pub groups: BTreeMap<String, GroupSpec>,
+    pub scenes: BTreeMap<String, SceneSpec>,
+    pub guardrails: Vec<GuardrailRule>,
+    pub automations: Vec<AutomationFile>,
+    pub dashboards: Vec<DashboardFile>,
+}
+
+impl Default for DomusConfig {
+    fn default() -> Self {
+        Self {
+            name: default_home_name(),
+            location: HomeLocation::default(),
+            git_mode: GitMode::Embedded,
+            bridges: BridgesConfig::default(),
+            params: BTreeMap::new(),
+            rooms: BTreeMap::new(),
+            entities: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            scenes: BTreeMap::new(),
+            guardrails: Vec::new(),
+            automations: Vec::new(),
+            dashboards: Vec::new(),
+        }
+    }
+}
+
+impl DomusConfig {
+    /// Load and validate a declarative config directory (`domusd.toml`,
+    /// `topology/*.toml`, `automations/*.star`, `dashboards/*.star`).
+    pub fn load_dir(dir: &Path) -> Result<Self, ConfigError> {
+        let root_path = dir.join("domusd.toml");
+        let root: RootFile = if root_path.exists() {
+            let raw = fs::read_to_string(&root_path).map_err(|source| ConfigError::Io {
+                path: root_path.clone(),
+                source,
+            })?;
+            toml::from_str(&raw).map_err(|source| ConfigError::Toml {
+                path: root_path.clone(),
+                source,
+            })?
+        } else {
+            return Err(ConfigError::Validation(format!(
+                "missing domusd.toml in {}",
+                dir.display()
+            )));
+        };
+
+        let mut cfg = Self {
+            name: root.name,
+            location: root.location,
+            git_mode: root.git_mode,
+            bridges: root.bridges,
+            params: root.params,
+            rooms: root.rooms,
+            entities: root.entities,
+            groups: root.groups,
+            scenes: root.scenes,
+            guardrails: root.guardrails,
+            automations: Vec::new(),
+            dashboards: Vec::new(),
+        };
+
+        let topo_dir = dir.join("topology");
+        if topo_dir.is_dir() {
+            let mut files = collect_files_with_ext(&topo_dir, "toml")?;
+            files.sort();
+            for path in files {
+                let raw = fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                let frag: TopologyFragment =
+                    toml::from_str(&raw).map_err(|source| ConfigError::Toml {
+                        path: path.clone(),
+                        source,
+                    })?;
+                merge_unique("room", &mut cfg.rooms, frag.rooms)?;
+                merge_unique("entity", &mut cfg.entities, frag.entities)?;
+                merge_unique("group", &mut cfg.groups, frag.groups)?;
+                merge_unique("scene", &mut cfg.scenes, frag.scenes)?;
+                cfg.guardrails.extend(frag.guardrails);
+            }
+        }
+
+        let auto_dir = dir.join("automations");
+        if auto_dir.is_dir() {
+            let mut files = collect_files_with_ext(&auto_dir, "star")?;
+            files.sort();
+            for path in files {
+                let source = fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                let name = file_stem(&path);
+                let mode = root
+                    .automation_modes
+                    .get(&name)
+                    .copied()
+                    .unwrap_or(AutomationMode::Enforce);
+                cfg.automations.push(AutomationFile {
+                    name,
+                    path: relative_display(dir, &path),
+                    mode,
+                    source,
+                });
+            }
+        }
+
+        let dash_dir = dir.join("dashboards");
+        if dash_dir.is_dir() {
+            let mut files = collect_files_with_ext(&dash_dir, "star")?;
+            files.sort();
+            for path in files {
+                let source = fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                cfg.dashboards.push(DashboardFile {
+                    name: file_stem(&path),
+                    path: relative_display(dir, &path),
+                    source,
+                });
+            }
+        }
+
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !(-90.0..=90.0).contains(&self.location.latitude) {
+            return Err(ConfigError::Validation(format!(
+                "invalid latitude: {}",
+                self.location.latitude
+            )));
+        }
+        if !(-180.0..=180.0).contains(&self.location.longitude) {
+            return Err(ConfigError::Validation(format!(
+                "invalid longitude: {}",
+                self.location.longitude
+            )));
+        }
+
+        for (id, entity) in &self.entities {
+            if !self.rooms.contains_key(&entity.room) {
+                return Err(ConfigError::Validation(format!(
+                    "entity '{id}' references unknown room '{}'",
+                    entity.room
+                )));
+            }
+            if entity.traits.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "entity '{id}' must declare at least one trait binding"
+                )));
+            }
+        }
+
+        for (gid, group) in &self.groups {
+            if self.entities.contains_key(gid) {
+                return Err(ConfigError::Validation(format!(
+                    "group '{gid}' collides with an entity of the same id"
+                )));
+            }
+            for member in &group.members {
+                if !self.entities.contains_key(member) && !self.groups.contains_key(member) {
+                    return Err(ConfigError::Validation(format!(
+                        "group '{gid}' references unknown member '{member}'"
+                    )));
+                }
+            }
+            // Cycle check via DFS.
+            let mut visiting = HashSet::new();
+            let mut visited = HashSet::new();
+            self.check_group_cycle(gid, &mut visiting, &mut visited)?;
+        }
+
+        for (sid, scene) in &self.scenes {
+            for target in scene.actions.keys() {
+                if !self.entities.contains_key(target) && !self.groups.contains_key(target) {
+                    return Err(ConfigError::Validation(format!(
+                        "scene '{sid}' references unknown target '{target}'"
+                    )));
+                }
+            }
+        }
+
+        for rule in &self.guardrails {
+            rule.validate().map_err(ConfigError::Validation)?;
+        }
+
+        Ok(())
+    }
+
+    fn check_group_cycle(
+        &self,
+        gid: &str,
+        visiting: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) -> Result<(), ConfigError> {
+        if visited.contains(gid) {
+            return Ok(());
+        }
+        if !visiting.insert(gid.to_string()) {
+            return Err(ConfigError::Validation(format!(
+                "cyclic group reference involving '{gid}'"
+            )));
+        }
+        if let Some(group) = self.groups.get(gid) {
+            for member in &group.members {
+                if self.groups.contains_key(member) {
+                    self.check_group_cycle(member, visiting, visited)?;
+                }
+            }
+        }
+        visiting.remove(gid);
+        visited.insert(gid.to_string());
+        Ok(())
+    }
+
+    /// Expand a target (either a direct entity id or a group id) into concrete
+    /// entity ids in deterministic order.
+    pub fn expand_target(&self, target: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        self.expand_into(target, &mut seen, &mut out);
+        out
+    }
+
+    fn expand_into(&self, target: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+        if !seen.insert(target.to_string()) {
+            return;
+        }
+        if self.entities.contains_key(target) {
+            out.push(target.to_string());
+        } else if let Some(group) = self.groups.get(target) {
+            for member in &group.members {
+                self.expand_into(member, seen, out);
+            }
+        }
+    }
+}
+
+fn merge_unique<V>(
+    label: &str,
+    dst: &mut BTreeMap<String, V>,
+    src: BTreeMap<String, V>,
+) -> Result<(), ConfigError> {
+    for (k, v) in src {
+        if dst.contains_key(&k) {
+            return Err(ConfigError::Validation(format!(
+                "duplicate {label} id '{k}'"
+            )));
+        }
+        dst.insert(k, v);
+    }
+    Ok(())
+}
+
+fn collect_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, ConfigError> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|source| ConfigError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| ConfigError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.is_file() && path.extension().is_some_and(|e| e == ext) {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unnamed")
+        .to_string()
+}
+
+fn relative_display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}

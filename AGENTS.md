@@ -4,18 +4,53 @@ A declarative, agent-friendly microkernel for local-first home automation.
 
 ## Project map
 
-- `README.md` — Project overview and entry point.
+- `README.md` — Project overview and quick start.
 - `docs/vision.md` — Core vision, architecture, scripting model, agent harness
   design, and migration strategy.
-- `mise.toml`, `hk.pkl`, `dprint.jsonc` — Pinned toolchain, lint hooks, and
-  formatting configuration.
+- `crates/domus-core/` — Typed capability traits, declarative TOML config
+  loader, composite entity graph, lease arbitrator (`explain`), and policy
+  guardrails.
+- `crates/domus-store/` — Embedded SQLite WAL persistence (`sqlx` migrations)
+  for events, durable leases, causal trace spans, metric samples, driver health,
+  and discovery inbox.
+- `crates/domus-starlark/` — Embedded sandboxed Starlark engine
+  (`starlark-rust`) for pure automations, astronomical solar clock
+  (`solar-positioning`), Starlark dashboards, and deterministic offline replay
+  simulator.
+- `crates/domus-bridge-ha/` — Home Assistant WebSocket bridge (read-only shadow
+  mode by default) for Strangler-Fig migration.
+- `crates/domusd/` — Main daemon binary (`axum` HTTP/WS API, `/metrics`, auth
+  middleware, embedded Git config history, static SPA serving).
+- `crates/domusctl/` — CLI binary (`check`, `simulate`, `health`, `get`, `set`,
+  `explain`, `discover`, `drivers`, `traces`, `reload`).
+- `api/` — TypeSpec API contract emitting `api/gen/openapi.yaml`.
+- `web/` — Vite + TypeScript + React 19 + Tailwind v4 + TanStack Router/Query +
+  Radix UI SPA rendering Starlark dashboards, live entity controls,
+  explain/trace views, and system diagnostics.
+- `examples/demo-home/` — Complete sample declarative home configuration
+  (topology, Starlark automations, Starlark dashboard).
+- `mise.toml`, `hk.pkl`, `dprint.jsonc` — Pinned polyglot toolchain, lint hooks,
+  and formatting configuration.
 
 ## Dev tool commands
 
-- `mise install` — Install pinned repo tools and git hooks.
-- `mise run check` — Run all `hk` checks (formatting and workflow lint).
+- `mise install` — Install pinned Rust, Node, pnpm, hk, dprint, and git hooks.
+- `mise run check` — Run all `hk` checks (`dprint`, `cargo-clippy`,
+  `tsp-format`, `vp-check`, `jactionlint`).
 - `mise run fix` — Auto-fix formatting and lint issues.
+- `mise run test` — Run `cargo test --workspace`.
+- `mise run api-gen` — Compile `api/` TypeSpec to OpenAPI and regenerate
+  `web/src/gen/api.d.ts`.
 
 ## Project invariants
 
-<!-- Fill in non-negotiable rules as implementation takes shape. -->
+- `unsafe_code = "forbid"` across the Rust workspace; ban `any` in TypeScript.
+- Keep `domusd` portable: zero external observability, Git server, or LLM
+  services may be required for core operation.
+- Never stage arbitrary or secret files when initializing/committing in embedded
+  Git config mode—stage only whitelisted declarative paths.
+- Reject non-finite numeric values (`NaN`, `±Inf`, `f32` overflow) and
+  non-positive/overflowing lease TTLs before mutating state or persisting to
+  SQLite.
+- Never commit personal home details (names, emails, LAN IPs, account IDs,
+  serials, tokens) to this public repository.

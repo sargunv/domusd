@@ -8,12 +8,24 @@ lockfile_mode = "merge"
 "aqua:dprint/dprint" = "0.66.1"
 "aqua:jdx/hk" = "2.15.0"
 "aqua:jdx/jactionlint" = "2.7.0"
+"aqua:pnpm/pnpm" = "12.25.1"
+"core:node" = "26.14.0"
+"core:rust" = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy" }
+
+[deps.pnpm]
+auto = true
 
 [tasks.check]
 run = "hk check --all"
 
 [tasks.fix]
 run = "hk fix --all"
+
+[tasks.test]
+run = "cargo test --workspace"
+
+[tasks.api-gen]
+run = "pnpm --filter @domusd/api run build && pnpm --filter @domusd/web run gen"
 
 [hooks]
 postinstall = ["hk install --mise"]

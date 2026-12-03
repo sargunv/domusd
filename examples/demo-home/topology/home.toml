@@ -1,0 +1,114 @@
+[rooms.living_room]
+name = "Living Room"
+
+[rooms.kitchen]
+name = "Kitchen"
+
+[rooms.bedroom]
+name = "Bedroom"
+
+[rooms.bathroom]
+name = "Bathroom"
+
+[entities."living_room.ceiling_lights"]
+name = "Living Room Lights"
+room = "living_room"
+tags = ["lighting", "main"]
+matter_expose = true
+[entities."living_room.ceiling_lights".traits.switchable]
+driver = "home_assistant"
+device = "light.living_room_lights"
+[entities."living_room.ceiling_lights".traits.dimmable]
+driver = "home_assistant"
+device = "light.living_room_lights"
+
+[entities."living_room.grow_light_shelf_2"]
+name = "Second Shelf Grow Lights"
+room = "living_room"
+tags = ["plants"]
+[entities."living_room.grow_light_shelf_2".traits.switchable]
+driver = "home_assistant"
+device = "switch.second_shelf_grow_lights"
+
+[entities."living_room.grow_light_shelf_3"]
+name = "Third Shelf Grow Lamp"
+room = "living_room"
+tags = ["plants"]
+[entities."living_room.grow_light_shelf_3".traits.switchable]
+driver = "home_assistant"
+device = "light.third_shelf_grow_lamp"
+
+[entities."living_room.air_quality"]
+name = "Living Room Air Quality"
+room = "living_room"
+tags = ["sensor"]
+[entities."living_room.air_quality".traits.air_quality]
+driver = "home_assistant"
+device = "sensor.living_room_air_quality_carbon_dioxide"
+
+# Composite entity: media_player from network TV + power_on from IR blaster
+[entities."living_room.tv"]
+name = "Living Room TV"
+room = "living_room"
+tags = ["media"]
+[entities."living_room.tv".traits.media_player]
+driver = "home_assistant"
+device = "media_player.lg_webos_smart_tv"
+[entities."living_room.tv".traits.trigger_only]
+driver = "home_assistant"
+device = "button.infrared_module_1_lg_tv_power_on"
+
+[entities."bedroom.lamp"]
+name = "Bedroom Lamp"
+room = "bedroom"
+tags = ["lighting", "lamp"]
+matter_expose = true
+[entities."bedroom.lamp".traits.switchable]
+driver = "home_assistant"
+device = "light.bedroom_lamp"
+[entities."bedroom.lamp".traits.dimmable]
+driver = "home_assistant"
+device = "light.bedroom_lamp"
+[entities."bedroom.lamp".traits.color_temp]
+driver = "home_assistant"
+device = "light.bedroom_lamp"
+
+[entities."bedroom.speaker"]
+name = "Bedroom Speaker"
+room = "bedroom"
+tags = ["media", "sonos"]
+[entities."bedroom.speaker".traits.media_player]
+driver = "home_assistant"
+device = "media_player.bedroom"
+
+[entities."bedroom.sound_remote"]
+name = "Sound Remote"
+room = "bedroom"
+tags = ["remote"]
+[entities."bedroom.sound_remote".traits.button]
+driver = "home_assistant"
+device = "sound_remote"
+
+[entities."bathroom.towel_warmer"]
+name = "Towel Warmer"
+room = "bathroom"
+tags = ["appliance"]
+matter_expose = true
+[entities."bathroom.towel_warmer".traits.switchable]
+driver = "home_assistant"
+device = "switch.towel_warmer"
+
+[groups."lights.grow"]
+name = "Grow Lights"
+members = ["living_room.grow_light_shelf_2", "living_room.grow_light_shelf_3"]
+
+[scenes.evening_lights]
+name = "Evening Lights"
+description = "Warm low ambient lighting"
+[scenes.evening_lights.actions]
+"living_room.ceiling_lights" = [{ kind = "switchable", on = false }]
+"bedroom.lamp" = [
+  { kind = "switchable", on = true },
+  { kind = "dimmable", brightness_pct = 65.0 },
+  { kind = "color_temp", kelvin = 2200 },
+]

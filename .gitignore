@@ -1,3 +1,12 @@
 /docs/scratch/
 /target/
+/node_modules/
+**/node_modules/
+/api/gen/
+/web/dist/
+/web/src/gen/
+/web/src/routeTree.gen.ts
+*.db
+*.db-shm
+*.db-wal
 .DS_Store

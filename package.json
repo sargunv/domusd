@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "domusd-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.25.1"
+}
