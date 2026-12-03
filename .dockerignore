@@ -1,0 +1,11 @@
+.git
+target
+node_modules
+**/node_modules
+api/gen
+web/dist
+web/src/gen
+*.db
+*.db-shm
+*.db-wal
+docs/scratch

@@ -479,20 +479,22 @@ A fast, focused, self-hosted SPA bundled with `domusd` (or served statically):
   4. **Agent & Config:** Conversational agent panel, recent config commits, diff
      viewer, and one-click rollback.
 
-#### Authentication & External MCP
+#### Authentication & External API
 
 Following a proven self-hosted OIDC pattern (modeled on `horologia`):
 
 - **Standard OIDC** (`DOMUSD_OIDC_ISSUER`, client ID/secret, optional
   auto-redirect & auto-register) — works cleanly out of the box with Authelia,
-  Authentik, Keycloak, Pocket ID, etc.
+  Authentik, Keycloak, Pocket ID, etc., alongside trusted reverse-proxy
+  forward-auth (`DOMUSD_TRUSTED_PROXY_IPS`).
 - **Optional local password auth** for standalone homelabs without an IdP
   (automatically disableable when OIDC auto-redirect is active), plus an
   explicit local-only mode for isolated LAN dev.
-- **Scoped API tokens & Streamable-HTTP `/mcp`:** Exposes an OAuth-discoverable
-  (or bearer-token) MCP endpoint at `/mcp` so external coding agents and desktop
-  assistants can query and control the home using the exact same typed tools as
-  the embedded agent.
+- **Scoped API tokens:** External tools and scripts talk directly to the typed
+  OpenAPI HTTP/WebSocket API (`/api/v1/*`) using Bearer tokens. A separate MCP
+  server endpoint is intentionally low-priority because the OpenAPI contract and
+  the built-in agent harness's native tool schemas already cover those needs
+  without duplicating surfaces.
 
 #### Portable Observability
 
