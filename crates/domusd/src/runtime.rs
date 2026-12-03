@@ -46,6 +46,8 @@ pub struct KernelRuntime {
     pub config_mutation_lock: Arc<Mutex<()>>,
     /// Caps concurrent `git` diff subprocesses for `/api/v1/config/diff`.
     diff_semaphore: Arc<Semaphore>,
+    /// Caps concurrent LSP diagnostic and definition blocking jobs across sockets.
+    pub lsp_semaphore: Arc<Semaphore>,
     /// Per-session locks serializing concurrent user turns in an agent session.
     session_locks: Arc<Mutex<HashMap<Uuid, Arc<Mutex<()>>>>>,
     /// Tracks detached streaming agent runs per session.
@@ -109,6 +111,7 @@ impl KernelRuntime {
             lease_persist_lock: Arc::new(Mutex::new(())),
             config_mutation_lock: Arc::new(Mutex::new(())),
             diff_semaphore: Arc::new(Semaphore::new(4)),
+            lsp_semaphore: Arc::new(Semaphore::new(4)),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             agent_runs: AgentRunRegistry::new(),
             last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),

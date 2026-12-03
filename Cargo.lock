@@ -1363,7 +1363,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "starlark",
  "tokio",
+ "toml",
+ "toml_edit",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -6254,6 +6257,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

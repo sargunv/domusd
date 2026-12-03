@@ -193,6 +193,20 @@ model DiscoveryResponse {
   devices: DiscoveredDevice[];
 }
 
+model DiscoveryDraftRequest {
+  driver: string;
+  external_id: string;
+  room?: string | null;
+  entity_id?: string | null;
+  target_path?: string | null;
+}
+
+model DiscoveryDraftResponse {
+  path: string;
+  entity_id: string;
+  content: string;
+}
+
 model DriverHealth {
   driver: string;
   status: DriverStatus;
@@ -282,6 +296,16 @@ model WriteConfigFileRequest {
   path: string;
   content: string;
   commit_message?: string | null;
+}
+
+model CommitMessageRequest {
+  path: string;
+  content: string;
+}
+
+model CommitMessageResponse {
+  message: string;
+  generated: boolean;
 }
 
 model WriteConfigOutcome {
@@ -587,6 +611,22 @@ interface KernelApi {
   @get @route("/dashboards") listDashboards(): DashboardsResponse;
   @get @route("/automations") listAutomations(): AutomationsResponse;
   @get @route("/discovery") listDiscovery(): DiscoveryResponse;
+  @post @route("/discovery/draft") draftDiscoveryEntity(
+    @body body: DiscoveryDraftRequest,
+  ):
+    | DiscoveryDraftResponse
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 404;
+        @body body: ApiError;
+      };
   @get @route("/drivers") listDrivers(): DriversResponse;
 
   @get @route("/events") listEvents(
@@ -629,6 +669,18 @@ interface KernelApi {
     @body body: WriteConfigFileRequest,
   ):
     | WriteConfigOutcome
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      };
+  @post @route("/config/commit-message") suggestCommitMessage(
+    @body body: CommitMessageRequest,
+  ):
+    | CommitMessageResponse
     | {
         @statusCode statusCode: 400;
         @body body: ApiError;

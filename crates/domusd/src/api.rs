@@ -15,7 +15,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use domus_agent::{
     AgentAutonomy, AgentRunOptions, AgentStreamEvent, KernelBackend, TRIAGE_PROMPT,
-    generate_session_title,
+    generate_commit_message, generate_session_title,
 };
 use domus_core::{LeasePriority, TemperatureUnit, TraitValue};
 use domus_store::{AgentAttachment, UserRole};
@@ -75,16 +75,19 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/dashboards", get(list_dashboards))
         .route("/automations", get(list_automations))
         .route("/discovery", get(list_discovery))
+        .route("/discovery/draft", post(draft_discovery_entity))
         .route("/drivers", get(list_drivers))
         .route("/events", get(list_events))
         .route("/traces", get(list_traces))
         .route("/metrics/{entity_id}/{metric_name}", get(query_metrics))
         .route("/config/files", get(list_config_files))
         .route("/config/file", get(read_config_file).put(write_config_file))
+        .route("/config/commit-message", post(suggest_commit_message))
         .route("/config/diff", get(get_config_diff))
         .route("/config/history", get(config_history))
         .route("/config/reload", post(reload_config))
         .route("/config/rollback", post(rollback_config))
+        .route("/lsp", get(lsp_ws_handler))
         .route("/agent/status", get(get_agent_status))
         .route("/agent/models", get(list_agent_models))
         .route(
@@ -332,6 +335,8 @@ fn is_guest_blocked_path(path: &str) -> bool {
         || rel.starts_with("/drivers/")
         || rel == "/discovery"
         || rel.starts_with("/discovery/")
+        || rel == "/lsp"
+        || rel.starts_with("/lsp/")
         || rel == "/matter"
         || rel.starts_with("/matter/")
 }
@@ -691,6 +696,143 @@ async fn list_discovery(State(rt): State<KernelRuntime>) -> impl IntoResponse {
     Json(serde_json::json!({ "devices": devices }))
 }
 
+#[derive(Deserialize)]
+struct DiscoveryDraftRequest {
+    driver: String,
+    external_id: String,
+    room: Option<String>,
+    entity_id: Option<String>,
+    target_path: Option<String>,
+}
+
+async fn draft_discovery_entity(
+    State(rt): State<KernelRuntime>,
+    Json(req): Json<DiscoveryDraftRequest>,
+) -> Response {
+    let (device, known_rooms, known_entities, default_room) = {
+        let st = rt.state.read().await;
+        let Some(dev) = st
+            .discovery_inbox
+            .get(&(req.driver.clone(), req.external_id.clone()))
+            .cloned()
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "discovered device not found" })),
+            )
+                .into_response();
+        };
+        let rooms: std::collections::HashSet<String> = st.config.rooms.keys().cloned().collect();
+        let entities: std::collections::HashSet<String> =
+            st.config.entities.keys().cloned().collect();
+        let first_room = st
+            .config
+            .rooms
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "home".to_string());
+        (dev, rooms, entities, first_room)
+    };
+
+    let target_path = if let Some(p) = req
+        .target_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Err(err) = domus_agent::validate_declarative_rel_path(p) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+        if !p.starts_with("topology/") || !p.ends_with(".toml") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "target_path must be a topology/*.toml file" })),
+            )
+                .into_response();
+        }
+        p.to_string()
+    } else {
+        match KernelBackend::list_config_files(&rt).await {
+            Ok(files) => files
+                .into_iter()
+                .find(|f| f.starts_with("topology/") && f.ends_with(".toml"))
+                .unwrap_or_else(|| "topology/home.toml".to_string()),
+            Err(_) => "topology/home.toml".to_string(),
+        }
+    };
+
+    let safe_rel = match domus_agent::validate_declarative_rel_path(&target_path) {
+        Ok(p) => p,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let config_dir = rt.config_dir.clone();
+    let existing = match tokio::task::spawn_blocking(move || {
+        let full = crate::agent_backend::resolve_safe_config_path(&config_dir, &safe_rel)?;
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.file_type().is_file() => Ok(std::fs::read_to_string(&full)?),
+            Ok(_) => anyhow::bail!("target config path is not a regular file"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(err) => Err(err.into()),
+        }
+    })
+    .await
+    {
+        Ok(Ok(content)) => content,
+        Ok(Err(err)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let room = req
+        .room
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_room);
+
+    match crate::discovery_draft::insert_discovered_entity(
+        &existing,
+        &device,
+        room,
+        req.entity_id.as_deref(),
+        &known_rooms,
+        &known_entities,
+    ) {
+        Ok((entity_id, content)) => Json(serde_json::json!({
+            "path": target_path,
+            "entity_id": entity_id,
+            "content": content,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn list_drivers(State(rt): State<KernelRuntime>) -> impl IntoResponse {
     let st = rt.state.read().await;
     let drivers: Vec<serde_json::Value> = st
@@ -830,17 +972,99 @@ async fn read_config_file(
     }
 }
 
+#[derive(Deserialize)]
+struct CommitMessageRequest {
+    path: String,
+    content: String,
+}
+
+async fn resolve_commit_message(
+    rt: &KernelRuntime,
+    path: &str,
+    new_content: &str,
+    explicit: Option<&str>,
+    timeout_secs: u64,
+) -> (String, bool) {
+    if let Some(msg) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return (msg.to_string(), false);
+    }
+    let fallback = format!("chore(config): edit {path}");
+    let Some(agent_cfg) = rt.agent_config.clone() else {
+        return (fallback, false);
+    };
+    let Ok(safe_rel) = domus_agent::validate_declarative_rel_path(path) else {
+        return (fallback, false);
+    };
+    let config_dir = rt.config_dir.clone();
+    let old_content = tokio::task::spawn_blocking(move || {
+        crate::agent_backend::resolve_safe_config_path(&config_dir, &safe_rel)
+            .ok()
+            .and_then(|full| {
+                std::fs::symlink_metadata(&full)
+                    .ok()
+                    .filter(|m| m.file_type().is_file())
+                    .and_then(|_| std::fs::read_to_string(full).ok())
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    match tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        generate_commit_message(&agent_cfg, path, &old_content, new_content),
+    )
+    .await
+    {
+        Ok(Ok(msg)) => (msg, true),
+        Ok(Err(err)) => {
+            tracing::warn!(path, error = %err, "auto commit message generation failed");
+            (fallback, false)
+        }
+        Err(_) => {
+            tracing::warn!(path, "auto commit message generation timed out");
+            (fallback, false)
+        }
+    }
+}
+
+async fn suggest_commit_message(
+    State(rt): State<KernelRuntime>,
+    Json(req): Json<CommitMessageRequest>,
+) -> Response {
+    if let Err(err) = domus_agent::validate_declarative_rel_path(&req.path) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    let (message, generated) = resolve_commit_message(&rt, &req.path, &req.content, None, 6).await;
+    Json(serde_json::json!({
+        "message": message,
+        "generated": generated,
+    }))
+    .into_response()
+}
+
 async fn write_config_file(
     State(rt): State<KernelRuntime>,
     Json(req): Json<WriteConfigFileRequest>,
 ) -> Response {
-    let msg = req
-        .commit_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("chore(config): edit {}", req.path));
+    if let Err(err) = domus_agent::validate_declarative_rel_path(&req.path) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    let (msg, _) = resolve_commit_message(
+        &rt,
+        &req.path,
+        &req.content,
+        req.commit_message.as_deref(),
+        3,
+    )
+    .await;
     match KernelBackend::write_config_file(&rt, req.path, req.content, msg, AgentAutonomy::Direct)
         .await
     {
@@ -1292,10 +1516,18 @@ async fn send_agent_message(
         let prompt_for_title = req.content;
         let original_title = session.title.clone();
         tokio::spawn(async move {
-            if let Ok(title) = generate_session_title(&agent_cfg, &prompt_for_title).await {
-                let _ = store
-                    .rename_agent_session_if_title(session_id, &original_title, &title)
-                    .await;
+            match generate_session_title(&agent_cfg, &prompt_for_title).await {
+                Ok(title) => {
+                    if let Err(err) = store
+                        .rename_agent_session_if_title(session_id, &original_title, &title)
+                        .await
+                    {
+                        tracing::warn!(%session_id, error = %err, "failed to save generated session title");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(%session_id, error = %err, "failed to generate session title");
+                }
             }
         });
     }
@@ -1469,30 +1701,106 @@ async fn run_agent_triage(State(rt): State<KernelRuntime>) -> Response {
         .into_response()
 }
 
+const MAX_LSP_WS_BYTES: usize = 768 * 1024;
+
+fn normalize_host_port(scheme: &str, authority: &str) -> String {
+    let lower = authority.trim().to_ascii_lowercase();
+    if scheme == "https" {
+        lower.strip_suffix(":443").unwrap_or(&lower).to_string()
+    } else if scheme == "http" {
+        lower.strip_suffix(":80").unwrap_or(&lower).to_string()
+    } else {
+        lower
+    }
+}
+
+fn same_origin_ws_ok(headers: &HeaderMap, peer: Option<SocketAddr>, rt: &KernelRuntime) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let (origin_scheme, origin_rest) = if let Some(rest) = origin.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = origin.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return false;
+    };
+    let origin_authority = origin_rest.split('/').next().unwrap_or("");
+    let from_trusted_proxy = peer.is_some_and(|addr| rt.trusted_proxies.contains(&addr.ip()));
+
+    let req_host = if from_trusted_proxy {
+        headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(header::HOST))
+    } else {
+        headers.get(header::HOST)
+    }
+    .and_then(|v| v.to_str().ok())
+    .map(|h| h.split(',').next().unwrap_or("").trim())
+    .unwrap_or("");
+
+    let req_scheme = if from_trusted_proxy {
+        headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|p| {
+                p.split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+    } else {
+        None
+    };
+
+    if let Some(expected_scheme) = req_scheme.as_deref()
+        && expected_scheme != origin_scheme
+    {
+        return false;
+    }
+
+    !req_host.is_empty()
+        && normalize_host_port(origin_scheme, origin_authority)
+            == normalize_host_port(origin_scheme, req_host)
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     State(rt): State<KernelRuntime>,
 ) -> Response {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let origin_host = origin
-            .strip_prefix("https://")
-            .or_else(|| origin.strip_prefix("http://"))
-            .map(|rest| rest.split('/').next().unwrap_or(""));
-        let req_host = headers
-            .get("x-forwarded-host")
-            .or_else(|| headers.get(header::HOST))
-            .and_then(|v| v.to_str().ok())
-            .map(|h| h.split(',').next().unwrap_or("").trim());
-        if origin_host != req_host {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "cross-origin WebSocket rejected" })),
-            )
-                .into_response();
-        }
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if !same_origin_ws_ok(&headers, peer, &rt) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "cross-origin WebSocket rejected" })),
+        )
+            .into_response();
     }
-    ws.on_upgrade(move |socket| handle_ws(socket, rt))
+    ws.max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| handle_ws(socket, rt))
+}
+
+async fn lsp_ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    State(rt): State<KernelRuntime>,
+) -> Response {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if !same_origin_ws_ok(&headers, peer, &rt) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "cross-origin WebSocket rejected" })),
+        )
+            .into_response();
+    }
+    ws.max_message_size(MAX_LSP_WS_BYTES)
+        .max_frame_size(MAX_LSP_WS_BYTES)
+        .on_upgrade(move |socket| crate::lsp::handle_lsp_ws(socket, rt))
 }
 
 async fn handle_ws(mut socket: WebSocket, rt: KernelRuntime) {

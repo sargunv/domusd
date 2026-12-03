@@ -2,6 +2,8 @@ mod agent_backend;
 mod agent_runs;
 mod api;
 mod config_git;
+mod discovery_draft;
+mod lsp;
 mod oidc;
 mod runtime;
 

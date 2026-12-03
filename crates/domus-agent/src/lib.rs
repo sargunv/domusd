@@ -727,7 +727,9 @@ pub async fn generate_session_title(cfg: &AgentConfig, first_prompt: &str) -> Re
         .with_base_url(cfg.base_url.clone())
         .client();
     let agent = AgentBuilder::new(client.chat(model_name.to_string()))
-        .max_tokens(32)
+        // Reasoning models consume completion tokens while thinking before
+        // emitting the final title, so give them enough headroom to finish.
+        .max_tokens(512)
         .preamble(
             "Generate a concise 3 to 6 word title for this smart home assistant conversation. \
              Output plain text only: no quotes, no markdown, no prefixes, no trailing punctuation.",
@@ -749,6 +751,99 @@ pub async fn generate_session_title(cfg: &AgentConfig, first_prompt: &str) -> Re
         anyhow::bail!("empty generated title");
     }
     Ok(truncate_str(cleaned, 80))
+}
+
+/// Build a compact line-level summary of changes between `old_content` and
+/// `new_content` suitable for feeding to a fast model for commit messages.
+fn compact_diff_excerpt(old_content: &str, new_content: &str) -> String {
+    let old_lines: Vec<&str> = old_content.lines().collect();
+    let new_lines: Vec<&str> = new_content.lines().collect();
+    let mut prefix = 0;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while prefix + suffix < old_lines.len()
+        && prefix + suffix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_end = old_lines.len().saturating_sub(suffix);
+    let new_end = new_lines.len().saturating_sub(suffix);
+    let mut removed = String::new();
+    for line in &old_lines[prefix..old_end] {
+        let piece = truncate_str(line, 240);
+        if removed.len() + piece.len() + 2 > 1400 {
+            break;
+        }
+        removed.push('-');
+        removed.push_str(&piece);
+        removed.push('\n');
+    }
+    let mut added = String::new();
+    for line in &new_lines[prefix..new_end] {
+        let piece = truncate_str(line, 240);
+        if added.len() + piece.len() + 2 > 1800 {
+            break;
+        }
+        added.push('+');
+        added.push_str(&piece);
+        added.push('\n');
+    }
+    let mut out = String::with_capacity(removed.len() + added.len());
+    out.push_str(&removed);
+    out.push_str(&added);
+    if out.is_empty() {
+        truncate_str(new_content, 1600)
+    } else {
+        out
+    }
+}
+
+/// Generate a concise Conventional Commit message for a config file edit using
+/// the configured fast/title model (`DOMUSD_AGENT_TITLE_MODEL`, falling back
+/// to `DOMUSD_AGENT_MODEL`).
+pub async fn generate_commit_message(
+    cfg: &AgentConfig,
+    path: &str,
+    old_content: &str,
+    new_content: &str,
+) -> Result<String> {
+    let model_name = cfg
+        .title_model
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(&cfg.model);
+    let client = OpenAIConfig::new(cfg.api_key.clone())
+        .with_base_url(cfg.base_url.clone())
+        .client();
+    let agent = AgentBuilder::new(client.chat(model_name.to_string()))
+        .max_tokens(512)
+        .preamble(
+            "Write one Conventional Commit subject line (<= 72 chars) describing a declarative \
+             smart-home config edit (e.g. 'feat(automations): turn off porch light at 23:00' or \
+             'feat(topology): add kitchen pendant lamp'). Output plain text only: single line, \
+             no quotes, no backticks, no trailing period.",
+        )
+        .build();
+    let excerpt = compact_diff_excerpt(old_content, new_content);
+    let prompt = format!("File: {path}\n\nDiff excerpt:\n{excerpt}");
+    let raw = agent.prompt(prompt).await?.output().to_string();
+    let cleaned = raw
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '.'))
+        .trim();
+    if cleaned.is_empty() {
+        anyhow::bail!("empty generated commit message");
+    }
+    Ok(truncate_str(cleaned, 72))
 }
 
 pub async fn run_agent_turn_stream<F>(

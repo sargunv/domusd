@@ -266,31 +266,31 @@ pub struct DashboardFile {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-struct RootFile {
+pub struct RootFile {
     #[serde(default = "default_home_name")]
-    name: String,
+    pub name: String,
     #[serde(default)]
-    location: HomeLocation,
+    pub location: HomeLocation,
     #[serde(default)]
-    temperature_unit: TemperatureUnit,
+    pub temperature_unit: TemperatureUnit,
     #[serde(default)]
-    git_mode: GitMode,
+    pub git_mode: GitMode,
     #[serde(default)]
-    bridges: BridgesConfig,
+    pub bridges: BridgesConfig,
     #[serde(default)]
-    params: BTreeMap<String, serde_json::Value>,
+    pub params: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
-    rooms: BTreeMap<String, RoomSpec>,
+    pub rooms: BTreeMap<String, RoomSpec>,
     #[serde(default)]
-    entities: BTreeMap<String, EntitySpec>,
+    pub entities: BTreeMap<String, EntitySpec>,
     #[serde(default)]
-    groups: BTreeMap<String, GroupSpec>,
+    pub groups: BTreeMap<String, GroupSpec>,
     #[serde(default)]
-    scenes: BTreeMap<String, SceneSpec>,
+    pub scenes: BTreeMap<String, SceneSpec>,
     #[serde(default)]
-    guardrails: Vec<GuardrailRule>,
+    pub guardrails: Vec<GuardrailRule>,
     #[serde(default)]
-    automation_modes: BTreeMap<String, AutomationMode>,
+    pub automation_modes: BTreeMap<String, AutomationMode>,
 }
 
 fn default_home_name() -> String {
@@ -298,17 +298,17 @@ fn default_home_name() -> String {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-struct TopologyFragment {
+pub struct TopologyFragment {
     #[serde(default)]
-    rooms: BTreeMap<String, RoomSpec>,
+    pub rooms: BTreeMap<String, RoomSpec>,
     #[serde(default)]
-    entities: BTreeMap<String, EntitySpec>,
+    pub entities: BTreeMap<String, EntitySpec>,
     #[serde(default)]
-    groups: BTreeMap<String, GroupSpec>,
+    pub groups: BTreeMap<String, GroupSpec>,
     #[serde(default)]
-    scenes: BTreeMap<String, SceneSpec>,
+    pub scenes: BTreeMap<String, SceneSpec>,
     #[serde(default)]
-    guardrails: Vec<GuardrailRule>,
+    pub guardrails: Vec<GuardrailRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
