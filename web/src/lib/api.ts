@@ -61,6 +61,10 @@ export type ConfigCommitDiff = Schemas["ConfigCommitDiff"];
 export type ConfigDiffFile = Schemas["ConfigDiffFile"];
 export type WriteConfigFileRequest = Schemas["WriteConfigFileRequest"];
 export type WriteConfigOutcome = Schemas["WriteConfigOutcome"];
+export type CommitMessageRequest = Schemas["CommitMessageRequest"];
+export type CommitMessageResponse = Schemas["CommitMessageResponse"];
+export type DiscoveryDraftRequest = Schemas["DiscoveryDraftRequest"];
+export type DiscoveryDraftResponse = Schemas["DiscoveryDraftResponse"];
 
 export const api = createClient<paths>({ baseUrl: "/" });
 

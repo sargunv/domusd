@@ -189,9 +189,11 @@ function Controls({
   if (traits.includes("media_player")) {
     rows.push(
       <Field key="playback" label="Playback">
-        <span className="inline-flex items-center gap-2 text-[13px] text-ink-2">
+        <span className="inline-flex min-w-0 items-center gap-2 text-[13px] text-ink-2">
           <MediaKey entity={entity} label={entity.name} options={options} />
-          {str(observed(entity, "media_player")?.value, "state") ?? "Unknown"}
+          <span className="min-w-0 truncate">
+            {str(observed(entity, "media_player")?.value, "state") ?? "Unknown"}
+          </span>
         </span>
       </Field>,
       <Field key="volume" label="Volume">
@@ -210,14 +212,14 @@ function Controls({
     return null;
   }
   return (
-    <section className="grid gap-1">
+    <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
       <Heading>Controls</Heading>
       {unavailable && (
         <p className="text-[12.5px] text-fault">
           The device isn't reachable, so changes may not land.
         </p>
       )}
-      <div className="grid">{rows}</div>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)]">{rows}</div>
     </section>
   );
 }
@@ -263,7 +265,7 @@ function AutomationStatus({
     <section
       aria-label="Automation"
       className={cx(
-        "grid gap-2 rounded-[8px] border px-3 py-2.5",
+        "grid min-w-0 gap-2 rounded-[8px] border px-3 py-2.5",
         conflict === null
           ? "border-line bg-bg"
           : "border-accent/35 bg-accent/6",
@@ -278,9 +280,11 @@ function AutomationStatus({
           strokeWidth={1.75}
         />
         <div className="grid min-w-0 flex-1 gap-0.5">
-          <p className="text-[13.5px] font-semibold text-ink">{headline}</p>
+          <p className="text-[13.5px] font-semibold [overflow-wrap:anywhere] text-ink">
+            {headline}
+          </p>
           {wants.length > 0 && (
-            <p className="text-[12.5px] text-ink-2">
+            <p className="text-[12.5px] [overflow-wrap:anywhere] text-ink-2">
               {entity.read_only
                 ? "A shadow automation would set "
                 : "Automation wants "}
@@ -289,7 +293,7 @@ function AutomationStatus({
           )}
           {override !== undefined && (
             <p
-              className="text-[12.5px] text-ink-3"
+              className="text-[12.5px] [overflow-wrap:anywhere] text-ink-3"
               title={override.reason || undefined}
             >
               {overrideSummary(override, now)}
@@ -323,7 +327,7 @@ function Observed({
     return null;
   }
   return (
-    <section>
+    <section className="min-w-0">
       <Heading>Reported</Heading>
       <dl className="divide-y divide-line">
         {kinds.map((kind) => {
@@ -334,12 +338,15 @@ function Observed({
               className="grid grid-cols-[6.5rem_minmax(0,1fr)_auto] items-baseline gap-x-3 py-1.5"
             >
               <dt className="text-[12.5px] text-ink-3">{traitLabel(kind)}</dt>
-              <dd className="min-w-0 truncate text-[13px] font-medium text-ink tabular-nums">
+              <dd
+                className="min-w-0 truncate text-[13px] font-medium text-ink tabular-nums"
+                title={obs ? summarizeValue(obs.value, unit) : undefined}
+              >
                 {obs ? summarizeValue(obs.value, unit) : "No reading yet"}
               </dd>
               {obs ? (
                 <dd
-                  className="flex items-center gap-1.5 text-[11.5px] text-ink-3"
+                  className="flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-3"
                   title={`${QUALITY[obs.quality].text}. Last reported ${formatTimestamp(obs.last_reported)} by ${obs.source_driver}.`}
                 >
                   <Dot tone={QUALITY[obs.quality].tone} size="sm" />
@@ -361,34 +368,40 @@ function Technical({ entity }: { entity: EntityView }) {
   const explain = useQuery({ ...explainQuery(entity.id), enabled: open });
   const auto = hasAutomationIntent(entity);
   return (
-    <Collapsible.Root open={open} onOpenChange={setOpen} className="group/tech">
+    <Collapsible.Root
+      open={open}
+      onOpenChange={setOpen}
+      className="group/tech min-w-0"
+    >
       <Collapsible.Trigger className="-mx-1.5 flex h-8 w-[calc(100%+0.75rem)] items-center gap-1.5 rounded-[5px] px-1.5 text-[12px] font-semibold tracking-[0.02em] text-ink-3 uppercase hover:bg-subtle hover:text-ink">
         Technical details
         <ChevronDown className="ml-auto size-3.5 transition-transform group-data-[state=open]/tech:rotate-180 motion-reduce:transition-none" />
       </Collapsible.Trigger>
-      <Collapsible.Content className="disclose">
-        <div className="grid gap-4 pt-2">
+      <Collapsible.Content className="disclose min-w-0">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 pt-2">
           <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12.5px]">
             <dt className="text-ink-3">Entity id</dt>
             <dd className="min-w-0 font-mono break-all text-ink-2">
               {entity.id}
             </dd>
             <dt className="text-ink-3">Traits</dt>
-            <dd className="text-ink-2">
+            <dd className="min-w-0 [overflow-wrap:anywhere] text-ink-2">
               {entity.declared_traits.map(traitLabel).join(", ") || "None"}
             </dd>
             {entity.tags.length > 0 && (
               <>
                 <dt className="text-ink-3">Tags</dt>
-                <dd className="flex flex-wrap gap-1">
+                <dd className="flex min-w-0 flex-wrap gap-1">
                   {entity.tags.map((tag) => (
-                    <Badge key={tag}>{tag}</Badge>
+                    <Badge key={tag} title={tag} className="max-w-full min-w-0">
+                      <span className="truncate">{tag}</span>
+                    </Badge>
                   ))}
                 </dd>
               </>
             )}
           </dl>
-          <div>
+          <div className="min-w-0">
             <Heading>Who's in control</Heading>
             {explain.isPending && <Loading rows={2} />}
             {explain.isError && (
@@ -402,11 +415,11 @@ function Technical({ entity }: { entity: EntityView }) {
               <Arbitration report={explain.data} auto={auto} />
             )}
           </div>
-          <div>
+          <div className="min-w-0">
             <Heading>Recent events</Heading>
             <EventLog entityId={entity.id} limit={12} />
           </div>
-          <div>
+          <div className="min-w-0">
             <Heading>Traces</Heading>
             <TraceList entityId={entity.id} limit={5} />
           </div>
@@ -510,8 +523,8 @@ function SheetBody({ entity, room }: { entity: EntityView; room: string }) {
         </Dialog.Close>
       </header>
 
-      <div className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 py-4">
-        <div className="grid gap-1">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4">
+        <div className="grid min-w-0 gap-1">
           <span className="text-[12px] text-ink-3">
             {kind === "light" || kind === "switch" ? "Device says" : "Now"}
           </span>
@@ -586,7 +599,7 @@ export function DeviceSheet() {
     >
       <Dialog.Portal>
         <Dialog.Overlay className="sheet-overlay fixed inset-0 z-40 bg-ink/20 dark:bg-black/45" />
-        <Dialog.Content className="sheet-content fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-surface shadow-[-12px_0_40px_-16px_rgb(0_0_0/0.35)] outline-none sm:w-[440px] sm:border-l sm:border-line">
+        <Dialog.Content className="sheet-content fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-surface shadow-[-12px_0_40px_-16px_rgb(0_0_0/0.35)] outline-none sm:w-[520px] sm:max-w-full sm:border-l sm:border-line">
           {entity !== undefined && (
             <SheetBody key={entity.id} entity={entity} room={room} />
           )}

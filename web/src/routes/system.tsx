@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { ChevronRight, History, KeyRound, Unplug } from "lucide-react";
+import { Bot, FilePlus2, History, KeyRound, Unplug } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { useState, type ReactNode } from "react";
 
@@ -11,6 +11,16 @@ import { TraceList } from "../components/traces";
 import { UsersPanel } from "../components/users";
 import type { DiscoveredDevice, DriverStatus } from "../lib/api";
 import {
+  entityTableLine,
+  getConfigDrafts,
+  requestConfigJump,
+  setConfigDraft,
+} from "../lib/config-drafts";
+import { adoptPrompt } from "../lib/discovery";
+import { useDraftDiscoveredDevice } from "../lib/mutations";
+import {
+  agentStatusQuery,
+  authMeQuery,
   discoveryQuery,
   driversQuery,
   entitiesQuery,
@@ -24,6 +34,7 @@ import {
 } from "../lib/time";
 import { traitLabel } from "../lib/traits";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { CopyButton } from "../ui/copy";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
@@ -401,115 +412,158 @@ function Drivers() {
  * Discovery
  * ------------------------------------------------------------------------- */
 
-function slug(text: string): string {
-  return (
-    text
-      .toLowerCase()
-      .normalize("NFKD")
-      .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "device"
-  );
-}
-
-function tomlString(text: string): string {
-  return JSON.stringify(text);
-}
-
-/** A topology snippet that adopts a discovered device as an entity. */
-export function adoptionToml(device: DiscoveredDevice, room: string): string {
-  const id = `${room}.${slug(device.name)}`;
-  const key = `entities.${tomlString(id)}`;
-  const traits =
-    device.suggested_traits.length > 0 ? device.suggested_traits : ["sensor"];
-  const lines = [
-    `[${key}]`,
-    `name = ${tomlString(device.name)}`,
-    `room = ${tomlString(room)}`,
-    "tags = []",
-  ];
-  for (const trait of traits) {
-    lines.push(
-      "",
-      `[${key}.traits.${trait}]`,
-      `driver = ${tomlString(device.driver)}`,
-      `device = ${tomlString(device.external_id)}`,
-    );
+/** Why this person can't draft config changes, or null when they can. */
+function useDraftBlocker(): string | null {
+  const me = useQuery(authMeQuery);
+  const health = useQuery(healthQuery);
+  if (health.data?.git_mode === "readonly") {
+    return "The configuration is mounted read-only.";
   }
-  return `${lines.join("\n")}\n`;
+  if (me.data !== undefined && me.data.role !== "admin") {
+    return "Only admins can change the configuration.";
+  }
+  return null;
 }
 
 function DiscoveredRow({
   device,
   rooms,
   now,
+  draftBlocker,
+  agentEnabled,
 }: {
   device: DiscoveredDevice;
   rooms: readonly { value: string; label: string }[];
   now: number;
+  draftBlocker: string | null;
+  agentEnabled: boolean;
 }) {
-  const [room, setRoom] = useState(rooms[0]?.value ?? "unassigned");
-  const toml = adoptionToml(device, room);
+  const navigate = route.useNavigate();
+  const draft = useDraftDiscoveredDevice();
+  const [picked, setPicked] = useState<string | undefined>(undefined);
+  const room = picked ?? rooms[0]?.value;
+  const roomLabel = rooms.find((item) => item.value === room)?.label;
   const maker = [device.manufacturer, device.model].filter(Boolean).join(" ");
+
+  const draftInConfig = () => {
+    draft.mutate(
+      {
+        driver: device.driver,
+        external_id: device.external_id,
+        room: room ?? null,
+      },
+      {
+        onSuccess: (result) => {
+          const existing = getConfigDrafts()[result.path];
+          if (
+            existing !== undefined &&
+            existing !== result.content &&
+            !window.confirm(
+              `Replace your unsaved edits to ${result.path} with this draft?`,
+            )
+          ) {
+            return;
+          }
+          setConfigDraft(result.path, result.content);
+          requestConfigJump(
+            result.path,
+            entityTableLine(result.content, result.entity_id) ?? 0,
+          );
+          void navigate({ to: "/config", search: { file: result.path } });
+        },
+      },
+    );
+  };
+
   return (
-    <li className="border-b border-line bg-surface">
-      <details className="group">
-        <summary className="grid cursor-pointer list-none grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 hover:bg-subtle/60 md:grid-cols-[1rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:px-4 [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="size-3.5 text-ink-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-          <span className="grid min-w-0 leading-tight">
-            <span className="truncate text-[13.5px] font-medium text-ink">
-              {device.name}
-            </span>
-            <span className="truncate text-[12px] text-ink-3">
-              {maker || "Unknown maker"}
-            </span>
+    <li className="grid gap-x-4 gap-y-2 border-b border-line bg-surface px-3 py-2.5 md:px-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
+      <div className="grid min-w-0 gap-1">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="min-w-0 truncate text-[13.5px] font-medium text-ink">
+            {device.name}
+          </span>
+          <span className="truncate text-[12px] text-ink-3">
+            {maker || "Unknown maker"}
           </span>
           <span
-            className="hidden min-w-0 truncate font-mono text-[11.5px] text-ink-3 md:block"
-            title={device.external_id}
-          >
-            {device.driver}: {device.external_id}
-          </span>
-          <span className="hidden flex-wrap gap-1 md:flex">
-            {device.suggested_traits.map((trait) => (
-              <Badge key={trait}>{traitLabel(trait)}</Badge>
-            ))}
-          </span>
-          <span
-            className="text-[12px] text-ink-3"
+            className="ml-auto shrink-0 text-[12px] text-ink-3 xl:hidden"
             title={`First seen ${formatTimestamp(device.first_seen)}`}
           >
             {formatRelative(device.last_seen, now)}
           </span>
-        </summary>
-        <div className="grid gap-2 px-3 pb-3 pl-10 md:px-4 md:pl-11">
-          <div className="flex flex-wrap items-center gap-2">
-            {rooms.length > 0 && (
-              <Select
-                label="Room"
-                value={room}
-                onValueChange={setRoom}
-                options={rooms}
-                className="min-w-40"
-              />
-            )}
-            <CopyButton text={toml} label="Copy TOML" />
-            <span className="text-[12px] text-ink-3">
-              Paste into a file under{" "}
-              <code className="font-mono">topology/</code>, commit, and reload.
-            </span>
-          </div>
-          <pre className="overflow-x-auto rounded-[5px] border border-line bg-bg p-2.5 font-mono text-[12px] leading-relaxed text-ink">
-            <code>{toml}</code>
-          </pre>
         </div>
-      </details>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span
+            className="min-w-0 font-mono text-[11.5px] break-all text-ink-3"
+            title={`${device.driver}: ${device.external_id}`}
+          >
+            {device.driver}: {device.external_id}
+          </span>
+          {device.suggested_traits.map((trait) => (
+            <Badge key={trait}>{traitLabel(trait)}</Badge>
+          ))}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span
+          className="mr-1 hidden text-[12px] text-ink-3 xl:inline"
+          title={`First seen ${formatTimestamp(device.first_seen)}`}
+        >
+          {formatRelative(device.last_seen, now)}
+        </span>
+        {rooms.length > 0 && (
+          <Select
+            label="Room"
+            value={room ?? ""}
+            onValueChange={setPicked}
+            options={rooms}
+            className="w-44"
+          />
+        )}
+        {draftBlocker === null && (
+          <Button
+            variant="default"
+            onClick={draftInConfig}
+            disabled={draft.isPending}
+            title="Add this device to your topology as an unsaved draft, and open it in Config to review and save"
+          >
+            <FilePlus2 className="size-3.5 text-ink-3" />
+            {draft.isPending ? "Drafting" : "Draft in Config"}
+          </Button>
+        )}
+        {agentEnabled && (
+          <Link
+            to="/agent"
+            search={{ new: true, prompt: adoptPrompt(device, roomLabel) }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[13px] font-medium whitespace-nowrap text-ink-2 hover:bg-subtle hover:text-ink pointer-coarse:h-10"
+          >
+            <Bot className="size-3.5 text-ink-3" strokeWidth={1.75} />
+            Adopt with Steward
+          </Link>
+        )}
+      </div>
     </li>
   );
+}
+
+/** What someone can do with a discovered device, in a sentence. */
+function discoveryHint(draftBlocker: string | null, agentEnabled: boolean) {
+  if (draftBlocker !== null) {
+    return agentEnabled
+      ? `${draftBlocker} Steward can still help adopt one.`
+      : draftBlocker;
+  }
+  return agentEnabled
+    ? "Draft one into Config to review and save, or let Steward adopt it."
+    : "Draft one into Config to review and save.";
 }
 
 function Discovery() {
   const discovery = useQuery(discoveryQuery);
   const entities = useQuery(entitiesQuery);
+  const agent = useQuery(agentStatusQuery);
+  const draftBlocker = useDraftBlocker();
+  const agentEnabled = agent.data?.enabled === true;
   const now = useNow(30_000);
   const rooms = Object.entries(entities.data?.rooms ?? {}).map(
     ([value, label]) => ({ value, label }),
@@ -519,7 +573,7 @@ function Discovery() {
     <>
       <p className="border-b border-line px-3 py-2.5 text-[13px] text-ink-2 md:px-4">
         {devices.length > 0
-          ? `${devices.length} ${devices.length === 1 ? "device" : "devices"} found by your drivers but not in your topology yet. Open one to copy a snippet that adopts it.`
+          ? `${devices.length} ${devices.length === 1 ? "device" : "devices"} found by your drivers but not in your topology yet. ${discoveryHint(draftBlocker, agentEnabled)}`
           : "Devices your drivers find but your topology doesn't use yet show up here."}
       </p>
       {discovery.isPending && <Loading rows={3} className="p-3 md:p-4" />}
@@ -547,6 +601,8 @@ function Discovery() {
               device={device}
               rooms={rooms}
               now={now}
+              draftBlocker={draftBlocker}
+              agentEnabled={agentEnabled}
             />
           ))}
         </ul>

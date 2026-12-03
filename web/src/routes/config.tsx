@@ -6,6 +6,7 @@ import {
   FileText,
   Lock,
   Save,
+  Sparkles,
   Undo2,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
@@ -20,13 +21,21 @@ import {
 } from "../components/config-diff";
 import { errorMessage, type ConfigFileSummary } from "../lib/api";
 import {
+  clearConfigJump,
+  requestConfigJump,
+  setConfigDraft,
+  useConfigDrafts,
+  useConfigJump,
+} from "../lib/config-drafts";
+import {
   baseName,
   defaultConfigFile,
   formatBytes,
   groupConfigFiles,
 } from "../lib/config-files";
-import { useWriteConfigFile } from "../lib/mutations";
+import { useSuggestCommitMessage, useWriteConfigFile } from "../lib/mutations";
 import {
+  agentStatusQuery,
   authMeQuery,
   configFileQuery,
   configFilesQuery,
@@ -40,7 +49,7 @@ import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
 import { Empty, ErrorState, Loading } from "../ui/state";
 import { TabBar, TabBarItem } from "../ui/tabs";
-import type { ConfigTab } from "./config-search";
+import { switchConfigTab, type ConfigTab } from "./config-search";
 
 const route = getRouteApi("/config");
 
@@ -170,26 +179,53 @@ function Editor({
   readOnly,
   active,
   onDraft,
+  onOpenLocation,
 }: {
   path: string;
   draft: string | undefined;
   readOnly: string | null;
   active: boolean;
   onDraft: (path: string, text: string | undefined) => void;
+  onOpenLocation: (path: string, line: number, character: number) => void;
 }) {
   const file = useQuery(configFileQuery(path));
+  const agent = useQuery(agentStatusQuery);
   const write = useWriteConfigFile();
+  const suggest = useSuggestCommitMessage();
+  const jump = useConfigJump(path);
   const [message, setMessage] = useState("");
+  const agentEnabled = agent.data?.enabled === true;
   const content = file.data?.content;
   const text = draft ?? content ?? "";
   const dirty =
     draft !== undefined && content !== undefined && draft !== content;
   const canSave = readOnly === null && dirty && !write.isPending;
+  const canSuggest = dirty && agentEnabled && !suggest.isPending;
+
+  const suggestGen = useRef(0);
+
+  const suggestMessage = () => {
+    if (!canSuggest) {
+      return;
+    }
+    const mine = ++suggestGen.current;
+    suggest.mutate(
+      { path, content: text },
+      {
+        onSuccess: (result) => {
+          if (suggestGen.current === mine) {
+            setMessage(result.message);
+          }
+        },
+      },
+    );
+  };
 
   const save = () => {
     if (!canSave) {
       return;
     }
+    suggestGen.current++;
     write.mutate(
       {
         path,
@@ -257,15 +293,46 @@ function Editor({
         </div>
         {readOnly === null && (
           <div className="flex w-full items-center gap-1.5 sm:w-auto">
-            <label className="min-w-0 flex-1 sm:w-64 sm:flex-none">
-              <span className="sr-only">Commit message</span>
-              <input
-                value={message}
-                onChange={(event) => setMessage(event.target.value)}
-                placeholder={`chore(config): edit ${baseName(path)}`}
-                className="h-7 w-full rounded-[5px] border border-line bg-bg px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-focus pointer-coarse:h-10"
-              />
-            </label>
+            <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+              <label>
+                <span className="sr-only">Commit message</span>
+                <input
+                  value={message}
+                  onChange={(event) => setMessage(event.target.value)}
+                  placeholder={
+                    agentEnabled
+                      ? "Auto-generated on save"
+                      : `chore(config): edit ${baseName(path)}`
+                  }
+                  className={cx(
+                    "h-7 w-full rounded-[5px] border border-line bg-bg px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-focus pointer-coarse:h-10",
+                    agentEnabled && "pr-8",
+                  )}
+                />
+              </label>
+              {agentEnabled && (
+                <button
+                  type="button"
+                  onClick={suggestMessage}
+                  disabled={!canSuggest}
+                  aria-label="Suggest a commit message"
+                  title={
+                    dirty
+                      ? "Suggest a commit message from this change"
+                      : "Edit the file to get a suggested commit message"
+                  }
+                  className="absolute inset-y-0 right-0.5 my-auto flex size-6 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-accent disabled:pointer-events-none disabled:opacity-40 pointer-coarse:size-9"
+                >
+                  <Sparkles
+                    className={cx(
+                      "size-3.5",
+                      suggest.isPending &&
+                        "animate-pulse text-accent motion-reduce:animate-none",
+                    )}
+                  />
+                </button>
+              )}
+            </div>
             {dirty && (
               <Button
                 variant="ghost"
@@ -273,7 +340,9 @@ function Editor({
                 aria-label="Discard changes"
                 title="Discard changes"
                 onClick={() => {
+                  suggestGen.current++;
                   onDraft(path, undefined);
+                  setMessage("");
                   write.reset();
                 }}
               >
@@ -319,12 +388,16 @@ function Editor({
           path={path}
           value={text}
           syncValue={dirty ? undefined : content}
+          originalValue={content}
           readOnly={readOnly !== null || write.isPending}
           label={`Edit ${path}`}
           onChange={(next) =>
             onDraft(path, next === content ? undefined : next)
           }
           onSave={save}
+          onJumpToLocation={onOpenLocation}
+          jumpTo={jump}
+          onJumped={(seq) => clearConfigJump(path, seq)}
           className="flex-1 overflow-hidden"
         />
       )}
@@ -342,7 +415,7 @@ function FilesTab({
   file?: string;
   readOnly: string | null;
   active: boolean;
-  drafts: Record<string, string>;
+  drafts: Readonly<Record<string, string>>;
   onDraft: (path: string, text: string | undefined) => void;
 }) {
   const navigate = route.useNavigate();
@@ -396,6 +469,12 @@ function FilesTab({
         readOnly={readOnly}
         active={active}
         onDraft={onDraft}
+        onOpenLocation={(path, line, character) => {
+          requestConfigJump(path, line, character);
+          void navigate({
+            search: (prev) => ({ ...prev, file: path }),
+          });
+        }}
       />
     </div>
   );
@@ -523,32 +602,10 @@ export function ConfigRoute() {
   const navigate = route.useNavigate();
   const readOnly = useReadOnlyReason();
   const tab: ConfigTab = search.tab ?? "files";
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // Drafts live outside the page, so they survive leaving Config and can
+  // be seeded from elsewhere (System → Discovery).
+  const drafts = useConfigDrafts();
   const hasDrafts = Object.keys(drafts).length > 0;
-
-  const setDraft = (path: string, text: string | undefined) =>
-    setDrafts((current) => {
-      if (text === undefined) {
-        if (!(path in current)) {
-          return current;
-        }
-        const next = { ...current };
-        delete next[path];
-        return next;
-      }
-      return current[path] === text ? current : { ...current, [path]: text };
-    });
-
-  useEffect(() => {
-    if (!hasDrafts) {
-      return;
-    }
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasDrafts]);
 
   return (
     <Tabs.Root
@@ -556,10 +613,7 @@ export function ConfigRoute() {
       onValueChange={(next) => {
         if (next === "files" || next === "history") {
           void navigate({
-            search: (prev) => ({
-              ...prev,
-              tab: next === "files" ? undefined : next,
-            }),
+            search: (prev) => switchConfigTab(prev, next),
             replace: true,
           });
         }
@@ -591,7 +645,7 @@ export function ConfigRoute() {
           readOnly={readOnly}
           active={tab === "files"}
           drafts={drafts}
-          onDraft={setDraft}
+          onDraft={setConfigDraft}
         />
       </Tabs.Content>
       <Tabs.Content

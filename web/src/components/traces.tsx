@@ -93,8 +93,8 @@ function TraceView({ trace, now }: { trace: Trace; now: number }) {
   const total = Math.max(0.001, trace.end - trace.start);
   const entity = trace.spans.find(({ span }) => span.entity_id)?.span.entity_id;
   return (
-    <details className="group border-b border-line last:border-b-0">
-      <summary className="flex h-9 cursor-pointer list-none items-center gap-2.5 text-[13px] hover:bg-subtle/60 [&::-webkit-details-marker]:hidden">
+    <details className="group min-w-0 border-b border-line last:border-b-0">
+      <summary className="flex h-9 min-w-0 cursor-pointer list-none items-center gap-2.5 text-[13px] hover:bg-subtle/60 [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
         <Dot tone={trace.failed ? "fault" : "ok"} size="sm" />
         <span className="min-w-0 flex-1 truncate font-medium text-ink">
@@ -116,7 +116,7 @@ function TraceView({ trace, now }: { trace: Trace; now: number }) {
           {formatRelative(trace.root.started_at, now)}
         </time>
       </summary>
-      <ol className="grid gap-1 pt-0.5 pb-2.5 pl-6">
+      <ol className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 pt-0.5 pb-2.5 pl-6">
         {trace.spans.map(({ span, depth }) => {
           const offset = (Date.parse(span.started_at) - trace.start) / total;
           const width = Math.max(0.01, span.duration_us / 1000 / total);
@@ -127,7 +127,7 @@ function TraceView({ trace, now }: { trace: Trace; now: number }) {
             >
               <div
                 className="flex min-w-0 items-center gap-2"
-                style={{ paddingLeft: `${depth * 12}px` }}
+                style={{ paddingLeft: `${Math.min(depth, 6) * 12}px` }}
               >
                 <span className="truncate text-ink-2">{span.name}</span>
                 {span.entity_id && (
@@ -196,7 +196,7 @@ export function TraceList({
     );
   }
   return (
-    <div>
+    <div className="min-w-0">
       {grouped.map((trace) => (
         <TraceView key={trace.id} trace={trace} now={now} />
       ))}

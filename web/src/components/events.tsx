@@ -147,7 +147,7 @@ function EventRow({
         {formatClock(event.timestamp)}
       </time>
       <Dot tone={described.tone} size="sm" className="mt-[6px]" />
-      <p className="min-w-0 text-[13px] leading-[18px]">
+      <p className="min-w-0 text-[13px] leading-[18px] [overflow-wrap:anywhere]">
         <span className="font-medium text-ink">{described.title}</span>
         {showEntity && entityId && (
           <>
@@ -161,7 +161,7 @@ function EventRow({
           </>
         )}
         {described.detail && (
-          <span className="block break-words text-[12.5px] text-ink-2">
+          <span className="block text-[12.5px] [overflow-wrap:anywhere] text-ink-2">
             {described.detail}
           </span>
         )}
@@ -228,7 +228,9 @@ export function EventLog({
       ? list
       : list.filter((item) => item.described.category === filter);
   return (
-    <div className={cx("grid gap-1", className)}>
+    <div
+      className={cx("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1", className)}
+    >
       {filterable && (
         <div className="no-scrollbar -mx-1 overflow-x-auto px-1 pb-1">
           <Segmented

@@ -190,8 +190,13 @@ export function LeaseLine({
   const suppressed = state === "suppressed";
   const unit = useTemperatureUnit();
   return (
-    <li className={cx("grid gap-0.5 py-2", suppressed && "opacity-60")}>
-      <div className="flex min-w-0 items-center gap-2">
+    <li
+      className={cx(
+        "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 py-2",
+        suppressed && "opacity-60",
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <PriorityBadge priority={lease.priority} />
         <span
           className={cx(
@@ -202,7 +207,10 @@ export function LeaseLine({
           {showTrait ? `${traitLabel(lease.trait_kind)} ` : ""}
           {summarizeValue(lease.desired, unit)}
         </span>
-        <span className="min-w-0 shrink truncate text-[12.5px] text-ink-3">
+        <span
+          className="min-w-0 shrink truncate text-[12.5px] text-ink-3"
+          title={lease.owner}
+        >
           {lease.owner}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3">
@@ -213,7 +221,7 @@ export function LeaseLine({
         </span>
       </div>
       {(showEntity || lease.reason || suppressed) && (
-        <p className="truncate pl-0.5 text-[12px] text-ink-3">
+        <p className="pl-0.5 text-[12px] [overflow-wrap:anywhere] text-ink-3">
           {suppressed && "Waiting behind a stronger override. "}
           {showEntity && (
             <DeviceLink

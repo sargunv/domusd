@@ -84,7 +84,6 @@ export function PromptInput({
   disabled = false,
   placeholder,
   inputRef,
-  hint,
   className,
 }: {
   value: string;
@@ -103,7 +102,6 @@ export function PromptInput({
   disabled?: boolean;
   placeholder: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
-  hint?: ReactNode;
   className?: string;
 }) {
   const picker = useRef<HTMLInputElement>(null);
@@ -130,7 +128,7 @@ export function PromptInput({
   return (
     <form
       className={cx(
-        "@container rounded-[8px] border border-line bg-surface p-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-focus",
+        "rounded-[8px] border border-line bg-surface p-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-focus",
         (disabled || running) && "bg-subtle shadow-none",
         dragging && "border-focus bg-focus/5",
         className,
@@ -179,7 +177,7 @@ export function PromptInput({
         rows={1}
         placeholder={placeholder}
         disabled={disabled || running}
-        aria-describedby={hint ? "agent-prompt-hint" : undefined}
+        aria-keyshortcuts="Enter Shift+Enter"
         onChange={(event) => onChange(event.target.value)}
         onPaste={(event) => {
           if (!canAttach) {
@@ -211,7 +209,7 @@ export function PromptInput({
         }}
         className="block max-h-56 min-h-10 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[15px] leading-6 text-ink placeholder:text-ink-3 focus:outline-none disabled:cursor-not-allowed disabled:text-ink-2"
       />
-      <div className="flex items-center gap-1 pt-0.5">
+      <div className="flex min-w-0 items-center gap-1 pt-0.5">
         {onAddFiles !== undefined && (
           <>
             <input
@@ -240,26 +238,26 @@ export function PromptInput({
             </Button>
           </>
         )}
-        {toolbar}
-        <p
-          id="agent-prompt-hint"
-          className="hidden min-w-0 flex-1 truncate pl-1.5 text-[11.5px] text-ink-3 @[460px]:block"
-        >
-          {hint}
-        </p>
-        <span className="flex-1 @[460px]:hidden" />
+        <div className="flex min-w-0 items-center gap-0.5">{toolbar}</div>
+        <span className="flex-1" />
         {running ? (
           <Button
             variant="danger"
             onClick={onStop}
             disabled={stopping || onStop === undefined}
             aria-label="Stop the steward"
+            title="Stop. A run keeps going if you leave or refresh this page."
           >
             <Square className="size-2.5 fill-current" />
             {stopping ? "Stopping" : "Stop"}
           </Button>
         ) : (
-          <Button type="submit" variant="primary" disabled={!canSend}>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={!canSend}
+            title="Send (Enter). Shift+Enter starts a new line."
+          >
             <SendHorizontal className="size-3.5" />
             {sending ? "Sending" : "Send"}
           </Button>

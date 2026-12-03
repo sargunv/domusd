@@ -976,11 +976,6 @@ function Workspace() {
                 ? "The steward is working…"
                 : "Ask about your home or draft a rule"
             }
-            hint={
-              running
-                ? "Working. It keeps going if you leave or refresh this page."
-                : "Enter to send, Shift+Enter for a new line"
-            }
           />
         </div>
       </section>

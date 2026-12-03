@@ -93,6 +93,7 @@ export function ModelPicker({
             label: effortLabel(level),
           }))}
           disabled={disabled}
+          className="shrink-0"
         />
       )}
     </>

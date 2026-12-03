@@ -14,7 +14,9 @@ import {
   type AgentRunAcceptedResponse,
   type AgentSessionDetail,
   type AgentSessionsResponse,
+  type CommitMessageRequest,
   type CreateUserRequest,
+  type DiscoveryDraftRequest,
   type LeasePriority,
   type MutationResponse,
   type SendAgentMessageRequest,
@@ -261,6 +263,41 @@ export function useWriteConfigFile() {
           ),
       });
     },
+  });
+}
+
+/**
+ * Asks the kernel's fast model for a Conventional Commit subject line
+ * describing an unsaved edit. Falls back to a plain message when no model
+ * is configured (`generated: false`).
+ */
+export function useSuggestCommitMessage() {
+  return useMutation({
+    mutationFn: (body: CommitMessageRequest) =>
+      unwrap(api.POST("/api/v1/config/commit-message", { body })),
+    onError: (error) =>
+      toast({
+        tone: "fault",
+        title: "Couldn't suggest a commit message",
+        body: errorMessage(error),
+      }),
+  });
+}
+
+/**
+ * Drafts the topology change that adopts a discovered device, without
+ * writing it: the kernel returns the whole edited file to review.
+ */
+export function useDraftDiscoveredDevice() {
+  return useMutation({
+    mutationFn: (body: DiscoveryDraftRequest) =>
+      unwrap(api.POST("/api/v1/discovery/draft", { body })),
+    onError: (error) =>
+      toast({
+        tone: "fault",
+        title: "Couldn't draft this device",
+        body: errorMessage(error),
+      }),
   });
 }
 

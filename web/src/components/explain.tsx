@@ -20,9 +20,9 @@ function TraitArbitration({
       .map((lease) => ({ lease, state: "suppressed" as const })),
   ];
   return (
-    <div className="py-1.5">
-      <div className="flex h-7 items-center justify-between gap-2">
-        <h3 className="text-[12.5px] font-semibold text-ink-2">
+    <div className="min-w-0 py-1.5">
+      <div className="flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <h3 className="min-w-0 text-[12.5px] font-semibold text-ink-2">
           {traitLabel(trait.trait_kind)}
         </h3>
         {leases.length > 0 &&
@@ -69,7 +69,7 @@ export function Arbitration({
     );
   }
   return (
-    <div>
+    <div className="min-w-0">
       <div className="divide-y divide-line">
         {report.traits.map((trait) => (
           <TraitArbitration key={trait.trait_kind} trait={trait} auto={auto} />
