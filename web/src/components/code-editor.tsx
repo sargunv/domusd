@@ -9,6 +9,7 @@ import {
   bracketMatching,
   HighlightStyle,
   indentOnInput,
+  indentUnit,
   StreamLanguage,
   syntaxHighlighting,
 } from "@codemirror/language";
@@ -33,6 +34,7 @@ import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 
 import type { EditorJump } from "../lib/config-drafts";
+import { FORMAT_LINE_WIDTH, indentWidthForPath } from "../lib/format";
 import { cx } from "../ui/cx";
 import { diffGutter, setDiffOriginal } from "./editor-diff-gutter";
 import {
@@ -289,6 +291,24 @@ const theme = EditorView.theme({
   ".cm-diagnostic-info": { borderLeftColor: "var(--focus)" },
 });
 
+const editorRulerTheme = EditorView.theme({
+  ".cm-content": {
+    minHeight: "100%",
+    position: "relative",
+  },
+  ".cm-content::after": {
+    content: '""',
+    position: "absolute",
+    top: "0",
+    bottom: "0",
+    // `.cm-line` has 12px left padding and uses IBM Plex Mono (`ch` = 1 col).
+    left: `calc(12px + ${FORMAT_LINE_WIDTH}ch)`,
+    width: "1px",
+    backgroundColor: "color-mix(in oklab, var(--border) 75%, transparent)",
+    pointerEvents: "none",
+  },
+});
+
 const viewerTheme = EditorView.theme({
   "&": {
     height: "auto",
@@ -394,6 +414,7 @@ export function CodeEditor({
       return;
     }
     const start = initial.current;
+    const indentWidth = indentWidthForPath(path);
     const next = new EditorView({
       parent,
       state: EditorState.create({
@@ -410,7 +431,8 @@ export function CodeEditor({
           highlightActiveLine(),
           syntaxHighlighting(highlight),
           editorLanguage(path),
-          EditorState.tabSize.of(4),
+          indentUnit.of(" ".repeat(indentWidth)),
+          EditorState.tabSize.of(indentWidth),
           keymap.of([
             {
               key: "Mod-s",
@@ -447,6 +469,7 @@ export function CodeEditor({
             }
           }),
           theme,
+          editorRulerTheme,
         ],
       }),
     });
@@ -564,6 +587,7 @@ export function CodeViewer({
     if (parent === null) {
       return;
     }
+    const indentWidth = indentWidthForPath(path);
     const next = new EditorView({
       parent,
       state: EditorState.create({
@@ -573,7 +597,8 @@ export function CodeViewer({
           highlightSpecialChars(),
           syntaxHighlighting(highlight),
           editorLanguage(path),
-          EditorState.tabSize.of(4),
+          indentUnit.of(" ".repeat(indentWidth)),
+          EditorState.tabSize.of(indentWidth),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
           EditorView.contentAttributes.of({ "aria-label": label }),

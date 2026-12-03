@@ -10,6 +10,12 @@ import {
 } from "../lib/api";
 import { useCreateApiKey, useRevokeApiKey } from "../lib/mutations";
 import { apiKeysQuery } from "../lib/queries";
+import {
+  isUserRole,
+  ROLE_DESCRIPTION,
+  ROLE_LABEL,
+  ROLE_OPTIONS,
+} from "../lib/roles";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -19,13 +25,7 @@ import { Field } from "../ui/field";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { Empty, ErrorState, Loading } from "../ui/state";
-import { ROLE_LABEL } from "./shell";
-
-const ROLES: readonly { value: UserRole; label: string }[] = [
-  { value: "admin", label: "Admin" },
-  { value: "member", label: "Member" },
-  { value: "guest", label: "Guest" },
-];
+import { InfoTip, Tip } from "../ui/tooltip";
 
 const EXPIRATIONS: readonly { value: string; label: string }[] = [
   { value: "never", label: "Never expires" },
@@ -33,10 +33,6 @@ const EXPIRATIONS: readonly { value: string; label: string }[] = [
   { value: "90", label: "90 days" },
   { value: "365", label: "1 year" },
 ];
-
-function isRole(value: string): value is UserRole {
-  return ROLES.some((role) => role.value === value);
-}
 
 const REVOKE_ARM_MS = 4000;
 
@@ -133,11 +129,11 @@ function CreateKeyForm({
                 showLabel={false}
                 value={role}
                 onValueChange={(next) => {
-                  if (isRole(next)) {
+                  if (isUserRole(next)) {
                     setRole(next);
                   }
                 }}
-                options={ROLES}
+                options={ROLE_OPTIONS}
                 className="h-8 w-full"
               />
             </Field>
@@ -241,9 +237,11 @@ function ApiKeyRow({ record, now }: { record: ApiKeyRecord; now: number }) {
             <span className="truncate text-[13.5px] font-medium text-ink">
               {record.name}
             </span>
-            <Badge tone={record.role === "admin" ? "focus" : "neutral"}>
-              {ROLE_LABEL[record.role]}
-            </Badge>
+            <Tip content={ROLE_DESCRIPTION[record.role]}>
+              <Badge tone={record.role === "admin" ? "focus" : "neutral"}>
+                {ROLE_LABEL[record.role]}
+              </Badge>
+            </Tip>
             {expired && <Badge tone="warn">Expired</Badge>}
           </div>
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-ink-3">
@@ -320,7 +318,7 @@ export function ApiKeysSection() {
       <div className="flex items-center justify-between gap-3 px-3 py-3 md:px-4">
         <h2
           id="api-keys-title"
-          className="flex items-center gap-2 text-[13px] font-semibold text-ink"
+          className="flex items-center gap-1.5 text-[13px] font-semibold text-ink"
         >
           API keys
           {list.length > 0 && (
@@ -328,6 +326,10 @@ export function ApiKeysSection() {
               {list.length}
             </span>
           )}
+          <InfoTip
+            label="How API keys work"
+            tip="Revocable Bearer tokens for external agents, scripts, and CLIs. Each key is scoped to its role and shown only once when created."
+          />
         </h2>
         {!creating && (
           <Button variant="default" onClick={() => setCreating(true)}>

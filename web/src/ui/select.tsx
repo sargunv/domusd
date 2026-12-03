@@ -5,6 +5,12 @@ import { cx } from "./cx";
 
 export const ALL = "__all__";
 
+export type SelectOption = {
+  value: string;
+  label: string;
+  description?: string;
+};
+
 /** A compact dropdown. Pass {@link ALL} as a value for an "any" option. */
 export function Select({
   value,
@@ -18,7 +24,7 @@ export function Select({
 }: {
   value: string;
   onValueChange: (value: string) => void;
-  options: readonly { value: string; label: string }[];
+  options: readonly SelectOption[];
   label: string;
   showLabel?: boolean;
   disabled?: boolean;
@@ -26,6 +32,9 @@ export function Select({
   variant?: "default" | "quiet";
   className?: string;
 }) {
+  const hasDescriptions = options.some(
+    (option) => option.description !== undefined,
+  );
   return (
     <Primitive.Root
       value={value}
@@ -59,7 +68,11 @@ export function Select({
         <Primitive.Content
           position="popper"
           sideOffset={4}
-          className="z-50 max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[6px] border border-line bg-surface shadow-[0_8px_24px_-8px_rgb(0_0_0/0.2)]"
+          collisionPadding={8}
+          className={cx(
+            "z-50 max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[6px] border border-line bg-surface shadow-[0_8px_24px_-8px_rgb(0_0_0/0.2)]",
+            hasDescriptions && "max-w-[min(20rem,calc(100vw-2rem))]",
+          )}
         >
           <Primitive.Viewport className="p-1">
             {options.map((option) => (
@@ -67,14 +80,27 @@ export function Select({
                 key={option.value}
                 value={option.value}
                 className={cx(
-                  "relative flex h-7 cursor-default items-center rounded-[4px] pr-3 pl-7 text-[13px] text-ink outline-none select-none",
+                  "relative flex cursor-default rounded-[4px] pr-3 pl-7 text-[13px] text-ink outline-none select-none",
+                  option.description !== undefined
+                    ? "flex-col items-start gap-0.5 py-1.5"
+                    : "h-7 items-center",
                   "data-[highlighted]:bg-subtle data-[state=checked]:font-medium",
                 )}
               >
-                <Primitive.ItemIndicator className="absolute left-2">
+                <Primitive.ItemIndicator
+                  className={cx(
+                    "absolute left-2",
+                    option.description !== undefined && "top-2",
+                  )}
+                >
                   <Check className="size-3.5 text-focus" />
                 </Primitive.ItemIndicator>
                 <Primitive.ItemText>{option.label}</Primitive.ItemText>
+                {option.description !== undefined && (
+                  <span className="text-[11.5px] leading-snug font-normal text-ink-3">
+                    {option.description}
+                  </span>
+                )}
               </Primitive.Item>
             ))}
           </Primitive.Viewport>

@@ -8,6 +8,9 @@ import tomlWasmUrl from "@dprint/toml/plugin.wasm?url";
 
 export type FormattableKind = "toml" | "starlark";
 
+/** Shared line width across dprint formatting and the editor's column guide. */
+export const FORMAT_LINE_WIDTH = 80;
+
 export function formattableKind(path: string): FormattableKind | null {
   if (path.endsWith(".toml")) {
     return "toml";
@@ -16,6 +19,14 @@ export function formattableKind(path: string): FormattableKind | null {
     return "starlark";
   }
   return null;
+}
+
+/**
+ * Opinionated indent width matching each formatter: buildifier formats
+ * Starlark at 4 spaces, while dprint's TOML plugin uses 2 spaces.
+ */
+export function indentWidthForPath(path: string): number {
+  return formattableKind(path) === "starlark" ? 4 : 2;
 }
 
 const cache: Partial<Record<FormattableKind, Promise<Formatter>>> = {};
@@ -42,7 +53,11 @@ function getFormatter(kind: FormattableKind): Promise<Formatter> {
   const url = kind === "toml" ? tomlWasmUrl : buildifierWasmUrl;
   const pending = loadWasm(url).then((formatter) => {
     formatter.setConfig(
-      { lineWidth: 80, indentWidth: 2, newLineKind: "lf" },
+      {
+        lineWidth: FORMAT_LINE_WIDTH,
+        indentWidth: kind === "starlark" ? 4 : 2,
+        newLineKind: "lf",
+      },
       {},
     );
     return formatter;

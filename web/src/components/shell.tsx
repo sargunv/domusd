@@ -12,7 +12,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import type { UserRole } from "../lib/api";
 import { getLastEventAt, useLiveStatus, type LiveStatus } from "../lib/live";
 import {
   agentSessionsQuery,
@@ -22,6 +21,7 @@ import {
   entitiesQuery,
   healthQuery,
 } from "../lib/queries";
+import { ROLE_LABEL } from "../lib/roles";
 import { formatRelative, useNow } from "../lib/time";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
@@ -65,11 +65,7 @@ const LIVE: Record<
   },
 };
 
-export const ROLE_LABEL: Record<UserRole, string> = {
-  admin: "Admin",
-  member: "Member",
-  guest: "Guest",
-};
+export { ROLE_LABEL };
 
 /**
  * The brand mark: a roofline over a lintel, drawn as a single hairline

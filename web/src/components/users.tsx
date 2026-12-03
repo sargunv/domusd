@@ -5,6 +5,12 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, type UserRecord, type UserRole } from "../lib/api";
 import { useCreateUser, useDeleteUser, useUpdateUser } from "../lib/mutations";
 import { authMeQuery, authStatusQuery, usersQuery } from "../lib/queries";
+import {
+  isUserRole,
+  ROLE_DESCRIPTION,
+  ROLE_LABEL,
+  ROLE_OPTIONS,
+} from "../lib/roles";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import { Badge } from "../ui/badge";
 import { Button, buttonStyles } from "../ui/button";
@@ -15,27 +21,9 @@ import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { Empty, ErrorState, Loading } from "../ui/state";
 import { Toggle } from "../ui/toggle";
+import { InfoTip, Tip } from "../ui/tooltip";
 import { ApiKeysSection } from "./api-keys";
-import { Avatar, ROLE_LABEL } from "./shell";
-
-const ROLES: readonly { value: UserRole; label: string }[] = [
-  { value: "admin", label: "Admin" },
-  { value: "member", label: "Member" },
-  { value: "guest", label: "Guest" },
-];
-
-function isRole(value: string): value is UserRole {
-  return ROLES.some((role) => role.value === value);
-}
-
-const ROLE_HELP: Record<UserRole, string> = {
-  admin:
-    "Full control: manages people, API keys, reloads and rolls back configuration, plus everything members can do.",
-  member:
-    "Controls devices, talks to Steward, and views drivers, discovery, config history and Matter.",
-  guest:
-    "Controls devices and views Home and Devices. No Steward, configuration or system access.",
-};
+import { Avatar } from "./shell";
 
 const METHOD: Record<string, string> = {
   local: "No sign-in configured; everyone on this network is a local admin",
@@ -122,11 +110,11 @@ function AddMemberForm({ onDone }: { onDone: () => void }) {
                 showLabel={false}
                 value={role}
                 onValueChange={(next) => {
-                  if (isRole(next)) {
+                  if (isUserRole(next)) {
                     setRole(next);
                   }
                 }}
-                options={ROLES}
+                options={ROLE_OPTIONS}
                 className="h-8 w-full"
               />
             </Field>
@@ -247,9 +235,11 @@ function MemberRow({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pl-11 md:pl-0">
         {self ? (
           <>
-            <Badge tone={user.role === "admin" ? "focus" : "neutral"}>
-              {ROLE_LABEL[user.role]}
-            </Badge>
+            <Tip content={ROLE_DESCRIPTION[user.role]}>
+              <Badge tone={user.role === "admin" ? "focus" : "neutral"}>
+                {ROLE_LABEL[user.role]}
+              </Badge>
+            </Tip>
             <span className="text-[12px] text-ink-3">Your account</span>
           </>
         ) : (
@@ -260,11 +250,11 @@ function MemberRow({
               value={user.role}
               disabled={update.isPending}
               onValueChange={(next) => {
-                if (isRole(next) && next !== user.role) {
+                if (isUserRole(next) && next !== user.role) {
                   update.mutate({ id: user.id, label, body: { role: next } });
                 }
               }}
-              options={ROLES}
+              options={ROLE_OPTIONS}
               className="w-28"
             />
             <span className="inline-flex items-center gap-2">
@@ -335,7 +325,7 @@ function Members({ me }: { me: string }) {
       <div className="flex items-center justify-between gap-3 px-3 py-3 md:px-4">
         <h2
           id="members-title"
-          className="flex items-center gap-2 text-[13px] font-semibold text-ink"
+          className="flex items-center gap-1.5 text-[13px] font-semibold text-ink"
         >
           Household members
           {list.length > 0 && (
@@ -343,6 +333,10 @@ function Members({ me }: { me: string }) {
               {list.length}
             </span>
           )}
+          <InfoTip
+            label="How member sign-in matching works"
+            tip="When OIDC or a reverse proxy sending Remote-User is enabled, people are matched here by username or email. The first account to sign in, and anyone in DOMUSD_ADMIN_USERS, becomes an admin."
+          />
         </h2>
         {!adding && (
           <Button variant="default" onClick={() => setAdding(true)}>
@@ -404,9 +398,11 @@ export function UsersPanel() {
                 <span className="truncate text-[15px] font-semibold text-ink">
                   {me.data.display_name}
                 </span>
-                <Badge tone={me.data.role === "admin" ? "focus" : "neutral"}>
-                  {ROLE_LABEL[me.data.role]}
-                </Badge>
+                <Tip content={ROLE_DESCRIPTION[me.data.role]}>
+                  <Badge tone={me.data.role === "admin" ? "focus" : "neutral"}>
+                    {ROLE_LABEL[me.data.role]}
+                  </Badge>
+                </Tip>
               </span>
               <span className="truncate text-[12.5px] text-ink-3">
                 <span className="font-mono">{me.data.username}</span>
@@ -430,46 +426,6 @@ export function UsersPanel() {
 
       {me.data && <Members me={me.data.username} />}
       {me.data?.role === "admin" && <ApiKeysSection />}
-
-      <section
-        aria-labelledby="roles-title"
-        className="grid gap-3 px-3 py-3.5 md:px-4"
-      >
-        <h2 id="roles-title" className="text-[13px] font-semibold text-ink">
-          How roles work
-        </h2>
-        <div className="grid max-w-4xl gap-2.5 sm:grid-cols-3">
-          {ROLES.map((role) => (
-            <Card
-              key={role.value}
-              tone="bg"
-              className="grid content-start gap-1.5 rounded-[6px] px-3 py-2.5"
-            >
-              <div>
-                <Badge tone={role.value === "admin" ? "focus" : "neutral"}>
-                  {role.label}
-                </Badge>
-              </div>
-              <p className="text-[12.5px] leading-relaxed text-ink-2">
-                {ROLE_HELP[role.value]}
-              </p>
-            </Card>
-          ))}
-        </div>
-        <p className="max-w-3xl text-[12.5px] leading-relaxed text-ink-3">
-          With Authelia or another OIDC provider, or a proxy that sends a{" "}
-          <code className="font-mono text-[11.5px] text-ink-2">
-            Remote-User
-          </code>{" "}
-          header, people sign in with their own account and domusd matches them
-          to a member here by username or email. The first person to sign in,
-          and anyone listed in{" "}
-          <code className="font-mono text-[11.5px] text-ink-2">
-            DOMUSD_ADMIN_USERS
-          </code>
-          , becomes an admin automatically. Disabled members can't sign in.
-        </p>
-      </section>
     </>
   );
 }

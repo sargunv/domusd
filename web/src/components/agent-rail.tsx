@@ -14,7 +14,7 @@ const AGENT_ENV = [
   {
     name: "DOMUSD_AGENT_BASE_URL",
     example: "https://api.openai.com/v1",
-    note: "An OpenAI-compatible endpoint: a cloud provider, LiteLLM, or a local gateway.",
+    note: "An OpenAI-compatible endpoint: a cloud provider, proxy, or local gateway.",
   },
   {
     name: "DOMUSD_AGENT_API_KEY",

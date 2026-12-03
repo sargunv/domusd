@@ -8,6 +8,7 @@ import { CopyButton } from "../ui/copy";
 import { Dot } from "../ui/dot";
 import { QrCode } from "../ui/qr-code";
 import { Empty, ErrorState, Loading } from "../ui/state";
+import { Term } from "../ui/tooltip";
 import { DeviceLink } from "./device-link";
 
 /** "34970112332" as "3497-011-2332", the way Home apps print it. */
@@ -35,10 +36,20 @@ function hex(value: number, width = 4): string {
   return `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function Fact({
+  label,
+  tip,
+  children,
+}: {
+  label: string;
+  tip?: string;
+  children: ReactNode;
+}) {
   return (
     <div className="bg-surface px-3 py-2.5 md:px-4">
-      <dt className="text-[12px] text-ink-3">{label}</dt>
+      <dt className="text-[12px] text-ink-3">
+        {tip ? <Term tip={tip}>{label}</Term> : label}
+      </dt>
       <dd className="flex items-center gap-1.5 truncate text-[14px] font-semibold text-ink">
         {children}
       </dd>
@@ -99,12 +110,26 @@ function Pairing({
       </div>
       <dl className="flex flex-wrap gap-x-6 gap-y-1 text-[12px]">
         {[
-          { label: "Discriminator", value: pairing.discriminator },
-          { label: "Vendor", value: hex(pairing.vendor_id) },
-          { label: "Product", value: hex(pairing.product_id) },
+          {
+            label: "Discriminator",
+            tip: "12-bit pairing number that tells this bridge apart from other Matter devices on your network.",
+            value: pairing.discriminator,
+          },
+          {
+            label: "Vendor",
+            tip: "Matter Vendor ID. 0xFFF1 is the standard test ID used by local bridges.",
+            value: hex(pairing.vendor_id),
+          },
+          {
+            label: "Product",
+            tip: "Matter Product ID identifying this bridge model within its vendor namespace.",
+            value: hex(pairing.product_id),
+          },
         ].map((item) => (
           <div key={item.label} className="flex gap-1.5">
-            <dt className="text-ink-3">{item.label}</dt>
+            <dt className="text-ink-3">
+              <Term tip={item.tip}>{item.label}</Term>
+            </dt>
             <dd className="font-mono text-ink-2">{item.value}</dd>
           </div>
         ))}
@@ -113,7 +138,7 @@ function Pairing({
         <Dot tone={listening ? "ok" : "warn"} size="sm" className="mt-1.5" />
         {listening
           ? `Listening for commissioning on UDP port ${port}. In Apple Home, Google Home or Alexa, add a Matter accessory and enter the code.`
-          : "The codes are ready, but the commissioning transport isn't listening yet, so Home apps can't finish pairing. Check the kernel log for the Matter bridge."}
+          : "Pairing codes and endpoints are ready, but the UDP/mDNS commissioning transport isn't active yet, so Home apps can't pair with the bridge."}
       </p>
     </section>
   );
@@ -148,7 +173,10 @@ export function MatterPanel() {
           <Dot tone={status.enabled ? "ok" : "off"} size="sm" />
           {status.enabled ? "On" : "Off"}
         </Fact>
-        <Fact label="Commissioning">
+        <Fact
+          label="Commissioning"
+          tip="Matter's pairing process: advertising over LAN mDNS and listening on UDP so Apple Home, Google Home, or Alexa can add this bridge."
+        >
           {status.enabled && (
             <Dot tone={status.listening ? "ok" : "warn"} size="sm" />
           )}
@@ -189,7 +217,9 @@ export function MatterPanel() {
           id="endpoints-title"
           className="flex h-10 items-center px-3 text-[13px] font-semibold text-ink md:px-4"
         >
-          Bridged endpoints
+          <Term tip="Devices marked matter_expose = true in your topology, each exposed as an individual Matter accessory through this bridge.">
+            Bridged endpoints
+          </Term>
         </h2>
         {status.endpoints.length === 0 ? (
           <p className="px-3 pb-3 text-[13px] text-ink-2 md:px-4">

@@ -18,13 +18,23 @@ import { CopyButton } from "../ui/copy";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
 import { ErrorState, Loading } from "../ui/state";
+import { Term } from "../ui/tooltip";
 import { CodeViewer } from "./code-viewer";
 import { ReloadButton } from "./config-actions";
 
 const GIT_MODE = {
-  embedded: "Embedded Git",
-  remote: "Remote Git",
-  readonly: "Read-only",
+  embedded: {
+    label: "Embedded Git",
+    tip: "Config edits are versioned in a local Git repository managed by domusd, with rollback support.",
+  },
+  remote: {
+    label: "Remote Git",
+    tip: "Config is synced from a remote Git repository.",
+  },
+  readonly: {
+    label: "Read-only",
+    tip: "Config files are mounted read-only; edit them outside domusd and reload.",
+  },
 } as const;
 
 const BRIDGE_SNIPPET = `[bridges.home_assistant]
@@ -93,7 +103,14 @@ function KernelFacts() {
       ),
     },
     { label: "Uptime", value: h ? formatUptime(h.uptime_seconds) : "…" },
-    { label: "Config", value: h ? GIT_MODE[h.git_mode] : "…" },
+    {
+      label: "Config",
+      value: h ? (
+        <Term tip={GIT_MODE[h.git_mode].tip}>{GIT_MODE[h.git_mode].label}</Term>
+      ) : (
+        "…"
+      ),
+    },
     { label: "Entities", value: h?.entities_count ?? "…" },
     { label: "Automations", value: h?.automations_count ?? "…" },
     { label: "Dashboards", value: h?.dashboards_count ?? "…" },

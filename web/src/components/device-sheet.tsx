@@ -34,6 +34,7 @@ import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
 import { Segmented } from "../ui/segmented";
 import { Empty, ErrorState, Loading } from "../ui/state";
+import { Term } from "../ui/tooltip";
 import {
   BrightnessSlider,
   ColorTempSlider,
@@ -439,7 +440,11 @@ function Duration({
   return (
     <Collapsible.Root className="group/duration">
       <Collapsible.Trigger className="-mx-1.5 inline-flex h-7 items-center gap-1.5 rounded-[5px] px-1.5 text-[12.5px] text-ink-2 hover:bg-subtle hover:text-ink">
-        <span className="text-ink-3">Override for</span>
+        <span className="text-ink-3">
+          <Term tip="How long manual changes hold before automations resume control of this device.">
+            Override for
+          </Term>
+        </span>
         <span className="font-medium text-ink">
           {TTLS.find((item) => item.value === ttl)?.label}
         </span>

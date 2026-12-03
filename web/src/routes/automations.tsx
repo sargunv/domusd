@@ -21,6 +21,7 @@ import { Badge } from "../ui/badge";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { ErrorState, Loading } from "../ui/state";
+import { Tip } from "../ui/tooltip";
 
 const MODE = {
   enforce: {
@@ -59,9 +60,11 @@ function AutomationCard({
             <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {title}
             </h2>
-            <Badge tone={mode.tone} title={mode.hint}>
-              {mode.label}
-            </Badge>
+            <Tip content={mode.hint}>
+              <Badge tone={mode.tone} className="cursor-help">
+                {mode.label}
+              </Badge>
+            </Tip>
           </div>
           <p className="truncate font-mono text-[12px] text-ink-3">
             {automation.path}
