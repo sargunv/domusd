@@ -374,7 +374,7 @@ function Editor({
                 size="icon"
                 disabled={!canFormat}
                 aria-label="Format file"
-                title="Format with dprint (Shift+Alt+F, also runs on save)"
+                title="Format file (Shift+Alt+F, also runs on save)"
                 onClick={() => void formatBuffer()}
               >
                 <AlignLeft className="size-3.5" />

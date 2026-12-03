@@ -268,7 +268,7 @@ function ApiKeyRow({ record, now }: { record: ApiKeyRecord; now: number }) {
                 <span title={formatTimestamp(record.expires_at)}>
                   {expired
                     ? `Expired ${formatRelative(record.expires_at, now)}`
-                    : `Expires ${formatRelative(record.expires_at, now)}`}
+                    : `Expires ${formatRelative(record.expires_at, now, { allowFuture: true })}`}
                 </span>
               </>
             )}

@@ -229,9 +229,6 @@ importers:
       '@codemirror/view':
         specifier: ^6.44.2
         version: 6.44.2
-      '@dprint/buildifier':
-        specifier: ^0.3.0
-        version: 0.3.0
       '@dprint/formatter':
         specifier: ^0.6.0
         version: 0.6.0
@@ -259,6 +256,9 @@ importers:
       '@tanstack/react-router':
         specifier: ^1.170.46
         version: 1.170.46(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@wasm-fmt/ruff_fmt':
+        specifier: ^0.15.20
+        version: 0.15.20
       lucide-react:
         specifier: ^1.84.0
         version: 1.85.0(@types/react@19.3.3)(react@19.3.1)
@@ -366,9 +366,6 @@ packages:
 
   '@codemirror/view@6.44.2':
     resolution: {integrity: sha512-7yxTh7+iCbxIV9QCJAVlkYjWV/TCHD0zmLIaIR3NOb47YpCWwVUuFUnHwkRC3z+8cXNgeJzrCy4QtlR3fVt5kg==}
-
-  '@dprint/buildifier@0.3.0':
-    resolution: {integrity: sha512-15dP2NYxsSRAczekY/nE1TN9fAa1gYEeEqnB/17wRIFwgyRemWevdE6D9JqqYSlBfnEFKUFT93YaZPRY2mpE3w==}
 
   '@dprint/formatter@0.6.0':
     resolution: {integrity: sha512-otnYh2jmGWbekYkAd4xiF416lpdZwNCbhkDrLQcAanvvutp0PhTNSJrwJ4DKBEu6xtP36NUX70t9YQw3oC/ONg==}
@@ -2041,6 +2038,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@wasm-fmt/ruff_fmt@0.15.20':
+    resolution: {integrity: sha512-PYij4wTiDSTx6MyBGHSY0nWDjSiTbOB3moPJiZTBL8F0JZLEfHAi4lYAn9SC9Hzm8tVeTnL7Qyf1iPW0TKHVEg==}
+
   '@yuku-core/binding-android-arm64@0.19.0':
     resolution: {integrity: sha512-wdL2XmTiZixAOaHk9Z0JJZ8u9Qm8d333Zjpc6gaxXFX+UR5BlsfxZ7a2+2Rm71pamppsPYGUGFq2oVLbh6DISw==}
     cpu: [arm64]
@@ -3371,8 +3371,6 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.5
       w3c-keyname: 2.2.8
-
-  '@dprint/buildifier@0.3.0': {}
 
   '@dprint/formatter@0.6.0': {}
 
@@ -4871,6 +4869,8 @@ snapshots:
 
   '@voidzero-dev/vite-plus-win32-x64-msvc@1.8.0':
     optional: true
+
+  '@wasm-fmt/ruff_fmt@0.15.20': {}
 
   '@yuku-core/binding-android-arm64@0.19.0':
     optional: true

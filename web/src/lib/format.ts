@@ -1,14 +1,18 @@
-import buildifierWasmUrl from "@dprint/buildifier/plugin.wasm?url";
 import {
   createFromBuffer,
   createStreaming,
   type Formatter,
 } from "@dprint/formatter";
 import tomlWasmUrl from "@dprint/toml/plugin.wasm?url";
+import ruffWasmUrl from "@wasm-fmt/ruff_fmt/wasm?url";
+import initRuff, {
+  format as formatRuff,
+  type Config as RuffConfig,
+} from "@wasm-fmt/ruff_fmt/web";
 
 export type FormattableKind = "toml" | "starlark";
 
-/** Shared line width across dprint formatting and the editor's column guide. */
+/** Shared line width across dprint/Ruff formatting and the editor's column guide. */
 export const FORMAT_LINE_WIDTH = 80;
 
 export function formattableKind(path: string): FormattableKind | null {
@@ -22,16 +26,25 @@ export function formattableKind(path: string): FormattableKind | null {
 }
 
 /**
- * Opinionated indent width matching each formatter: buildifier formats
- * Starlark at 4 spaces, while dprint's TOML plugin uses 2 spaces.
+ * Opinionated indent width matching each formatter: Ruff formats Starlark at
+ * 4 spaces (wrapping at 80 cols), while dprint's TOML plugin uses 2 spaces.
  */
 export function indentWidthForPath(path: string): number {
   return formattableKind(path) === "starlark" ? 4 : 2;
 }
 
-const cache: Partial<Record<FormattableKind, Promise<Formatter>>> = {};
+export const STARLARK_RUFF_CONFIG: RuffConfig = {
+  indent_style: "space",
+  indent_width: 4,
+  line_width: FORMAT_LINE_WIDTH,
+  line_ending: "lf",
+  quote_style: "double",
+};
 
-async function loadWasm(url: string): Promise<Formatter> {
+let tomlFormatter: Promise<Formatter> | undefined;
+let ruffReady: Promise<void> | undefined;
+
+async function loadDprintWasm(url: string): Promise<Formatter> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch formatter wasm (${response.status})`);
@@ -45,28 +58,34 @@ async function loadWasm(url: string): Promise<Formatter> {
   return createFromBuffer(await response.arrayBuffer());
 }
 
-function getFormatter(kind: FormattableKind): Promise<Formatter> {
-  const existing = cache[kind];
-  if (existing !== undefined) {
-    return existing;
+function getTomlFormatter(): Promise<Formatter> {
+  if (tomlFormatter !== undefined) {
+    return tomlFormatter;
   }
-  const url = kind === "toml" ? tomlWasmUrl : buildifierWasmUrl;
-  const pending = loadWasm(url).then((formatter) => {
+  const pending = loadDprintWasm(tomlWasmUrl).then((formatter) => {
     formatter.setConfig(
-      {
-        lineWidth: FORMAT_LINE_WIDTH,
-        indentWidth: kind === "starlark" ? 4 : 2,
-        newLineKind: "lf",
-      },
+      { lineWidth: FORMAT_LINE_WIDTH, indentWidth: 2, newLineKind: "lf" },
       {},
     );
     return formatter;
   });
   // Drop rejected entries so a transient network hiccup can recover on retry.
   pending.catch(() => {
-    delete cache[kind];
+    tomlFormatter = undefined;
   });
-  cache[kind] = pending;
+  tomlFormatter = pending;
+  return pending;
+}
+
+function ensureRuffReady(): Promise<void> {
+  if (ruffReady !== undefined) {
+    return ruffReady;
+  }
+  const pending = initRuff(ruffWasmUrl).then(() => undefined);
+  pending.catch(() => {
+    ruffReady = undefined;
+  });
+  ruffReady = pending;
   return pending;
 }
 
@@ -76,10 +95,10 @@ export type FormatOutcome =
   | { status: "error"; text: string; message: string };
 
 /**
- * Formats a TOML or Starlark config buffer with dprint's WASM plugins
- * (`@dprint/toml` and `@dprint/buildifier`). Never throws; on syntax errors
- * it returns the original text unchanged so callers can save or display the
- * kernel's validation diagnostics normally.
+ * Formats TOML with `@dprint/toml` and Starlark with Ruff's WASM formatter
+ * (`@wasm-fmt/ruff_fmt`), wrapping both at 80 columns. Never throws; on syntax
+ * errors it returns the original text unchanged so callers can save or display
+ * the kernel's validation diagnostics normally.
  */
 export async function formatConfigText(
   path: string,
@@ -90,11 +109,16 @@ export async function formatConfigText(
     return { status: "unsupported", text };
   }
   try {
-    const formatter = await getFormatter(kind);
-    const formatted = formatter.formatText({
-      filePath: path,
-      fileText: text,
-    });
+    let formatted: string;
+    if (kind === "toml") {
+      const formatter = await getTomlFormatter();
+      formatted = formatter.formatText({ filePath: path, fileText: text });
+    } else {
+      await ensureRuffReady();
+      // Starlark is a syntactic subset of Python 3; pass a `.py` filename so
+      // Ruff parses and wraps it cleanly at 80 columns.
+      formatted = formatRuff(text, "config.py", STARLARK_RUFF_CONFIG);
+    }
     return {
       status: "formatted",
       text: formatted,

@@ -12,12 +12,18 @@ export function useNow(intervalMs = 1000): number {
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 
-export function formatRelative(iso: string, now = Date.now()): string {
+export function formatRelative(
+  iso: string,
+  now = Date.now(),
+  options?: { allowFuture?: boolean },
+): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) {
     return iso;
   }
-  const seconds = Math.round((then - now) / 1000);
+  const diffMs =
+    options?.allowFuture === true ? then - now : Math.min(0, then - now);
+  const seconds = Math.round(diffMs / 1000);
   const abs = Math.abs(seconds);
   if (abs < 45) {
     return seconds <= 0 ? "just now" : "in a moment";

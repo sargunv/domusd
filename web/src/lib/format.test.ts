@@ -1,24 +1,15 @@
-import { getBuffer as getBuildifierBuffer } from "@dprint/buildifier";
-import { createFromBuffer } from "@dprint/formatter";
 import { getPath as getTomlPath } from "@dprint/toml";
+import { format as formatRuff } from "@wasm-fmt/ruff_fmt";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   FORMAT_LINE_WIDTH,
   formattableKind,
   indentWidthForPath,
+  STARLARK_RUFF_CONFIG,
 } from "./format";
 
-function createPlugin(buffer: BufferSource, indentWidth: number) {
-  const formatter = createFromBuffer(buffer);
-  formatter.setConfig(
-    { lineWidth: FORMAT_LINE_WIDTH, indentWidth, newLineKind: "lf" },
-    {},
-  );
-  return formatter;
-}
-
-describe("dprint config formatting", () => {
+describe("config formatting", () => {
   it("classifies TOML and Starlark paths with matching indent widths", () => {
     expect(FORMAT_LINE_WIDTH).toBe(80);
     expect(formattableKind("domusd.toml")).toBe("toml");
@@ -35,16 +26,25 @@ describe("dprint config formatting", () => {
     expect(getTomlPath()).toMatch(/plugin\.wasm$/);
   });
 
-  it("formats Starlark with buildifier at 4-space indent", () => {
-    const star = createPlugin(getBuildifierBuffer(), 4);
+  it("formats and wraps Starlark to 80 columns at 4-space indent with Ruff", () => {
     const raw =
-      'def reconcile(world,clock):\n  return [intent("a.b",power=True)]\n';
-    const out = star.formatText({
-      filePath: "automations/test.star",
-      fileText: raw,
-    });
+      'def reconcile(world, clock):\n  return [intent("living_room.grow_light_shelf_2", power = True, reason = "solar noon window")]\n';
+    const out = formatRuff(raw, "config.py", STARLARK_RUFF_CONFIG);
     expect(out).toBe(
-      'def reconcile(world, clock):\n    return [intent("a.b", power = True)]\n',
+      [
+        "def reconcile(world, clock):",
+        "    return [",
+        "        intent(",
+        '            "living_room.grow_light_shelf_2",',
+        "            power=True,",
+        '            reason="solar noon window",',
+        "        )",
+        "    ]",
+        "",
+      ].join("\n"),
     );
+    for (const line of out.split("\n")) {
+      expect(line.length).toBeLessThanOrEqual(FORMAT_LINE_WIDTH);
+    }
   });
 });

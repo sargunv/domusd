@@ -41,7 +41,7 @@ export function TtlMeter({
   return (
     <span
       className={cx("inline-flex items-center gap-2", className)}
-      title={`Expires ${formatRelative(lease.expires_at, now)}`}
+      title={`Expires ${formatRelative(lease.expires_at, now, { allowFuture: true })}`}
     >
       <span className="h-1 w-16 overflow-hidden rounded-full bg-subtle shadow-[inset_0_0_0_1px_var(--border)]">
         <span

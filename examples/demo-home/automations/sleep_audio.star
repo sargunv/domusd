@@ -14,14 +14,14 @@ def on_event(event, world, clock):
 
     return [
         acquire_lease(
-            entity_id = "bedroom.speaker",
-            owner = "sleep_rain",
-            priority = "manual",
-            ttl_seconds = duration(hours = 2),
-            reason = "bedside button sleep rain",
-            media_state = "playing",
-            volume = 0.07,
-            content_id = "rain_sleep",
-            repeat = "one",
+            entity_id="bedroom.speaker",
+            owner="sleep_rain",
+            priority="manual",
+            ttl_seconds=duration(hours=2),
+            reason="bedside button sleep rain",
+            media_state="playing",
+            volume=0.07,
+            content_id="rain_sleep",
+            repeat="one",
         ),
     ]
