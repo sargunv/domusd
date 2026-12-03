@@ -217,19 +217,25 @@ const lspTheme = EditorView.theme({
 export function lspExtensions(
   path: string,
   onJump: () => JumpToLocation | undefined,
+  options?: { readOnly?: boolean },
 ): Extension {
   const languageId = lspLanguageId(path);
   if (languageId === null) {
     return [];
   }
+  const readOnly = options?.readOnly === true;
   const client = lspConnection().client;
   return [
     client.plugin(configUri(path), languageId),
-    autocompletion({
-      override: [completionSource],
-      icons: false,
-      activateOnTypingDelay: 120,
-    }),
+    ...(readOnly
+      ? []
+      : [
+          autocompletion({
+            override: [completionSource],
+            icons: false,
+            activateOnTypingDelay: 120,
+          }),
+        ]),
     hoverTooltip(hoverSource, {
       hideOn: (tr) => tr.docChanged,
       hoverTime: 350,

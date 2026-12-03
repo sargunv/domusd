@@ -4,6 +4,7 @@ import { Bot, FilePlus2, History, KeyRound, Unplug } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { useState, type ReactNode } from "react";
 
+import { CodeViewer } from "../components/code-viewer";
 import { ReloadButton } from "../components/config-actions";
 import { EventLog } from "../components/events";
 import { MatterPanel } from "../components/matter";
@@ -259,9 +260,12 @@ function ConnectDriver() {
           </span>
           <CopyButton text={BRIDGE_SNIPPET} label="Copy" />
         </div>
-        <pre className="overflow-x-auto rounded-[6px] border border-line bg-bg p-3 font-mono text-[12.5px] leading-relaxed text-ink">
-          <code>{BRIDGE_SNIPPET}</code>
-        </pre>
+        <CodeViewer
+          value={BRIDGE_SNIPPET.trimEnd()}
+          path="domusd.toml"
+          lineNumbers={false}
+          label="Example domusd.toml bridge configuration"
+        />
         <p className="text-[12px] text-ink-3">Also built in:</p>
         <ul className="flex flex-wrap gap-1.5">
           {BRIDGES.map((name) => (

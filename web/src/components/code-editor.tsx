@@ -27,6 +27,7 @@ import {
   highlightSpecialChars,
   keymap,
   lineNumbers,
+  tooltips,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
@@ -288,6 +289,27 @@ const theme = EditorView.theme({
   ".cm-diagnostic-info": { borderLeftColor: "var(--focus)" },
 });
 
+const viewerTheme = EditorView.theme({
+  "&": {
+    height: "auto",
+    maxHeight: "inherit",
+    fontSize: "12.5px",
+    backgroundColor: "var(--bg)",
+  },
+  ".cm-scroller": {
+    lineHeight: "1.6",
+  },
+  ".cm-content": { padding: "8px 0" },
+  ".cm-line": { padding: "0 12px 0 10px" },
+  ".cm-gutters": {
+    backgroundColor: "var(--bg)",
+  },
+  ".cm-lineNumbers .cm-gutterElement": {
+    padding: "0 8px 0 10px",
+    minWidth: "32px",
+  },
+});
+
 /**
  * A CodeMirror 6 editor for one config file. The document starts from
  * `value` and resets whenever `docKey` changes (a different file);
@@ -454,4 +476,100 @@ export function CodeEditor({
   }, [jumpSeq, docKey]);
 
   return <div ref={host} className={cx("min-h-0 min-w-0", className)} />;
+}
+
+/**
+ * A read-only, auto-sized CodeMirror 6 view for embedded Starlark and TOML
+ * blocks. Shares syntax highlighting and theme variables with `CodeEditor`,
+ * and optionally attaches the kernel's language server (hover docs,
+ * diagnostics, and Cmd/Ctrl+click jump to definition) for real config files.
+ */
+export function CodeViewer({
+  value,
+  path,
+  lsp = false,
+  lineNumbers: showLineNumbers = true,
+  onJumpToLocation,
+  label,
+  className,
+  maxHeight,
+}: {
+  value: string;
+  path: string;
+  lsp?: boolean;
+  lineNumbers?: boolean;
+  onJumpToLocation?: JumpToLocation;
+  label: string;
+  className?: string;
+  maxHeight?: string;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const onJump = useRef(onJumpToLocation);
+  const initialValue = useRef(value);
+  useEffect(() => {
+    onJump.current = onJumpToLocation;
+    initialValue.current = value;
+  });
+
+  useEffect(() => {
+    const parent = host.current;
+    if (parent === null) {
+      return;
+    }
+    const next = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: initialValue.current,
+        extensions: [
+          ...(showLineNumbers ? [lineNumbers()] : []),
+          highlightSpecialChars(),
+          syntaxHighlighting(highlight),
+          editorLanguage(path),
+          EditorState.tabSize.of(4),
+          EditorState.readOnly.of(true),
+          EditorView.editable.of(false),
+          EditorView.contentAttributes.of({ "aria-label": label }),
+          ...(lsp
+            ? [
+                tooltips({ parent: document.body }),
+                lspExtensions(path, () => onJump.current, { readOnly: true }),
+              ]
+            : []),
+          theme,
+          viewerTheme,
+        ],
+      }),
+    });
+    view.current = next;
+    return () => {
+      next.destroy();
+      view.current = null;
+    };
+  }, [path, lsp, showLineNumbers, label]);
+
+  useEffect(() => {
+    const current = view.current;
+    if (current === null) {
+      return;
+    }
+    const doc = current.state.doc.toString();
+    if (doc !== value) {
+      current.dispatch({
+        changes: { from: 0, to: doc.length, insert: value },
+        annotations: Transaction.addToHistory.of(false),
+      });
+    }
+  }, [value]);
+
+  return (
+    <div
+      ref={host}
+      style={maxHeight === undefined ? undefined : { maxHeight }}
+      className={cx(
+        "min-w-0 overflow-hidden rounded-[6px] border border-line bg-bg",
+        className,
+      )}
+    />
+  );
 }

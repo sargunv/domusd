@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Bot, ChevronDown, FileCode2, Sparkles, Workflow } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { useMemo } from "react";
 
+import { CodeViewer } from "../components/code-viewer";
 import { DeviceLink } from "../components/device-link";
 import { ConflictPill } from "../components/device-row";
 import type { AutomationFile, EntityView } from "../lib/api";
@@ -12,6 +13,7 @@ import {
   entitiesInSource,
   sourceSummary,
 } from "../lib/automations";
+import { requestConfigJump } from "../lib/config-drafts";
 import { automationConflict } from "../lib/devices";
 import { automationsQuery, entitiesQuery } from "../lib/queries";
 import { useTemperatureUnit } from "../lib/units";
@@ -32,14 +34,6 @@ const MODE = {
   },
 } as const;
 
-/** The first lines of a file, for a quiet preview. */
-function head(source: string, lines: number): string {
-  const all = source.replace(/\s+$/, "").split("\n");
-  return all.length <= lines
-    ? all.join("\n")
-    : `${all.slice(0, lines).join("\n")}\n…`;
-}
-
 const linkButton =
   "inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2.5 text-[13px] font-medium text-ink hover:border-line-strong hover:bg-subtle pointer-coarse:h-10";
 
@@ -50,15 +44,17 @@ function AutomationCard({
   automation: AutomationFile;
   byId: ReadonlyMap<string, EntityView>;
 }) {
+  const navigate = useNavigate();
   const unit = useTemperatureUnit();
   const touched = entitiesInSource(automation.source, new Set(byId.keys()));
   const summary = sourceSummary(automation.source);
   const mode = MODE[automation.mode];
   const title = automationTitle(automation.name);
+  const source = automation.source.replace(/\s+$/, "");
   return (
-    <li className="grid gap-3 rounded-[8px] border border-line bg-surface px-4 py-3.5">
+    <li className="grid min-w-0 gap-3 rounded-[8px] border border-line bg-surface px-4 py-3.5">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <div className="grid min-w-0 flex-1 gap-0.5">
+        <div className="grid min-w-[min(12rem,100%)] flex-1 gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {title}
@@ -129,15 +125,24 @@ function AutomationCard({
         </div>
       )}
 
-      <Collapsible.Root className="group/source">
+      <Collapsible.Root className="group/source min-w-0">
         <Collapsible.Trigger className="-mx-1.5 inline-flex h-7 items-center gap-1.5 rounded-[5px] px-1.5 text-[12.5px] text-ink-2 hover:bg-subtle hover:text-ink">
           Starlark source
           <ChevronDown className="size-3.5 text-ink-3 transition-transform group-data-[state=open]/source:rotate-180 motion-reduce:transition-none" />
         </Collapsible.Trigger>
-        <Collapsible.Content className="disclose">
-          <pre className="mt-1.5 max-h-72 overflow-auto rounded-[6px] border border-line bg-bg p-3 font-mono text-[12px] leading-relaxed text-ink">
-            <code>{head(automation.source, 40)}</code>
-          </pre>
+        <Collapsible.Content className="disclose min-w-0">
+          <CodeViewer
+            value={source}
+            path={automation.path}
+            lsp
+            maxHeight="20rem"
+            label={`${title} Starlark source`}
+            onJumpToLocation={(targetPath, line, character) => {
+              requestConfigJump(targetPath, line, character);
+              void navigate({ to: "/config", search: { file: targetPath } });
+            }}
+            className="mt-1.5"
+          />
         </Collapsible.Content>
       </Collapsible.Root>
     </li>
@@ -220,7 +225,7 @@ export function AutomationsRoute() {
           )}
           {automations.isSuccess && list.length === 0 && <EmptyAutomations />}
           {list.length > 0 && (
-            <ul className="grid gap-3">
+            <ul className="grid min-w-0 gap-3">
               {list.map((automation) => (
                 <AutomationCard
                   key={automation.path}
