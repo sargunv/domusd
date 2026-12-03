@@ -37,7 +37,7 @@ use domus_core::{
 };
 use serde::Deserialize;
 use tokio::net::UdpSocket;
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{Notify, RwLock, mpsc};
 use tracing::{info, warn};
 
 /// Normalized event emitted by native LAN drivers into the kernel loop.
@@ -338,19 +338,21 @@ pub struct LifxBulbState {
     pub kelvin: u16,
 }
 
+pub type LifxBulbMap = Arc<RwLock<HashMap<String, LifxBulbState>>>;
+
 /// Poll LIFX bulbs on the LAN via UDP broadcast and optional explicit unicast
 /// IPv4 hosts, recording discovered MAC -> state mappings.
+/// Returns a `Notify` trigger that wakes an immediate re-poll after commands.
 pub fn spawn_lifx_poller(
     broadcast_addr: Ipv4Addr,
     explicit_hosts: Vec<Ipv4Addr>,
     poll_interval_secs: u64,
     tx: mpsc::Sender<DriverEvent>,
-) -> (
-    tokio::task::JoinHandle<()>,
-    Arc<RwLock<HashMap<String, LifxBulbState>>>,
-) {
+) -> (tokio::task::JoinHandle<()>, LifxBulbMap, Arc<Notify>) {
     let bulbs = Arc::new(RwLock::new(HashMap::new()));
     let bulbs_task = bulbs.clone();
+    let poll_now = Arc::new(Notify::new());
+    let poll_now_task = poll_now.clone();
     let handle = tokio::spawn(async move {
         let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
             Ok(s) => s,
@@ -360,7 +362,7 @@ pub fn spawn_lifx_poller(
             }
         };
         let _ = sock.set_broadcast(true);
-        let req = encode_lifx_packet(
+        let mut req = encode_lifx_packet(
             LIFX_SOURCE_ID,
             [0u8; 6],
             LIFX_MSG_GET_COLOR,
@@ -371,9 +373,24 @@ pub fn spawn_lifx_poller(
         let dest = SocketAddr::new(IpAddr::V4(broadcast_addr), LIFX_PORT);
         let mut ticker = tokio::time::interval(Duration::from_secs(poll_interval_secs.max(10)));
         let mut buf = [0u8; 512];
+        let mut round_seq: u8 = 0;
+        let mut pending_fast = false;
 
         loop {
-            ticker.tick().await;
+            let fast = if pending_fast {
+                pending_fast = false;
+                true
+            } else {
+                tokio::select! {
+                    _ = ticker.tick() => false,
+                    _ = poll_now_task.notified() => true,
+                }
+            };
+            round_seq = round_seq.wrapping_add(1);
+            if round_seq == 0 {
+                round_seq = 1;
+            }
+            req[23] = round_seq;
             let mut sent_any = false;
             for host_ip in &explicit_hosts {
                 match sock
@@ -398,11 +415,23 @@ pub fn spawn_lifx_poller(
                     .await;
                 continue;
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            let wait_ms = if fast { 450 } else { 2000 };
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
             let mut seen = 0usize;
-            while let Ok(Ok((n, addr))) =
-                tokio::time::timeout_at(deadline, sock.recv_from(&mut buf)).await
-            {
+            loop {
+                let recv_res = tokio::select! {
+                    _ = poll_now_task.notified() => {
+                        pending_fast = true;
+                        break;
+                    }
+                    r = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf)) => r,
+                };
+                let Ok(Ok((n, addr))) = recv_res else {
+                    break;
+                };
+                if n >= 24 && buf[23] != 0 && buf[23] != round_seq {
+                    continue;
+                }
                 if let Some(st) = decode_lifx_light_state(&buf[..n], Some(LIFX_SOURCE_ID)) {
                     seen += 1;
                     bulbs_task.write().await.insert(
@@ -450,7 +479,9 @@ pub fn spawn_lifx_poller(
                         .await;
                 }
             }
-            info!(seen, "LIFX LAN poll complete");
+            if !fast {
+                info!(seen, "LIFX LAN poll complete");
+            }
             let _ = tx
                 .send(DriverEvent::Health(DriverHealth {
                     driver: "lifx".to_string(),
@@ -461,7 +492,7 @@ pub fn spawn_lifx_poller(
                 .await;
         }
     });
-    (handle, bulbs)
+    (handle, bulbs, poll_now)
 }
 
 #[cfg(test)]

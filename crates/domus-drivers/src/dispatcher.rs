@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use domus_core::TraitValue;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
 use crate::esphome::esphome_press_button;
 use crate::leap::{LeapCommandHandle, parse_zone_id};
@@ -28,11 +29,12 @@ pub enum DispatchOutcome {
 struct DispatcherState {
     lifx_read_only: bool,
     lifx_bulbs: Arc<RwLock<HashMap<String, LifxBulbState>>>,
+    lifx_poll_now: Option<Arc<Notify>>,
     z2m_read_only: bool,
     z2m: Option<Z2mCommandHandle>,
     leap_read_only: bool,
     leap: Option<LeapCommandHandle>,
-    sonos_targets: HashMap<String, (String, bool)>,
+    sonos_targets: HashMap<String, (String, bool, Option<Arc<Notify>>)>,
     esphome_targets: HashMap<String, (String, bool)>,
 }
 
@@ -55,10 +57,12 @@ impl DriverDispatcher {
         &self,
         read_only: bool,
         bulbs: Arc<RwLock<HashMap<String, LifxBulbState>>>,
+        poll_now: Arc<Notify>,
     ) {
         let mut st = self.state.write().await;
         st.lifx_read_only = read_only;
         st.lifx_bulbs = bulbs;
+        st.lifx_poll_now = Some(poll_now);
     }
 
     pub async fn register_z2m(&self, read_only: bool, handle: Z2mCommandHandle) {
@@ -73,9 +77,15 @@ impl DriverDispatcher {
         st.leap = Some(handle);
     }
 
-    pub async fn register_sonos(&self, id: String, host: String, read_only: bool) {
+    pub async fn register_sonos(
+        &self,
+        id: String,
+        host: String,
+        read_only: bool,
+        poll_now: Option<Arc<Notify>>,
+    ) {
         let mut st = self.state.write().await;
-        st.sonos_targets.insert(id, (host, read_only));
+        st.sonos_targets.insert(id, (host, read_only, poll_now));
     }
 
     pub async fn register_esphome(&self, id: String, host: String, read_only: bool) {
@@ -91,9 +101,13 @@ impl DriverDispatcher {
     ) -> anyhow::Result<DispatchOutcome> {
         match driver {
             "lifx" => {
-                let (read_only, bulbs) = {
+                let (read_only, bulbs, poll_now) = {
                     let st = self.state.read().await;
-                    (st.lifx_read_only, st.lifx_bulbs.clone())
+                    (
+                        st.lifx_read_only,
+                        st.lifx_bulbs.clone(),
+                        st.lifx_poll_now.clone(),
+                    )
                 };
                 if read_only {
                     return Ok(DispatchOutcome::DryRun);
@@ -108,23 +122,29 @@ impl DriverDispatcher {
                     .ok_or_else(|| anyhow::anyhow!("invalid LIFX MAC {mac_norm}"))?;
                 match desired {
                     TraitValue::Switchable { on } => {
-                        lifx_set_power(bulb.ip, mac_bytes, *on, 250).await?;
+                        lifx_set_power(bulb.ip, mac_bytes, *on, 120).await?;
                     }
                     TraitValue::Dimmable { brightness_pct } => {
-                        lifx_set_color_temp(bulb.ip, mac_bytes, *brightness_pct, bulb.kelvin, 250)
+                        lifx_set_color_temp(bulb.ip, mac_bytes, *brightness_pct, bulb.kelvin, 120)
                             .await?;
                         if let Some(entry) = bulbs.write().await.get_mut(&mac_norm) {
                             entry.brightness_pct = brightness_pct.clamp(0.0, 100.0);
                         }
                     }
                     TraitValue::ColorTemp { kelvin } => {
-                        lifx_set_color_temp(bulb.ip, mac_bytes, bulb.brightness_pct, *kelvin, 250)
+                        lifx_set_color_temp(bulb.ip, mac_bytes, bulb.brightness_pct, *kelvin, 120)
                             .await?;
                         if let Some(entry) = bulbs.write().await.get_mut(&mac_norm) {
                             entry.kelvin = (*kelvin).clamp(1500, 9000);
                         }
                     }
                     _ => anyhow::bail!("LIFX driver cannot actuate {desired:?}"),
+                }
+                if let Some(notify) = poll_now {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(160)).await;
+                        notify.notify_one();
+                    });
                 }
                 Ok(DispatchOutcome::Executed)
             }
@@ -172,14 +192,19 @@ impl DriverDispatcher {
                     let st = self.state.read().await;
                     st.sonos_targets.get(external_device).cloned()
                 };
-                let Some((host, read_only)) = target else {
+                let Some((host, read_only, poll_now)) = target else {
                     return Ok(DispatchOutcome::DryRun);
                 };
                 if read_only {
                     return Ok(DispatchOutcome::DryRun);
                 }
                 if let TraitValue::MediaPlayer { state, volume, .. } = desired {
-                    sonos_apply_media_player(&host, *state, *volume).await?;
+                    let res = sonos_apply_media_player(&host, *state, *volume).await;
+                    // Refresh even on partial failure (e.g. SetVolume succeeded before Play failed).
+                    if let Some(notify) = poll_now {
+                        notify.notify_one();
+                    }
+                    res?;
                     Ok(DispatchOutcome::Executed)
                 } else {
                     anyhow::bail!("sonos driver cannot actuate {desired:?}");

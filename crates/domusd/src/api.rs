@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -73,11 +73,15 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/entities/{id}/overrides/{owner}", delete(release_lease))
         .route("/scenes/{id}/activate", post(activate_scene))
         .route("/dashboards", get(list_dashboards))
+        .route("/automations", get(list_automations))
         .route("/discovery", get(list_discovery))
         .route("/drivers", get(list_drivers))
         .route("/events", get(list_events))
         .route("/traces", get(list_traces))
         .route("/metrics/{entity_id}/{metric_name}", get(query_metrics))
+        .route("/config/files", get(list_config_files))
+        .route("/config/file", get(read_config_file).put(write_config_file))
+        .route("/config/diff", get(get_config_diff))
         .route("/config/history", get(config_history))
         .route("/config/reload", post(reload_config))
         .route("/config/rollback", post(rollback_config))
@@ -282,8 +286,9 @@ async fn auth_middleware(
 
     // Enforce coarse role boundaries cleanly at the API perimeter.
     // Note: Axum strips the nested `/api/v1` prefix before this middleware runs.
+    let method = request.method().clone();
     let path = request.uri().path();
-    if is_admin_only_path(path) && principal.role != UserRole::Admin {
+    if is_admin_only_request(&method, path) && principal.role != UserRole::Admin {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "admin role required" })),
@@ -306,18 +311,21 @@ fn normalize_api_path(path: &str) -> &str {
     path.strip_prefix("/api/v1").unwrap_or(path)
 }
 
-fn is_admin_only_path(path: &str) -> bool {
+fn is_admin_only_request(method: &Method, path: &str) -> bool {
     let rel = normalize_api_path(path);
     rel == "/users"
         || rel.starts_with("/users/")
         || rel == "/config/reload"
         || rel == "/config/rollback"
+        || (rel == "/config/file" && *method != Method::GET && *method != Method::HEAD)
 }
 
 fn is_guest_blocked_path(path: &str) -> bool {
     let rel = normalize_api_path(path);
     rel == "/agent"
         || rel.starts_with("/agent/")
+        || rel == "/automations"
+        || rel.starts_with("/automations/")
         || rel == "/config"
         || rel.starts_with("/config/")
         || rel == "/drivers"
@@ -673,6 +681,11 @@ async fn list_dashboards(State(rt): State<KernelRuntime>) -> impl IntoResponse {
     Json(serde_json::json!({ "dashboards": dashboards }))
 }
 
+async fn list_automations(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let automations = rt.list_automations().await;
+    Json(serde_json::json!({ "automations": automations }))
+}
+
 async fn list_discovery(State(rt): State<KernelRuntime>) -> impl IntoResponse {
     let devices = rt.list_discovery().await;
     Json(serde_json::json!({ "devices": devices }))
@@ -738,6 +751,116 @@ async fn query_metrics(
         Ok(points) => Json(serde_json::json!({ "points": points })).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfigFileQuery {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct WriteConfigFileRequest {
+    path: String,
+    content: String,
+    commit_message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConfigDiffQuery {
+    hash: String,
+}
+
+fn classify_config_file(rel: &str) -> &'static str {
+    if rel == "domusd.toml" {
+        "config"
+    } else if rel.starts_with("topology/") {
+        "topology"
+    } else if rel.starts_with("automations/") {
+        "automation"
+    } else if rel.starts_with("dashboards/") {
+        "dashboard"
+    } else {
+        "other"
+    }
+}
+
+async fn list_config_files(State(rt): State<KernelRuntime>) -> Response {
+    match KernelBackend::list_config_files(&rt).await {
+        Ok(paths) => {
+            let mut files = Vec::with_capacity(paths.len());
+            for rel in paths {
+                let bytes = std::fs::symlink_metadata(rt.config_dir.join(&rel))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                files.push(serde_json::json!({
+                    "path": rel,
+                    "kind": classify_config_file(&rel),
+                    "bytes": bytes,
+                }));
+            }
+            Json(serde_json::json!({ "files": files })).into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn read_config_file(
+    State(rt): State<KernelRuntime>,
+    Query(q): Query<ConfigFileQuery>,
+) -> Response {
+    match KernelBackend::read_config_file(&rt, q.path.clone()).await {
+        Ok(content) => Json(serde_json::json!({
+            "path": q.path,
+            "content": content,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn write_config_file(
+    State(rt): State<KernelRuntime>,
+    Json(req): Json<WriteConfigFileRequest>,
+) -> Response {
+    let msg = req
+        .commit_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("chore(config): edit {}", req.path));
+    match KernelBackend::write_config_file(&rt, req.path, req.content, msg, AgentAutonomy::Direct)
+        .await
+    {
+        Ok(outcome) => Json(outcome).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_config_diff(
+    State(rt): State<KernelRuntime>,
+    Query(q): Query<ConfigDiffQuery>,
+) -> Response {
+    match rt.config_diff(q.hash).await {
+        Ok(diff) => Json(diff).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),
@@ -1389,18 +1512,30 @@ mod tests {
 
     #[test]
     fn rbac_path_guards_match_nested_and_prefixed_paths() {
-        assert!(is_admin_only_path("/users"));
-        assert!(is_admin_only_path("/api/v1/users"));
-        assert!(is_admin_only_path("/users/123"));
-        assert!(is_admin_only_path("/config/reload"));
-        assert!(is_admin_only_path("/api/v1/config/reload"));
-        assert!(is_admin_only_path("/config/rollback"));
-        assert!(!is_admin_only_path("/entities"));
-        assert!(!is_admin_only_path("/entities/light/lease"));
+        assert!(is_admin_only_request(&Method::GET, "/users"));
+        assert!(is_admin_only_request(&Method::GET, "/api/v1/users"));
+        assert!(is_admin_only_request(&Method::PATCH, "/users/123"));
+        assert!(is_admin_only_request(&Method::POST, "/config/reload"));
+        assert!(is_admin_only_request(
+            &Method::POST,
+            "/api/v1/config/reload"
+        ));
+        assert!(is_admin_only_request(&Method::POST, "/config/rollback"));
+        assert!(is_admin_only_request(&Method::PUT, "/config/file"));
+        assert!(!is_admin_only_request(&Method::GET, "/config/file"));
+        assert!(!is_admin_only_request(&Method::GET, "/config/files"));
+        assert!(!is_admin_only_request(&Method::GET, "/config/diff"));
+        assert!(!is_admin_only_request(&Method::GET, "/entities"));
+        assert!(!is_admin_only_request(
+            &Method::POST,
+            "/entities/light/lease"
+        ));
 
         assert!(is_guest_blocked_path("/agent"));
         assert!(is_guest_blocked_path("/api/v1/agent/sessions"));
+        assert!(is_guest_blocked_path("/automations"));
         assert!(is_guest_blocked_path("/config/history"));
+        assert!(is_guest_blocked_path("/config/files"));
         assert!(is_guest_blocked_path("/drivers"));
         assert!(is_guest_blocked_path("/matter"));
         assert!(!is_guest_blocked_path("/entities"));

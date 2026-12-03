@@ -25,6 +25,11 @@ pub struct EntityView {
     /// currently in read-only / shadow mode.
     #[serde(default)]
     pub read_only: bool,
+    /// Desired trait targets currently expressed by automations (either
+    /// enforced automation overrides or shadow-mode intents). Empty when no
+    /// automation manages this entity.
+    #[serde(default)]
+    pub automation_wants: BTreeMap<TraitKind, TraitValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -49,6 +54,12 @@ pub struct KernelState {
     pub guardrails: PolicyGuardrails,
     pub drivers: BTreeMap<String, DriverHealth>,
     pub discovery_inbox: BTreeMap<(String, String), DiscoveredDevice>,
+    /// Monotonic counter incremented on every config reload so stale in-flight
+    /// script evaluations cannot repopulate `shadow_intents`.
+    pub config_generation: u64,
+    /// Latest shadow-mode automation intents grouped by automation name ->
+    /// `(entity_id, trait_kind) -> desired`.
+    pub shadow_intents: BTreeMap<String, BTreeMap<(String, TraitKind), TraitValue>>,
     /// Reverse index `(driver, device_id)` -> list of `(entity_id, trait_kind)`.
     binding_index: BTreeMap<(String, String), Vec<(String, TraitKind)>>,
 }
@@ -64,6 +75,8 @@ impl KernelState {
             guardrails,
             drivers: BTreeMap::new(),
             discovery_inbox: BTreeMap::new(),
+            config_generation: 0,
+            shadow_intents: BTreeMap::new(),
             binding_index,
         }
     }
@@ -71,7 +84,41 @@ impl KernelState {
     pub fn reload_config(&mut self, config: DomusConfig) {
         self.guardrails = PolicyGuardrails::new(config.guardrails.clone());
         self.binding_index = build_binding_index(&config);
+        self.config_generation = self.config_generation.wrapping_add(1);
+        self.shadow_intents.clear();
         self.config = config;
+    }
+
+    pub fn replace_shadow_intents(
+        &mut self,
+        automation: &str,
+        generation: u64,
+        intents: BTreeMap<(String, TraitKind), TraitValue>,
+    ) {
+        if generation != self.config_generation {
+            return;
+        }
+        if intents.is_empty() {
+            self.shadow_intents.remove(automation);
+        } else {
+            self.shadow_intents.insert(automation.to_string(), intents);
+        }
+    }
+
+    pub fn record_shadow_intent(
+        &mut self,
+        automation: &str,
+        generation: u64,
+        entity_id: &str,
+        desired: TraitValue,
+    ) {
+        if generation != self.config_generation {
+            return;
+        }
+        self.shadow_intents
+            .entry(automation.to_string())
+            .or_default()
+            .insert((entity_id.to_string(), desired.kind()), desired);
     }
 
     pub fn lookup_bindings(&self, driver: &str, external_device: &str) -> &[(String, TraitKind)] {
@@ -432,7 +479,7 @@ impl KernelState {
     }
 
     fn build_view(&self, id: &str, spec: &EntitySpec, all_leases: &[Lease]) -> EntityView {
-        let active_leases = all_leases
+        let active_leases: Vec<Lease> = all_leases
             .iter()
             .filter(|l| l.entity_id == id)
             .cloned()
@@ -456,6 +503,28 @@ impl KernelState {
             && controllable
                 .iter()
                 .all(|(_, b)| self.config.binding_is_read_only(&b.driver, &b.device));
+        let mut automation_wants: BTreeMap<TraitKind, TraitValue> = BTreeMap::new();
+        for per_auto in self.shadow_intents.values() {
+            for ((eid, kind), val) in per_auto {
+                if eid == id {
+                    automation_wants.insert(*kind, val.clone());
+                }
+            }
+        }
+        // `active_leases` is ordered winning-first (newest first at equal
+        // priority), so keep the first automation lease per trait and let it
+        // override any shadow-mode intent.
+        let mut enforced_auto: BTreeMap<TraitKind, TraitValue> = BTreeMap::new();
+        for l in &active_leases {
+            if l.priority == LeasePriority::Automation {
+                enforced_auto
+                    .entry(l.trait_kind)
+                    .or_insert_with(|| l.desired.clone());
+            }
+        }
+        for (kind, val) in enforced_auto {
+            automation_wants.insert(kind, val);
+        }
         EntityView {
             id: id.to_string(),
             name: spec.name.clone().unwrap_or_else(|| id.to_string()),
@@ -466,6 +535,7 @@ impl KernelState {
             active_leases,
             matter_expose: spec.matter_expose,
             read_only,
+            automation_wants,
         }
     }
 }

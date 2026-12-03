@@ -1233,6 +1233,7 @@ dependencies = [
 name = "domus-bridge-ha"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "domus-core",
  "futures-util",
@@ -1358,6 +1359,7 @@ dependencies = [
  "metrics-exporter-prometheus",
  "openidconnect",
  "rand 0.10.4",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.11.3",

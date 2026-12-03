@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,10 +8,10 @@ use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use domus_agent::AgentConfig;
 use domus_bridge_ha::{BridgeMessage, HaBridgeOptions, HaCommandHandle, spawn_ha_bridge};
-use domus_core::config::AutomationMode;
+use domus_core::config::{AutomationFile, AutomationMode};
 use domus_core::{
     DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth, EventPayload, ExplainReport,
-    KernelEvent, KernelState, LeasePriority, TraceSpan, TraitValue, ValueQuality,
+    KernelEvent, KernelState, LeasePriority, TraceSpan, TraitKind, TraitValue, ValueQuality,
 };
 use domus_drivers::{
     AwairDeviceTarget, DispatchOutcome, DriverDispatcher, DriverEvent, EspHomeDeviceTarget,
@@ -25,12 +25,14 @@ use domus_store::Store;
 use metrics::{counter, gauge};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde_json::json;
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
+use tokio::sync::{Mutex, RwLock, Semaphore, broadcast, mpsc};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::agent_runs::AgentRunRegistry;
-use crate::config_git::{ConfigHistoryResponse, ensure_git_initialized, list_commits};
+use crate::config_git::{
+    ConfigCommitDiff, ConfigHistoryResponse, commit_diff, ensure_git_initialized, list_commits,
+};
 use crate::oidc::OidcAuth;
 
 #[derive(Clone)]
@@ -42,6 +44,8 @@ pub struct KernelRuntime {
     pub lease_persist_lock: Arc<Mutex<()>>,
     /// Serializes declarative config writes, git commits, rollbacks, and reloads.
     pub config_mutation_lock: Arc<Mutex<()>>,
+    /// Caps concurrent `git` diff subprocesses for `/api/v1/config/diff`.
+    diff_semaphore: Arc<Semaphore>,
     /// Per-session locks serializing concurrent user turns in an agent session.
     session_locks: Arc<Mutex<HashMap<Uuid, Arc<Mutex<()>>>>>,
     /// Tracks detached streaming agent runs per session.
@@ -104,6 +108,7 @@ impl KernelRuntime {
             state: Arc::new(RwLock::new(kernel_state)),
             lease_persist_lock: Arc::new(Mutex::new(())),
             config_mutation_lock: Arc::new(Mutex::new(())),
+            diff_semaphore: Arc::new(Semaphore::new(4)),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             agent_runs: AgentRunRegistry::new(),
             last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
@@ -240,7 +245,7 @@ impl KernelRuntime {
                     }
                 })
                 .collect();
-            let (h, bulbs) = spawn_lifx_poller(
+            let (h, bulbs, poll_now) = spawn_lifx_poller(
                 bcast,
                 explicit_hosts,
                 lifx_cfg.poll_interval_secs,
@@ -248,7 +253,7 @@ impl KernelRuntime {
             );
             handles.push(h);
             self.dispatcher
-                .register_lifx(lifx_cfg.read_only, bulbs)
+                .register_lifx(lifx_cfg.read_only, bulbs, poll_now)
                 .await;
         }
         if let Some(z2m) = &config.bridges.zigbee2mqtt {
@@ -285,11 +290,6 @@ impl KernelRuntime {
             self.dispatcher.register_leap(leap.read_only, cmd_tx).await;
         }
         if !config.bridges.sonos.is_empty() {
-            for t in &config.bridges.sonos {
-                self.dispatcher
-                    .register_sonos(t.id.clone(), t.host.clone(), t.read_only)
-                    .await;
-            }
             let targets = config
                 .bridges
                 .sonos
@@ -300,7 +300,18 @@ impl KernelRuntime {
                     poll_interval_secs: t.poll_interval_secs,
                 })
                 .collect();
-            handles.extend(spawn_sonos_drivers(targets, dtx.clone()));
+            let (sonos_handles, mut sonos_notifies) = spawn_sonos_drivers(targets, dtx.clone());
+            handles.extend(sonos_handles);
+            for t in &config.bridges.sonos {
+                self.dispatcher
+                    .register_sonos(
+                        t.id.clone(),
+                        t.host.clone(),
+                        t.read_only,
+                        sonos_notifies.remove(&t.id),
+                    )
+                    .await;
+            }
         }
         if !config.bridges.esphome.is_empty() {
             for t in &config.bridges.esphome {
@@ -502,13 +513,14 @@ impl KernelRuntime {
         now: chrono::DateTime<Utc>,
         trace_id: Uuid,
     ) {
-        let (snap, autos, lat, lon) = {
+        let (snap, autos, lat, lon, config_gen) = {
             let st = self.state.read().await;
             (
                 st.snapshot(now),
                 st.config.automations.clone(),
                 st.config.location.latitude,
                 st.config.location.longitude,
+                st.config_generation,
             )
         };
         for auto in autos {
@@ -534,6 +546,8 @@ impl KernelRuntime {
                     self.apply_script_actions(
                         &auto.name,
                         auto.mode,
+                        config_gen,
+                        false,
                         actions,
                         now,
                         trace_id,
@@ -555,13 +569,14 @@ impl KernelRuntime {
     pub async fn run_reconcile_pass(&self) {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (snap, autos, lat, lon) = {
+        let (snap, autos, lat, lon, config_gen) = {
             let st = self.state.read().await;
             (
                 st.snapshot(now),
                 st.config.automations.clone(),
                 st.config.location.latitude,
                 st.config.location.longitude,
+                st.config_generation,
             )
         };
         for auto in autos {
@@ -574,18 +589,21 @@ impl KernelRuntime {
             })
             .await;
             match eval_res {
-                Ok(Ok(actions)) if !actions.is_empty() => {
-                    self.apply_script_actions(
-                        &auto.name,
-                        auto.mode,
-                        actions,
-                        now,
-                        trace_id,
-                        started.elapsed().as_micros() as i64,
-                    )
-                    .await;
+                Ok(Ok(actions)) => {
+                    if !actions.is_empty() || auto.mode == AutomationMode::Shadow {
+                        self.apply_script_actions(
+                            &auto.name,
+                            auto.mode,
+                            config_gen,
+                            true,
+                            actions,
+                            now,
+                            trace_id,
+                            started.elapsed().as_micros() as i64,
+                        )
+                        .await;
+                    }
                 }
-                Ok(Ok(_)) => {}
                 Ok(Err(err)) => {
                     warn!(automation = %auto.name, error = %err, "reconcile script error");
                 }
@@ -596,10 +614,13 @@ impl KernelRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apply_script_actions(
         &self,
         auto_name: &str,
         mode: AutomationMode,
+        config_gen: u64,
+        replace_shadow_set: bool,
         actions: Vec<ScriptAction>,
         now: chrono::DateTime<Utc>,
         trace_id: Uuid,
@@ -607,6 +628,25 @@ impl KernelRuntime {
     ) {
         let mut events = Vec::new();
         let mut leases_changed = false;
+
+        if mode == AutomationMode::Shadow && replace_shadow_set {
+            let mut next_shadow: BTreeMap<(String, TraitKind), TraitValue> = BTreeMap::new();
+            for action in &actions {
+                match action {
+                    ScriptAction::Intent {
+                        entity_id, desired, ..
+                    }
+                    | ScriptAction::AcquireLease {
+                        entity_id, desired, ..
+                    } => {
+                        next_shadow.insert((entity_id.clone(), desired.kind()), desired.clone());
+                    }
+                    _ => {}
+                }
+            }
+            let mut st = self.state.write().await;
+            st.replace_shadow_intents(auto_name, config_gen, next_shadow);
+        }
 
         for action in actions {
             match action {
@@ -616,6 +656,15 @@ impl KernelRuntime {
                     reason,
                 } => {
                     if mode == AutomationMode::Shadow {
+                        if !replace_shadow_set {
+                            let mut st = self.state.write().await;
+                            st.record_shadow_intent(
+                                auto_name,
+                                config_gen,
+                                &entity_id,
+                                desired.clone(),
+                            );
+                        }
                         let changed = {
                             let mut seen = self.last_shadow_intents.lock().await;
                             let key = (auto_name.to_string(), entity_id.clone());
@@ -688,6 +737,15 @@ impl KernelRuntime {
                     desired,
                 } => {
                     if mode == AutomationMode::Shadow {
+                        if !replace_shadow_set {
+                            let mut st = self.state.write().await;
+                            st.record_shadow_intent(
+                                auto_name,
+                                config_gen,
+                                &entity_id,
+                                desired.clone(),
+                            );
+                        }
                         events.push(KernelEvent {
                             id: Uuid::now_v7(),
                             trace_id,
@@ -937,6 +995,11 @@ impl KernelRuntime {
         st.explain(entity_id, Utc::now())
     }
 
+    pub async fn list_automations(&self) -> Vec<AutomationFile> {
+        let st = self.state.read().await;
+        st.config.automations.clone()
+    }
+
     pub async fn list_drivers(&self) -> Vec<DriverHealth> {
         let st = self.state.read().await;
         st.drivers.values().cloned().collect()
@@ -952,7 +1015,25 @@ impl KernelRuntime {
             let st = self.state.read().await;
             st.config.git_mode
         };
-        list_commits(&self.config_dir, mode, 50)
+        let dir = self.config_dir.clone();
+        tokio::task::spawn_blocking(move || list_commits(&dir, mode, 50))
+            .await
+            .unwrap_or(ConfigHistoryResponse {
+                mode,
+                commits: Vec::new(),
+            })
+    }
+
+    pub async fn config_diff(&self, hash: String) -> Result<ConfigCommitDiff> {
+        let _permit = self
+            .diff_semaphore
+            .acquire()
+            .await
+            .context("config diff semaphore closed")?;
+        let dir = self.config_dir.clone();
+        tokio::task::spawn_blocking(move || commit_diff(&dir, &hash))
+            .await
+            .context("config diff task panicked")?
     }
 
     pub async fn reload_config(&self) -> Result<()> {

@@ -97,6 +97,7 @@ model EntityView {
   active_leases: Lease[];
   matter_expose: boolean;
   read_only: boolean;
+  automation_wants: Record<unknown>;
 }
 
 model EntitiesResponse {
@@ -159,6 +160,22 @@ model DashboardPage {
 
 model DashboardsResponse {
   dashboards: DashboardPage[];
+}
+
+enum AutomationMode {
+  shadow,
+  enforce,
+}
+
+model AutomationFile {
+  name: string;
+  path: string;
+  mode: AutomationMode;
+  source: string;
+}
+
+model AutomationsResponse {
+  automations: AutomationFile[];
 }
 
 model DiscoveredDevice {
@@ -236,6 +253,60 @@ model ConfigCommit {
 model ConfigHistoryResponse {
   mode: GitMode;
   commits: ConfigCommit[];
+}
+
+enum ConfigFileKind {
+  config,
+  topology,
+  automation,
+  dashboard,
+  other,
+}
+
+model ConfigFileSummary {
+  path: string;
+  kind: ConfigFileKind;
+  bytes: int64;
+}
+
+model ConfigFilesResponse {
+  files: ConfigFileSummary[];
+}
+
+model ConfigFileContent {
+  path: string;
+  content: string;
+}
+
+model WriteConfigFileRequest {
+  path: string;
+  content: string;
+  commit_message?: string | null;
+}
+
+model WriteConfigOutcome {
+  applied: boolean;
+  path: string;
+  commit_hash?: string | null;
+  simulation_actions: int32;
+  simulation_errors: string[];
+  summary: string;
+  proposed_content?: string | null;
+}
+
+model ConfigDiffFile {
+  path: string;
+  old_content: string;
+  new_content: string;
+}
+
+model ConfigCommitDiff {
+  hash: string;
+  timestamp: string;
+  author: string;
+  message: string;
+  patch: string;
+  files: ConfigDiffFile[];
 }
 
 enum AgentAutonomy {
@@ -470,6 +541,10 @@ model AuthStatusResponse {
   logout_url?: string | null;
 }
 
+model ApiError {
+  error: string;
+}
+
 model RollbackResponse {
   reverted: boolean;
   message: string;
@@ -510,6 +585,7 @@ interface KernelApi {
   ): MutationResponse;
 
   @get @route("/dashboards") listDashboards(): DashboardsResponse;
+  @get @route("/automations") listAutomations(): AutomationsResponse;
   @get @route("/discovery") listDiscovery(): DiscoveryResponse;
   @get @route("/drivers") listDrivers(): DriversResponse;
 
@@ -529,6 +605,48 @@ interface KernelApi {
     @query limit?: int32,
   ): MetricsResponse;
 
+  @get @route("/config/files") listConfigFiles():
+    | ConfigFilesResponse
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 500;
+        @body body: ApiError;
+      };
+  @get @route("/config/file") readConfigFile(@query path: string):
+    | ConfigFileContent
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      };
+  @put @route("/config/file") writeConfigFile(
+    @body body: WriteConfigFileRequest,
+  ):
+    | WriteConfigOutcome
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      };
+  @get @route("/config/diff") getConfigDiff(@query hash: string):
+    | ConfigCommitDiff
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      };
   @get @route("/config/history") configHistory(): ConfigHistoryResponse;
   @post @route("/config/reload") reloadConfig(): HealthResponse;
   @post @route("/config/rollback") rollbackConfig(): RollbackResponse;

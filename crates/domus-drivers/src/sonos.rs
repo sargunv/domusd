@@ -1,5 +1,7 @@
 //! Native local Sonos UPnP/SOAP LAN driver (port 1400, zero cloud).
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -7,7 +9,7 @@ use domus_core::{
     DiscoveredDevice, DriverHealth, DriverStatus, MediaPlaybackState, TraitKind, TraitValue,
     ValueQuality,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::warn;
 
 use crate::DriverEvent;
@@ -22,83 +24,93 @@ pub struct SonosDeviceTarget {
 pub fn spawn_sonos_drivers(
     targets: Vec<SonosDeviceTarget>,
     tx: mpsc::Sender<DriverEvent>,
-) -> Vec<tokio::task::JoinHandle<()>> {
+) -> (
+    Vec<tokio::task::JoinHandle<()>>,
+    HashMap<String, Arc<Notify>>,
+) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
 
-    targets
-        .into_iter()
-        .map(|target| {
-            let client = client.clone();
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                let driver_name = format!("sonos:{}", target.id);
-                let interval = Duration::from_secs(target.poll_interval_secs.max(5));
-                let mut ticker = tokio::time::interval(interval);
+    let mut handles = Vec::with_capacity(targets.len());
+    let mut notifies = HashMap::with_capacity(targets.len());
 
-                loop {
-                    ticker.tick().await;
-                    match poll_sonos_speaker(&client, &target.host).await {
-                        Ok(state) => {
-                            let now = Utc::now();
-                            let _ = tx
-                                .send(DriverEvent::Discovery(DiscoveredDevice {
-                                    driver: "sonos".to_string(),
-                                    external_id: target.id.clone(),
-                                    name: state
-                                        .room_name
-                                        .clone()
-                                        .unwrap_or_else(|| format!("Sonos {}", target.id)),
-                                    manufacturer: Some("Sonos".to_string()),
-                                    model: state.model_name.clone(),
-                                    suggested_traits: vec![TraitKind::MediaPlayer],
-                                    first_seen: now,
-                                    last_seen: now,
-                                }))
-                                .await;
-                            let _ = tx
-                                .send(DriverEvent::Observation {
-                                    driver: "sonos".to_string(),
-                                    external_device: target.id.clone(),
-                                    values: vec![TraitValue::MediaPlayer {
-                                        state: state.playback,
-                                        volume: state.volume,
-                                        title: state.title,
-                                        content_id: None,
-                                        repeat: None,
-                                        group_members: Vec::new(),
-                                    }],
-                                    quality: ValueQuality::Ok,
-                                })
-                                .await;
-                            let _ = tx
-                                .send(DriverEvent::Health(DriverHealth {
-                                    driver: driver_name.clone(),
-                                    status: DriverStatus::Healthy,
-                                    message: Some(target.host.clone()),
-                                    last_seen: now,
-                                }))
-                                .await;
-                        }
-                        Err(err) => {
-                            warn!(host = %target.host, error = %err, "Sonos poll failed");
-                            let _ = tx
-                                .send(DriverEvent::Health(DriverHealth {
-                                    driver: driver_name.clone(),
-                                    status: DriverStatus::Degraded,
-                                    message: Some(err.to_string()),
-                                    last_seen: Utc::now(),
-                                }))
-                                .await;
-                        }
+    for target in targets {
+        let client = client.clone();
+        let tx = tx.clone();
+        let notify = Arc::new(Notify::new());
+        notifies.insert(target.id.clone(), notify.clone());
+        handles.push(tokio::spawn(async move {
+            let driver_name = format!("sonos:{}", target.id);
+            let interval = Duration::from_secs(target.poll_interval_secs.max(5));
+            let mut ticker = tokio::time::interval(interval);
+
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    _ = notify.notified() => {}
+                }
+                match poll_sonos_speaker(&client, &target.host).await {
+                    Ok(state) => {
+                        let now = Utc::now();
+                        let _ = tx
+                            .send(DriverEvent::Discovery(DiscoveredDevice {
+                                driver: "sonos".to_string(),
+                                external_id: target.id.clone(),
+                                name: state
+                                    .room_name
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Sonos {}", target.id)),
+                                manufacturer: Some("Sonos".to_string()),
+                                model: state.model_name.clone(),
+                                suggested_traits: vec![TraitKind::MediaPlayer],
+                                first_seen: now,
+                                last_seen: now,
+                            }))
+                            .await;
+                        let _ = tx
+                            .send(DriverEvent::Observation {
+                                driver: "sonos".to_string(),
+                                external_device: target.id.clone(),
+                                values: vec![TraitValue::MediaPlayer {
+                                    state: state.playback,
+                                    volume: state.volume,
+                                    title: state.title,
+                                    content_id: None,
+                                    repeat: None,
+                                    group_members: Vec::new(),
+                                }],
+                                quality: ValueQuality::Ok,
+                            })
+                            .await;
+                        let _ = tx
+                            .send(DriverEvent::Health(DriverHealth {
+                                driver: driver_name.clone(),
+                                status: DriverStatus::Healthy,
+                                message: Some(target.host.clone()),
+                                last_seen: now,
+                            }))
+                            .await;
+                    }
+                    Err(err) => {
+                        warn!(host = %target.host, error = %err, "Sonos poll failed");
+                        let _ = tx
+                            .send(DriverEvent::Health(DriverHealth {
+                                driver: driver_name.clone(),
+                                status: DriverStatus::Degraded,
+                                message: Some(err.to_string()),
+                                last_seen: Utc::now(),
+                            }))
+                            .await;
                     }
                 }
-            })
-        })
-        .collect()
+            }
+        }));
+    }
+
+    (handles, notifies)
 }
 
 struct SonosPollState {

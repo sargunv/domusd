@@ -353,7 +353,7 @@ impl DomusConfig {
     /// `topology/*.toml`, `automations/*.star`, `dashboards/*.star`).
     pub fn load_dir(dir: &Path) -> Result<Self, ConfigError> {
         let root_path = dir.join("domusd.toml");
-        let root: RootFile = if root_path.exists() {
+        let root: RootFile = if is_regular_non_symlink(&root_path) {
             let raw = fs::read_to_string(&root_path).map_err(|source| ConfigError::Io {
                 path: root_path.clone(),
                 source,
@@ -364,7 +364,7 @@ impl DomusConfig {
             })?
         } else {
             return Err(ConfigError::Validation(format!(
-                "missing domusd.toml in {}",
+                "missing or non-regular domusd.toml in {}",
                 dir.display()
             )));
         };
@@ -386,7 +386,7 @@ impl DomusConfig {
         };
 
         let topo_dir = dir.join("topology");
-        if topo_dir.is_dir() {
+        if is_dir_non_symlink(&topo_dir) {
             let mut files = collect_files_with_ext(&topo_dir, "toml")?;
             files.sort();
             for path in files {
@@ -408,7 +408,7 @@ impl DomusConfig {
         }
 
         let auto_dir = dir.join("automations");
-        if auto_dir.is_dir() {
+        if is_dir_non_symlink(&auto_dir) {
             let mut files = collect_files_with_ext(&auto_dir, "star")?;
             files.sort();
             for path in files {
@@ -432,7 +432,7 @@ impl DomusConfig {
         }
 
         let dash_dir = dir.join("dashboards");
-        if dash_dir.is_dir() {
+        if is_dir_non_symlink(&dash_dir) {
             let mut files = collect_files_with_ext(&dash_dir, "star")?;
             files.sort();
             for path in files {
@@ -582,8 +582,10 @@ impl DomusConfig {
         }
     }
 
-    /// Returns true if a reported driver health key (e.g. `"home_assistant"`,
-    /// `"lifx"`, `"sonos:living_room"`, `"awair:living_room"`) is read-only.
+    /// Returns true ONLY if a controllable driver health entry (e.g.
+    /// `"home_assistant"`, `"lifx"`, `"sonos:living_room"`) is explicitly
+    /// configured in read-only shadow mode. Sensor-only drivers (`awair:*`) and
+    /// HA diagnostic sub-entries (`ha:*`) return `false`.
     pub fn driver_health_is_read_only(&self, driver_name: &str) -> bool {
         if let Some((prefix, id)) = driver_name.split_once(':') {
             match prefix {
@@ -592,23 +594,41 @@ impl DomusConfig {
                     .sonos
                     .iter()
                     .find(|t| t.id == id)
-                    .is_none_or(|t| t.read_only),
+                    .is_some_and(|t| t.read_only),
                 "esphome" => self
                     .bridges
                     .esphome
                     .iter()
                     .find(|t| t.id == id)
-                    .is_none_or(|t| t.read_only),
+                    .is_some_and(|t| t.read_only),
                 "webos" => self
                     .bridges
                     .webos
                     .iter()
                     .find(|t| t.id == id)
-                    .is_none_or(|t| t.read_only),
-                _ => true,
+                    .is_some_and(|t| t.read_only),
+                _ => false,
             }
         } else {
-            self.binding_is_read_only(driver_name, "")
+            match driver_name {
+                "home_assistant" => self
+                    .bridges
+                    .home_assistant
+                    .as_ref()
+                    .is_some_and(|b| b.read_only),
+                "lifx" => self.bridges.lifx.as_ref().is_some_and(|b| b.read_only),
+                "zigbee2mqtt" => self
+                    .bridges
+                    .zigbee2mqtt
+                    .as_ref()
+                    .is_some_and(|b| b.read_only),
+                "lutron_leap" => self
+                    .bridges
+                    .lutron_leap
+                    .as_ref()
+                    .is_some_and(|b| b.read_only),
+                _ => false,
+            }
         }
     }
 
@@ -651,6 +671,18 @@ fn merge_unique<V>(
     Ok(())
 }
 
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+}
+
+fn is_dir_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
 fn collect_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, ConfigError> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).map_err(|source| ConfigError::Io {
@@ -662,7 +694,7 @@ fn collect_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, ConfigE
             source,
         })?;
         let path = entry.path();
-        if path.is_file() && path.extension().is_some_and(|e| e == ext) {
+        if is_regular_non_symlink(&path) && path.extension().is_some_and(|e| e == ext) {
             out.push(path);
         }
     }
