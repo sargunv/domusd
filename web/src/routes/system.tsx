@@ -630,9 +630,9 @@ export function SystemRoute() {
           });
         }
       }}
-      className="flex min-h-full flex-col"
+      className="flex h-full min-h-0 flex-col"
     >
-      <TabBar label="System" className="sticky top-0 z-10">
+      <TabBar label="System">
         {TABS.map((item) => (
           <TabBarItem key={item.value} value={item.value}>
             {item.label}
@@ -641,32 +641,32 @@ export function SystemRoute() {
       </TabBar>
       <Tabs.Content
         value="drivers"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface outline-none data-[state=inactive]:hidden"
       >
         <KernelFacts />
         <Drivers />
       </Tabs.Content>
       <Tabs.Content
         value="discovery"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface outline-none data-[state=inactive]:hidden"
       >
         <Discovery />
       </Tabs.Content>
       <Tabs.Content
         value="matter"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface outline-none data-[state=inactive]:hidden"
       >
         <MatterPanel />
       </Tabs.Content>
       <Tabs.Content
         value="users"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface outline-none data-[state=inactive]:hidden"
       >
         <UsersPanel />
       </Tabs.Content>
       <Tabs.Content
         value="events"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface outline-none data-[state=inactive]:hidden"
       >
         <div className="px-3 py-3 md:px-4">
           <EventLog limit={120} filterable />
@@ -674,7 +674,7 @@ export function SystemRoute() {
       </Tabs.Content>
       <Tabs.Content
         value="traces"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface outline-none data-[state=inactive]:hidden"
       >
         <div className="px-3 py-3 md:px-4">
           <TraceList limit={60} />

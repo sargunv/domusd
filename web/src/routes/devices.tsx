@@ -100,7 +100,7 @@ function DeviceLine({
   const text = readout(entity, unit);
   const conflict = automationConflict(entity, unit);
   return (
-    <li className="relative grid min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 hover:bg-subtle/70 pointer-coarse:min-h-12 md:px-4">
+    <li className="relative isolate grid min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 hover:bg-subtle/70 pointer-coarse:min-h-12 md:px-4">
       <DeviceIcon
         entity={entity}
         className={cx("size-4", lit ? "text-lit" : "text-ink-3")}
@@ -125,12 +125,12 @@ function DeviceLine({
         <ConflictPill text={conflict} />
         {dot && <Dot tone={dot.tone} size="sm" label={dot.label} />}
         {switchable && quality !== "unavailable" && (
-          <span className="relative z-10 flex">
+          <span className="relative flex">
             <PowerToggle entity={entity} />
           </span>
         )}
         {kind === "media" && quality !== "unavailable" && (
-          <span className="relative z-10 flex">
+          <span className="relative flex">
             <MediaKey entity={entity} label={entity.name} />
           </span>
         )}
@@ -277,8 +277,8 @@ export function DevicesRoute() {
     search.q !== undefined;
 
   return (
-    <div className="min-h-full">
-      <div className="sticky top-0 z-10 border-b border-line bg-bg/92 backdrop-blur-sm">
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="shrink-0 border-b border-line bg-bg">
         <div className="mx-auto grid max-w-[880px] gap-2 px-3 pt-2.5 pb-2.5 md:px-4">
           <div className="flex items-center gap-3">
             <h1 className="shrink-0 text-[19px] leading-none font-semibold tracking-[-0.015em] text-ink">
@@ -330,67 +330,69 @@ export function DevicesRoute() {
             )}
           </div>
         </div>
-      </div>
+      </header>
 
-      <div className="mx-auto grid max-w-[880px] gap-3 p-3 md:gap-4 md:p-4">
-        {entities.isSuccess && <AttentionBanner items={attention} />}
-        {entities.isPending && <Loading rows={8} label="Loading devices" />}
-        {entities.isError && (
-          <ErrorState
-            error={entities.error}
-            title="Couldn't load devices"
-            onRetry={() => void entities.refetch()}
-          />
-        )}
-        {entities.isSuccess && all.length === 0 && (
-          <Empty title="No devices in your topology">
-            Declare entities in a TOML file under{" "}
-            <code className="font-mono text-[12px] text-ink">topology/</code>,
-            or adopt one from Discovery in System.
-          </Empty>
-        )}
-        {entities.isSuccess && all.length > 0 && filtered.length === 0 && (
-          <Empty
-            title="No devices match these filters"
-            action={
-              filtering && (
-                <Button
-                  size="xs"
-                  onClick={() => void navigate({ search: {}, replace: true })}
-                >
-                  Clear filters
-                </Button>
-              )
-            }
-          />
-        )}
-        {groups.map(({ room, members }) => (
-          <section
-            key={room}
-            aria-labelledby={`room-${room}`}
-            className="overflow-hidden rounded-[8px] border border-line bg-surface"
-          >
-            <h2
-              id={`room-${room}`}
-              className="flex h-9 items-center justify-between border-b border-line px-3 text-[13px] font-semibold text-ink md:px-4"
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto grid max-w-[880px] gap-3 p-3 md:gap-4 md:p-4">
+          {entities.isSuccess && <AttentionBanner items={attention} />}
+          {entities.isPending && <Loading rows={8} label="Loading devices" />}
+          {entities.isError && (
+            <ErrorState
+              error={entities.error}
+              title="Couldn't load devices"
+              onRetry={() => void entities.refetch()}
+            />
+          )}
+          {entities.isSuccess && all.length === 0 && (
+            <Empty title="No devices in your topology">
+              Declare entities in a TOML file under{" "}
+              <code className="font-mono text-[12px] text-ink">topology/</code>,
+              or adopt one from Discovery in System.
+            </Empty>
+          )}
+          {entities.isSuccess && all.length > 0 && filtered.length === 0 && (
+            <Empty
+              title="No devices match these filters"
+              action={
+                filtering && (
+                  <Button
+                    size="xs"
+                    onClick={() => void navigate({ search: {}, replace: true })}
+                  >
+                    Clear filters
+                  </Button>
+                )
+              }
+            />
+          )}
+          {groups.map(({ room, members }) => (
+            <section
+              key={room}
+              aria-labelledby={`room-${room}`}
+              className="overflow-hidden rounded-[8px] border border-line bg-surface"
             >
-              {rooms[room] ?? humanize(room)}
-              <span className="text-[12px] font-normal text-ink-3 tabular-nums">
-                {members.length}
-              </span>
-            </h2>
-            <ul className="divide-y divide-line">
-              {members.map((entity) => (
-                <DeviceLine
-                  key={entity.id}
-                  entity={entity}
-                  noDrivers={noDrivers}
-                  unit={unit}
-                />
-              ))}
-            </ul>
-          </section>
-        ))}
+              <h2
+                id={`room-${room}`}
+                className="flex h-9 items-center justify-between border-b border-line px-3 text-[13px] font-semibold text-ink md:px-4"
+              >
+                {rooms[room] ?? humanize(room)}
+                <span className="text-[12px] font-normal text-ink-3 tabular-nums">
+                  {members.length}
+                </span>
+              </h2>
+              <ul className="divide-y divide-line">
+                {members.map((entity) => (
+                  <DeviceLine
+                    key={entity.id}
+                    entity={entity}
+                    noDrivers={noDrivers}
+                    unit={unit}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
       </div>
     </div>
   );

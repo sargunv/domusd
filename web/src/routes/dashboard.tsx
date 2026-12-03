@@ -199,7 +199,7 @@ function QuickChip({
   return (
     <div
       className={cx(
-        "relative inline-flex h-9 shrink-0 items-center gap-2 rounded-full border pr-1.5 pl-3 text-[13px] pointer-coarse:h-11",
+        "relative isolate inline-flex h-9 shrink-0 items-center gap-2 rounded-full border pr-1.5 pl-3 text-[13px] pointer-coarse:h-11",
         "border-line bg-surface",
         !entity.declared_traits.includes("switchable") &&
           deviceKind(entity) !== "media" &&
@@ -224,12 +224,12 @@ function QuickChip({
         className="text-[12.5px] whitespace-nowrap"
       />
       {!unavailable && entity.declared_traits.includes("switchable") && (
-        <span className="relative z-10 ml-0.5 flex">
+        <span className="relative ml-0.5 flex">
           <PowerToggle entity={entity} label={name} />
         </span>
       )}
       {!unavailable && deviceKind(entity) === "media" && (
-        <span className="relative z-10 flex">
+        <span className="relative flex">
           <MediaKey entity={entity} label={name} />
         </span>
       )}
@@ -362,8 +362,8 @@ export function DashboardRoute() {
     controllable.every((entity) => entity.read_only);
 
   return (
-    <div className="min-h-full">
-      <div className="sticky top-0 z-10 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-bg/92 px-3 py-2.5 backdrop-blur-sm md:px-4">
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-bg px-3 py-2.5 md:px-4">
         <div className="no-scrollbar -my-1 flex min-w-full flex-1 items-center gap-1.5 overflow-x-auto py-1 md:min-w-0">
           <h1 className="mr-2 shrink-0 text-[19px] leading-none font-semibold tracking-[-0.015em] text-ink">
             {page?.title ?? "Home"}
@@ -398,40 +398,48 @@ export function DashboardRoute() {
           ))}
           <LitChip count={litCount} />
         </div>
-      </div>
+      </header>
 
-      <div className="grid gap-3 p-3 md:gap-4 md:p-4">
-        {noDrivers && <NoDriversBanner />}
-        {shadow && <ShadowBanner />}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="grid gap-3 p-3 md:gap-4 md:p-4">
+          {noDrivers && <NoDriversBanner />}
+          {shadow && <ShadowBanner />}
 
-        {home.strips.length > 0 && (
-          <Shortcuts strips={home.strips} noDrivers={noDrivers} unit={unit} />
-        )}
+          {home.strips.length > 0 && (
+            <Shortcuts strips={home.strips} noDrivers={noDrivers} unit={unit} />
+          )}
 
-        {home.panels.length === 0 && home.strips.length === 0 && (
-          <Empty title="Nothing to show yet">
-            Declare entities in a TOML file under{" "}
-            <code className="font-mono text-[12px] text-ink">topology/</code>,
-            or add a Starlark dashboard under{" "}
-            <code className="font-mono text-[12px] text-ink">dashboards/</code>,
-            then reload from System.
-          </Empty>
-        )}
+          {home.panels.length === 0 && home.strips.length === 0 && (
+            <Empty title="Nothing to show yet">
+              Declare entities in a TOML file under{" "}
+              <code className="font-mono text-[12px] text-ink">topology/</code>,
+              or add a Starlark dashboard under{" "}
+              <code className="font-mono text-[12px] text-ink">
+                dashboards/
+              </code>
+              , then reload from System.
+            </Empty>
+          )}
 
-        {home.panels.length > 0 && (
-          <div className="-mb-3 columns-1 gap-3 lg:columns-2 2xl:columns-3">
-            {home.panels.map((panel) => (
-              <PanelView key={panel.key} panel={panel} noDrivers={noDrivers} />
-            ))}
-          </div>
-        )}
+          {home.panels.length > 0 && (
+            <div className="-mb-3 columns-1 gap-3 lg:columns-2 2xl:columns-3">
+              {home.panels.map((panel) => (
+                <PanelView
+                  key={panel.key}
+                  panel={panel}
+                  noDrivers={noDrivers}
+                />
+              ))}
+            </div>
+          )}
 
-        {page === undefined && home.panels.length > 0 && (
-          <p className="text-[12px] text-ink-3">
-            Add a Starlark dashboard to choose which rooms, scenes and readings
-            appear.
-          </p>
-        )}
+          {page === undefined && home.panels.length > 0 && (
+            <p className="text-[12px] text-ink-3">
+              Add a Starlark dashboard to choose which rooms, scenes and
+              readings appear.
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

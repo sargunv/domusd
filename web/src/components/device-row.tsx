@@ -277,7 +277,7 @@ export function DeviceRow({
   const conflict = automationConflict(entity, unit);
 
   return (
-    <li className="relative -mx-2 rounded-[5px] px-2 transition-colors duration-150 hover:bg-subtle motion-reduce:transition-none">
+    <li className="relative isolate -mx-2 rounded-[5px] px-2 transition-colors duration-150 hover:bg-subtle motion-reduce:transition-none">
       <div className="flex h-9 items-center gap-2.5 pointer-coarse:h-11">
         <DeviceIcon
           entity={entity}
@@ -298,18 +298,18 @@ export function DeviceRow({
           className="shrink justify-end text-right text-[12.5px]"
         />
         {switchable && quality !== "unavailable" && (
-          <span className="relative z-10 flex">
+          <span className="relative flex">
             <PowerToggle entity={entity} label={name} />
           </span>
         )}
         {kind === "media" && quality !== "unavailable" && (
-          <span className="relative z-10 flex">
+          <span className="relative flex">
             <MediaKey entity={entity} label={name} />
           </span>
         )}
       </div>
       {dimmable && lit && quality !== "unavailable" && (
-        <div className="relative z-10 -mt-1.5 pb-1.5 pl-6.5 pointer-coarse:-mt-2">
+        <div className="relative -mt-1.5 pb-1.5 pl-6.5 pointer-coarse:-mt-2">
           <BrightnessSlider entity={entity} label={name} showValue={false} />
         </div>
       )}

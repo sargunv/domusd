@@ -193,8 +193,8 @@ export function AutomationsRoute() {
   );
   const enforced = list.filter((item) => item.mode === "enforce").length;
   return (
-    <div className="min-h-full">
-      <div className="sticky top-0 z-10 border-b border-line bg-bg/92 backdrop-blur-sm">
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="shrink-0 border-b border-line bg-bg">
         <div className="mx-auto flex min-h-14 max-w-[880px] flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 md:px-4">
           <h1 className="text-[19px] leading-none font-semibold tracking-[-0.015em] text-ink">
             Automations
@@ -205,30 +205,32 @@ export function AutomationsRoute() {
             </span>
           )}
         </div>
-      </div>
-      <div className="mx-auto grid max-w-[880px] gap-3 p-3 md:p-4">
-        {automations.isPending && (
-          <Loading rows={3} label="Loading automations" />
-        )}
-        {automations.isError && (
-          <ErrorState
-            error={automations.error}
-            title="Couldn't load automations"
-            onRetry={() => void automations.refetch()}
-          />
-        )}
-        {automations.isSuccess && list.length === 0 && <EmptyAutomations />}
-        {list.length > 0 && (
-          <ul className="grid gap-3">
-            {list.map((automation) => (
-              <AutomationCard
-                key={automation.path}
-                automation={automation}
-                byId={byId}
-              />
-            ))}
-          </ul>
-        )}
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto grid max-w-[880px] gap-3 p-3 md:p-4">
+          {automations.isPending && (
+            <Loading rows={3} label="Loading automations" />
+          )}
+          {automations.isError && (
+            <ErrorState
+              error={automations.error}
+              title="Couldn't load automations"
+              onRetry={() => void automations.refetch()}
+            />
+          )}
+          {automations.isSuccess && list.length === 0 && <EmptyAutomations />}
+          {list.length > 0 && (
+            <ul className="grid gap-3">
+              {list.map((automation) => (
+                <AutomationCard
+                  key={automation.path}
+                  automation={automation}
+                  byId={byId}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </div>
   );
