@@ -19,8 +19,13 @@ A declarative, agent-friendly microkernel for local-first home automation.
   simulator.
 - `crates/domus-bridge-ha/` — Home Assistant WebSocket bridge (read-only shadow
   mode by default) for Strangler-Fig migration.
+- `crates/domus-drivers/` — Native local device drivers (Awair Element local
+  HTTP API, LIFX LAN UDP binary protocol).
+- `crates/domus-agent/` — Embedded `rig-core` + `rig-agent` home steward with
+  in-process typed tools (inspection, Starlark authoring + staging/simulation,
+  lease actuation, Git rollback).
 - `crates/domusd/` — Main daemon binary (`axum` HTTP/WS API, `/metrics`, auth
-  middleware, embedded Git config history, static SPA serving).
+  middleware, embedded Git config history & rollback, static SPA serving).
 - `crates/domusctl/` — CLI binary (`check`, `simulate`, `health`, `get`, `set`,
   `explain`, `discover`, `drivers`, `traces`, `reload`).
 - `api/` — TypeSpec API contract emitting `api/gen/openapi.yaml`.

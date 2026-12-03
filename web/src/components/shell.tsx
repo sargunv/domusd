@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
-import { Boxes, Cpu, LayoutGrid } from "lucide-react";
+import { Bot, Boxes, Cpu, LayoutGrid } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useLiveStatus, type LiveStatus } from "../lib/live";
-import { healthQuery } from "../lib/queries";
+import { agentStatusQuery, healthQuery } from "../lib/queries";
 import { formatUptime } from "../lib/time";
 import { cx } from "../ui/cx";
 import { Lamp, type LampTone } from "../ui/lamp";
@@ -13,6 +13,7 @@ import { Toaster } from "../ui/toaster";
 const NAV = [
   { to: "/", label: "Home", icon: LayoutGrid, exact: true },
   { to: "/entities", label: "Devices", icon: Boxes, exact: false },
+  { to: "/agent", label: "Agent", icon: Bot, exact: false },
   { to: "/system", label: "System", icon: Cpu, exact: false },
 ] as const;
 
@@ -89,6 +90,8 @@ function HouseLine() {
 }
 
 export function Shell() {
+  const agent = useQuery(agentStatusQuery);
+  const agentOn = agent.data?.enabled === true;
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[5.5rem_1fr]">
       <a
@@ -117,7 +120,17 @@ export function Shell() {
               "hover:text-ink data-[status=active]:cap data-[status=active]:text-ink",
             )}
           >
-            <Icon className="size-5" strokeWidth={1.75} />
+            <span className="relative">
+              <Icon className="size-5" strokeWidth={1.75} />
+              {to === "/agent" && agentOn && (
+                <Lamp
+                  tone="ok"
+                  size="sm"
+                  label="Agent enabled"
+                  className="absolute -top-0.5 -right-1.5"
+                />
+              )}
+            </span>
             {label}
           </Link>
         ))}

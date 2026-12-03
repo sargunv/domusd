@@ -86,9 +86,36 @@ fn default_ha_token_env() -> String {
     "DOMUSD_HA_TOKEN".to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AwairTargetConfig {
+    pub id: String,
+    pub host: String,
+    #[serde(default = "default_poll_secs")]
+    pub poll_interval_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LifxBridgeConfig {
+    #[serde(default = "default_lifx_broadcast")]
+    pub broadcast: String,
+    #[serde(default = "default_poll_secs")]
+    pub poll_interval_secs: u64,
+}
+
+fn default_poll_secs() -> u64 {
+    30
+}
+
+fn default_lifx_broadcast() -> String {
+    "255.255.255.255".to_string()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BridgesConfig {
     pub home_assistant: Option<HomeAssistantBridgeConfig>,
+    #[serde(default)]
+    pub awair: Vec<AwairTargetConfig>,
+    pub lifx: Option<LifxBridgeConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -1,17 +1,19 @@
-use std::collections::HashSet;
-use std::net::IpAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
+use domus_agent::AgentConfig;
 use domus_bridge_ha::{BridgeMessage, HaBridgeOptions, spawn_ha_bridge};
 use domus_core::config::AutomationMode;
 use domus_core::{
     DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth, EventPayload, ExplainReport,
     KernelEvent, KernelState, LeasePriority, TraceSpan, TraitValue, ValueQuality,
 };
+use domus_drivers::{AwairDeviceTarget, DriverEvent, spawn_awair_pollers, spawn_lifx_poller};
 use domus_starlark::{ScriptAction, ScriptEngine};
 use domus_store::Store;
 use metrics::{counter, gauge};
@@ -30,12 +32,19 @@ pub struct KernelRuntime {
     /// Serializes lease snapshot persistence so older snapshots never overwrite
     /// newer state in SQLite under concurrent writes.
     pub lease_persist_lock: Arc<Mutex<()>>,
+    /// Serializes declarative config writes, git commits, rollbacks, and reloads.
+    pub config_mutation_lock: Arc<Mutex<()>>,
+    /// Per-session locks serializing concurrent user turns in an agent session.
+    session_locks: Arc<Mutex<HashMap<Uuid, Arc<Mutex<()>>>>>,
+    /// Handles for native driver background tasks restarted on config reload.
+    native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     pub store: Store,
     pub events_tx: broadcast::Sender<KernelEvent>,
     pub prometheus: PrometheusHandle,
     pub started_at: Instant,
     pub api_token: Option<String>,
     pub trusted_proxies: Arc<HashSet<IpAddr>>,
+    pub agent_config: Option<AgentConfig>,
 }
 
 impl KernelRuntime {
@@ -45,6 +54,7 @@ impl KernelRuntime {
         prometheus: PrometheusHandle,
         api_token: Option<String>,
         trusted_proxies: HashSet<IpAddr>,
+        agent_config: Option<AgentConfig>,
     ) -> Result<Self> {
         let config = DomusConfig::load_dir(&config_dir)
             .with_context(|| format!("loading config from {}", config_dir.display()))?;
@@ -69,16 +79,27 @@ impl KernelRuntime {
             config_dir,
             state: Arc::new(RwLock::new(kernel_state)),
             lease_persist_lock: Arc::new(Mutex::new(())),
+            config_mutation_lock: Arc::new(Mutex::new(())),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
+            native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
             store,
             events_tx,
             prometheus,
             started_at: Instant::now(),
             api_token,
             trusted_proxies: Arc::new(trusted_proxies),
+            agent_config,
         };
 
         runtime.spawn_background_tasks(&config).await;
         Ok(runtime)
+    }
+
+    pub async fn session_lock(&self, session_id: Uuid) -> Arc<Mutex<()>> {
+        let mut map = self.session_locks.lock().await;
+        map.entry(session_id)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     async fn spawn_background_tasks(&self, config: &DomusConfig) {
@@ -134,6 +155,66 @@ impl KernelRuntime {
                 );
             }
         }
+
+        // 4. Native local LAN drivers (Awair Element, LIFX)
+        self.restart_native_drivers(config).await;
+    }
+
+    async fn restart_native_drivers(&self, config: &DomusConfig) {
+        let mut handles = self.native_driver_tasks.lock().await;
+        for h in handles.drain(..) {
+            h.abort();
+        }
+        if config.bridges.awair.is_empty() && config.bridges.lifx.is_none() {
+            return;
+        }
+        let (dtx, mut drx) = mpsc::channel(512);
+        if !config.bridges.awair.is_empty() {
+            let targets = config
+                .bridges
+                .awair
+                .iter()
+                .map(|t| AwairDeviceTarget {
+                    id: t.id.clone(),
+                    host: t.host.clone(),
+                    poll_interval_secs: t.poll_interval_secs,
+                })
+                .collect();
+            handles.extend(spawn_awair_pollers(targets, dtx.clone()));
+        }
+        if let Some(lifx_cfg) = &config.bridges.lifx {
+            let bcast = lifx_cfg
+                .broadcast
+                .parse::<Ipv4Addr>()
+                .unwrap_or(Ipv4Addr::BROADCAST);
+            handles.push(spawn_lifx_poller(
+                bcast,
+                lifx_cfg.poll_interval_secs,
+                dtx.clone(),
+            ));
+        }
+        drop(dtx);
+        let rt_drv = self.clone();
+        handles.push(tokio::spawn(async move {
+            while let Some(ev) = drx.recv().await {
+                let msg = match ev {
+                    DriverEvent::Health(h) => BridgeMessage::DriverHealth(h),
+                    DriverEvent::Discovery(d) => BridgeMessage::Discovery(d),
+                    DriverEvent::Observation {
+                        driver,
+                        external_device,
+                        values,
+                        quality,
+                    } => BridgeMessage::Observation {
+                        driver,
+                        external_device,
+                        values,
+                        quality,
+                    },
+                };
+                rt_drv.handle_bridge_message(msg).await;
+            }
+        }));
     }
 
     pub async fn handle_bridge_message(&self, msg: BridgeMessage) {
@@ -756,14 +837,22 @@ impl KernelRuntime {
     }
 
     pub async fn reload_config(&self) -> Result<()> {
+        let _guard = self.config_mutation_lock.lock().await;
+        self.reload_config_locked().await
+    }
+
+    pub async fn reload_config_locked(&self) -> Result<()> {
         let cfg = DomusConfig::load_dir(&self.config_dir)?;
         let cfg_check = cfg.clone();
         let now = Utc::now();
         tokio::task::spawn_blocking(move || ScriptEngine::validate_config(&cfg_check, now))
             .await
             .context("starlark validation task panicked")??;
-        let mut st = self.state.write().await;
-        st.reload_config(cfg);
+        {
+            let mut st = self.state.write().await;
+            st.reload_config(cfg.clone());
+        }
+        self.restart_native_drivers(&cfg).await;
         info!("reloaded declarative config");
         Ok(())
     }

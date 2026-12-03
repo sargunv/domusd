@@ -1,4 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 import {
   api,
@@ -8,6 +12,7 @@ import {
   type LeasePriority,
   type MutationResponse,
 } from "./api";
+import { agentSessionQuery, keys } from "./queries";
 import { toast } from "./toast";
 
 /** The lease owner this console acquires and releases leases as. */
@@ -156,5 +161,130 @@ export function useReloadConfig() {
       });
     },
     onSettled: invalidate,
+  });
+}
+
+export function useRollbackConfig() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: () => unwrap(api.POST("/api/v1/config/rollback")),
+    onSuccess: (result) => {
+      const head = result.head_commit
+        ? ` Now at ${result.head_commit.slice(0, 8)}.`
+        : "";
+      toast(
+        result.reverted
+          ? {
+              tone: "ok",
+              title: "Configuration rolled back",
+              body: `${result.message}${head}`,
+            }
+          : {
+              tone: "info",
+              title: "Nothing to roll back",
+              body: result.message,
+            },
+      );
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Rollback failed; the current configuration is still running",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+/** A short session title taken from the first prompt. */
+function titleFrom(prompt: string): string {
+  const line = prompt.trim().split("\n")[0] ?? "";
+  return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
+}
+
+/** Refetches a session's thread and the session list, even if not on screen. */
+async function refreshSession(queryClient: QueryClient, sessionId: string) {
+  await Promise.all([
+    queryClient.fetchQuery({ ...agentSessionQuery(sessionId), staleTime: 0 }),
+    queryClient.invalidateQueries({
+      queryKey: keys.agentSessions,
+      refetchType: "all",
+    }),
+  ]);
+}
+
+/**
+ * Sends a prompt to the built-in agent, creating a session first when
+ * `sessionId` is null. Resolves to the agent's turn.
+ */
+export function useSendAgentMessage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: {
+      sessionId: string | null;
+      content: string;
+    }) => {
+      let sessionId = input.sessionId;
+      if (sessionId === null) {
+        const session = await unwrap(
+          api.POST("/api/v1/agent/sessions", {
+            body: { title: titleFrom(input.content) },
+          }),
+        );
+        sessionId = session.id;
+      }
+      const turn = await unwrap(
+        api.POST("/api/v1/agent/sessions/{id}/messages", {
+          params: { path: { id: sessionId } },
+          body: { content: input.content },
+        }),
+      );
+      await refreshSession(queryClient, turn.session_id);
+      return turn;
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "The agent couldn't answer",
+        body: errorMessage(error),
+      });
+    },
+    // The agent may have acted on devices, so refresh everything.
+    onSettled: () => {
+      void queryClient.invalidateQueries();
+    },
+  });
+}
+
+export function useRunTriage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const turn = await unwrap(api.POST("/api/v1/agent/triage"));
+      await refreshSession(queryClient, turn.session_id);
+      return turn;
+    },
+    onSuccess: (turn) => {
+      const failed = turn.tool_calls.filter((call) => !call.ok).length;
+      toast({
+        tone: "ok",
+        title: "Triage finished",
+        body:
+          failed > 0
+            ? `${turn.tool_calls.length} checks run, ${failed} failed.`
+            : `${turn.tool_calls.length} checks run.`,
+      });
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Triage didn't finish",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries();
+    },
   });
 }

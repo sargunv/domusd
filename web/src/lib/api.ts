@@ -27,6 +27,14 @@ export type TraceSpan = Schemas["TraceSpan"];
 export type ConfigCommit = Schemas["ConfigCommit"];
 export type ConfigHistoryResponse = Schemas["ConfigHistoryResponse"];
 export type GitMode = Schemas["GitMode"];
+export type RollbackResponse = Schemas["RollbackResponse"];
+export type AgentAutonomy = Schemas["AgentAutonomy"];
+export type AgentStatusResponse = Schemas["AgentStatusResponse"];
+export type AgentMessage = Schemas["AgentMessage"];
+export type AgentToolCallRecord = Schemas["AgentToolCallRecord"];
+export type AgentSessionSummary = Schemas["AgentSessionSummary"];
+export type AgentSessionDetail = Schemas["AgentSessionDetail"];
+export type AgentTurnResponse = Schemas["AgentTurnResponse"];
 
 export const api = createClient<paths>({ baseUrl: "/" });
 

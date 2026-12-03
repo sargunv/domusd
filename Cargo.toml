@@ -5,6 +5,8 @@ members = [
   "crates/domus-store",
   "crates/domus-starlark",
   "crates/domus-bridge-ha",
+  "crates/domus-drivers",
+  "crates/domus-agent",
   "crates/domusd",
   "crates/domusctl",
 ]
@@ -32,6 +34,8 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "json",
   "rustls",
 ] }
+rig-agent = "0.47.2"
+rig-core = { version = "0.47.2", features = ["reqwest"] }
 schemars = { version = "1.2.3", features = ["chrono04", "uuid1"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -64,3 +68,5 @@ domus-core = { path = "crates/domus-core" }
 domus-store = { path = "crates/domus-store" }
 domus-starlark = { path = "crates/domus-starlark" }
 domus-bridge-ha = { path = "crates/domus-bridge-ha" }
+domus-drivers = { path = "crates/domus-drivers" }
+domus-agent = { path = "crates/domus-agent" }

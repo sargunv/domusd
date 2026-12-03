@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -10,11 +11,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use domus_agent::{AgentAutonomy, KernelBackend, TRIAGE_PROMPT, run_agent_turn};
 use domus_core::{LeasePriority, TraitValue};
 use serde::{Deserialize, Serialize};
-use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+use uuid::Uuid;
 
 use crate::runtime::KernelRuntime;
 
@@ -68,6 +70,15 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/metrics/{entity_id}/{metric_name}", get(query_metrics))
         .route("/config/history", get(config_history))
         .route("/config/reload", post(reload_config))
+        .route("/config/rollback", post(rollback_config))
+        .route("/agent/status", get(get_agent_status))
+        .route(
+            "/agent/sessions",
+            get(list_agent_sessions).post(create_agent_session),
+        )
+        .route("/agent/sessions/{id}", get(get_agent_session))
+        .route("/agent/sessions/{id}/messages", post(send_agent_message))
+        .route("/agent/triage", post(run_agent_triage))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(
             runtime.clone(),
@@ -83,7 +94,6 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .nest("/api/v1", api)
         .route("/metrics", get(prometheus_metrics))
         .layer(TraceLayer::new_for_http())
-        .layer(CorsLayer::permissive())
         .with_state(runtime);
 
     if let Some(dir) = web_dir
@@ -322,6 +332,228 @@ async fn reload_config(State(rt): State<KernelRuntime>) -> Response {
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn rollback_config(State(rt): State<KernelRuntime>) -> Response {
+    match KernelBackend::rollback_config(&rt, AgentAutonomy::Direct).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateSessionRequest {
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SendMessageRequest {
+    content: String,
+}
+
+async fn get_agent_status(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    match &rt.agent_config {
+        Some(cfg) => Json(serde_json::json!({
+            "enabled": true,
+            "model": cfg.model,
+            "autonomy": cfg.autonomy,
+        })),
+        None => Json(serde_json::json!({
+            "enabled": false,
+            "model": serde_json::Value::Null,
+            "autonomy": AgentAutonomy::Direct,
+        })),
+    }
+}
+
+async fn list_agent_sessions(State(rt): State<KernelRuntime>) -> Response {
+    match rt.store.list_agent_sessions(50).await {
+        Ok(sessions) => Json(serde_json::json!({ "sessions": sessions })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_agent_session(
+    State(rt): State<KernelRuntime>,
+    Json(req): Json<CreateSessionRequest>,
+) -> Response {
+    let title = req
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "New session".to_string());
+    match rt.store.create_agent_session(&title).await {
+        Ok(session) => Json(session).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_agent_session(State(rt): State<KernelRuntime>, Path(id): Path<String>) -> Response {
+    let Ok(uuid) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid session id" })),
+        )
+            .into_response();
+    };
+    match rt.store.get_agent_session(uuid).await {
+        Ok(Some(session)) => Json(session).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn send_agent_message(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+    Json(req): Json<SendMessageRequest>,
+) -> Response {
+    let Some(agent_cfg) = rt.agent_config.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "agent is not configured (set DOMUSD_AGENT_BASE_URL, DOMUSD_AGENT_API_KEY, DOMUSD_AGENT_MODEL)" })),
+        )
+            .into_response();
+    };
+    let Ok(session_id) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid session id" })),
+        )
+            .into_response();
+    };
+    let session_lock = rt.session_lock(session_id).await;
+    let _session_guard = session_lock.lock().await;
+
+    let session = match rt.store.get_agent_session(session_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "session not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    if let Err(err) = rt
+        .store
+        .append_agent_message(session_id, "user", &req.content, &[])
+        .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+
+    let backend: Arc<dyn KernelBackend> = Arc::new(rt.clone());
+    match run_agent_turn(&agent_cfg, backend, &session.messages, &req.content).await {
+        Ok(turn) => {
+            match rt
+                .store
+                .append_agent_message(session_id, "assistant", &turn.reply, &turn.tool_calls)
+                .await
+            {
+                Ok(msg) => Json(serde_json::json!({
+                    "session_id": session_id,
+                    "reply": turn.reply,
+                    "tool_calls": turn.tool_calls,
+                    "message": msg,
+                }))
+                .into_response(),
+                Err(err) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": format!("agent turn failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn run_agent_triage(State(rt): State<KernelRuntime>) -> Response {
+    let Some(agent_cfg) = rt.agent_config.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "agent is not configured" })),
+        )
+            .into_response();
+    };
+    let session = match rt.store.create_agent_session("System Triage").await {
+        Ok(s) => s,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let _ = rt
+        .store
+        .append_agent_message(session.id, "user", TRIAGE_PROMPT, &[])
+        .await;
+    let backend: Arc<dyn KernelBackend> = Arc::new(rt.clone());
+    match run_agent_turn(&agent_cfg, backend, &[], TRIAGE_PROMPT).await {
+        Ok(turn) => {
+            match rt
+                .store
+                .append_agent_message(session.id, "assistant", &turn.reply, &turn.tool_calls)
+                .await
+            {
+                Ok(msg) => Json(serde_json::json!({
+                    "session_id": session.id,
+                    "reply": turn.reply,
+                    "tool_calls": turn.tool_calls,
+                    "message": msg,
+                }))
+                .into_response(),
+                Err(err) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": format!("triage failed: {err}") })),
         )
             .into_response(),
     }

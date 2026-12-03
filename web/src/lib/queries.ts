@@ -15,6 +15,9 @@ export const keys = {
   metrics: (entityId: string, metric: string) =>
     ["metrics", entityId, metric] as const,
   configHistory: ["config", "history"] as const,
+  agentStatus: ["agent", "status"] as const,
+  agentSessions: ["agent", "sessions"] as const,
+  agentSession: (id: string) => ["agent", "sessions", id] as const,
 };
 
 export const healthQuery = queryOptions({
@@ -105,3 +108,27 @@ export const configHistoryQuery = queryOptions({
   queryFn: ({ signal }) =>
     unwrap(api.GET("/api/v1/config/history", { signal })),
 });
+
+export const agentStatusQuery = queryOptions({
+  queryKey: keys.agentStatus,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/agent/status", { signal })),
+  staleTime: 60_000,
+});
+
+export const agentSessionsQuery = queryOptions({
+  queryKey: keys.agentSessions,
+  queryFn: ({ signal }) =>
+    unwrap(api.GET("/api/v1/agent/sessions", { signal })),
+});
+
+export const agentSessionQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.agentSession(id),
+    queryFn: ({ signal }) =>
+      unwrap(
+        api.GET("/api/v1/agent/sessions/{id}", {
+          params: { path: { id } },
+          signal,
+        }),
+      ),
+  });

@@ -5,13 +5,14 @@ import {
   KeyRound,
   RefreshCw,
   ServerCog,
+  Undo2,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { PageTitle } from "../components/shell";
 import { TraceList } from "../components/traces";
 import type { DiscoveredDevice, DriverHealth, DriverStatus } from "../lib/api";
-import { useReloadConfig } from "../lib/mutations";
+import { useReloadConfig, useRollbackConfig } from "../lib/mutations";
 import {
   configHistoryQuery,
   discoveryQuery,
@@ -302,25 +303,101 @@ function Discovery() {
   );
 }
 
+/** How long the Rollback key stays armed waiting for a second press. */
+const ROLLBACK_ARM_MS = 4000;
+
+/**
+ * Reverts the latest configuration commit. The first press arms the key and
+ * the second, within a few seconds, fires it.
+ */
+function RollbackKey({
+  disabled,
+  title,
+}: {
+  disabled: boolean;
+  title: string;
+}) {
+  const rollback = useRollbackConfig();
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) {
+      return;
+    }
+    const timer = window.setTimeout(() => setArmed(false), ROLLBACK_ARM_MS);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  const press = () => {
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    rollback.mutate();
+  };
+
+  let label = "Rollback";
+  if (rollback.isPending) {
+    label = "Rolling back";
+  } else if (armed) {
+    label = "Confirm rollback";
+  }
+
+  return (
+    <Key
+      size="sm"
+      tone={armed ? "danger" : "cap"}
+      disabled={disabled || rollback.isPending}
+      onClick={press}
+      onBlur={() => setArmed(false)}
+      title={title}
+      aria-live="polite"
+    >
+      <Undo2
+        className={cx("size-3.5", rollback.isPending && "animate-converge")}
+      />
+      {label}
+    </Key>
+  );
+}
+
+function rollbackHint(readonly: boolean, latest: string | undefined): string {
+  if (readonly) {
+    return "Read-only configuration can't be rolled back";
+  }
+  return latest === undefined
+    ? "Revert the latest configuration commit and reload"
+    : `Revert "${latest}" and reload`;
+}
+
 function ConfigHistory() {
   const history = useQuery(configHistoryQuery);
   const reload = useReloadConfig();
   const now = useNow(30_000);
   const commits = history.data?.commits ?? [];
+  const readonly = history.data?.mode === "readonly";
+  const latest = commits[0];
   return (
     <Plate
       title="Configuration"
       aside={
-        <Key
-          size="sm"
-          disabled={reload.isPending}
-          onClick={() => reload.mutate()}
-        >
-          <RefreshCw
-            className={cx("size-3.5", reload.isPending && "animate-spin")}
+        <>
+          <RollbackKey
+            disabled={readonly || reload.isPending}
+            title={rollbackHint(readonly, latest?.message)}
           />
-          {reload.isPending ? "Reloading" : "Reload"}
-        </Key>
+          <Key
+            size="sm"
+            disabled={reload.isPending}
+            onClick={() => reload.mutate()}
+          >
+            <RefreshCw
+              className={cx("size-3.5", reload.isPending && "animate-spin")}
+            />
+            {reload.isPending ? "Reloading" : "Reload"}
+          </Key>
+        </>
       }
     >
       {history.data && (

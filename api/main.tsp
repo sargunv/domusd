@@ -229,6 +229,73 @@ model ConfigHistoryResponse {
   commits: ConfigCommit[];
 }
 
+enum AgentAutonomy {
+  direct,
+  propose,
+}
+
+model AgentStatusResponse {
+  enabled: boolean;
+  `model`?: string | null;
+  autonomy: AgentAutonomy;
+}
+
+model AgentToolCallRecord {
+  tool: string;
+  arguments: Record<unknown>;
+  result: string;
+  ok: boolean;
+}
+
+model AgentMessage {
+  id: string;
+  role: string;
+  content: string;
+  tool_calls: AgentToolCallRecord[];
+  created_at: utcDateTime;
+}
+
+model AgentSessionSummary {
+  id: string;
+  title: string;
+  created_at: utcDateTime;
+  updated_at: utcDateTime;
+  message_count: int32;
+}
+
+model AgentSessionsResponse {
+  sessions: AgentSessionSummary[];
+}
+
+model AgentSessionDetail {
+  id: string;
+  title: string;
+  created_at: utcDateTime;
+  updated_at: utcDateTime;
+  messages: AgentMessage[];
+}
+
+model CreateAgentSessionRequest {
+  title?: string | null;
+}
+
+model SendAgentMessageRequest {
+  content: string;
+}
+
+model AgentTurnResponse {
+  session_id: string;
+  reply: string;
+  tool_calls: AgentToolCallRecord[];
+  message: AgentMessage;
+}
+
+model RollbackResponse {
+  reverted: boolean;
+  message: string;
+  head_commit?: string | null;
+}
+
 @route("/api/v1")
 interface KernelApi {
   @get @route("/health") getHealth(): HealthResponse;
@@ -274,4 +341,19 @@ interface KernelApi {
 
   @get @route("/config/history") configHistory(): ConfigHistoryResponse;
   @post @route("/config/reload") reloadConfig(): HealthResponse;
+  @post @route("/config/rollback") rollbackConfig(): RollbackResponse;
+
+  @get @route("/agent/status") getAgentStatus(): AgentStatusResponse;
+  @get @route("/agent/sessions") listAgentSessions(): AgentSessionsResponse;
+  @post @route("/agent/sessions") createAgentSession(
+    @body body: CreateAgentSessionRequest,
+  ): AgentSessionDetail;
+  @get @route("/agent/sessions/{id}") getAgentSession(
+    @path id: string,
+  ): AgentSessionDetail;
+  @post @route("/agent/sessions/{id}/messages") sendAgentMessage(
+    @path id: string,
+    @body body: SendAgentMessageRequest,
+  ): AgentTurnResponse;
+  @post @route("/agent/triage") runAgentTriage(): AgentTurnResponse;
 }

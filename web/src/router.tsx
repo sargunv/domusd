@@ -7,11 +7,15 @@ import {
 
 import { Shell } from "./components/shell";
 import {
+  agentSessionQuery,
+  agentSessionsQuery,
+  agentStatusQuery,
   dashboardsQuery,
   entitiesQuery,
   entityQuery,
   explainQuery,
 } from "./lib/queries";
+import { AgentRoute, validateAgentSearch } from "./routes/agent";
 import { DashboardRoute } from "./routes/dashboard";
 import { EntitiesRoute, validateEntitiesSearch } from "./routes/entities";
 import { EntityRoute } from "./routes/entity";
@@ -61,10 +65,26 @@ const systemRoute = createRoute({
   component: SystemRoute,
 });
 
+const agentRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/agent",
+  validateSearch: validateAgentSearch,
+  loaderDeps: ({ search }) => ({ session: search.session }),
+  loader: ({ context, deps }) => {
+    void context.queryClient.prefetchQuery(agentStatusQuery);
+    void context.queryClient.prefetchQuery(agentSessionsQuery);
+    if (deps.session !== undefined) {
+      void context.queryClient.prefetchQuery(agentSessionQuery(deps.session));
+    }
+  },
+  component: AgentRoute,
+});
+
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
   entitiesRoute,
   entityRoute,
+  agentRoute,
   systemRoute,
 ]);
 
