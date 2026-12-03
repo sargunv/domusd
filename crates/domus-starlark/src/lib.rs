@@ -344,10 +344,26 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok(json_to_starlark(&payload, heap))
     }
 
-    fn section<'v>(title: &str, widgets: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    fn section<'v>(
+        title: &str,
+        widgets: Value<'v>,
+        #[starlark(default = NoneOr::None)] layout: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
         let w: serde_json::Value = serde_json::from_str(&widgets.to_json()?)?;
         let payload = serde_json::json!({
             "title": title,
+            "layout": layout.into_option(),
+            "widgets": w,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn card<'v>(title: &str, widgets: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let w: serde_json::Value = serde_json::from_str(&widgets.to_json()?)?;
+        let payload = serde_json::json!({
+            "title": title,
+            "layout": "card",
             "widgets": w,
         });
         Ok(json_to_starlark(&payload, heap))
@@ -427,6 +443,19 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         let payload = serde_json::json!({
             "type": "media_card",
+            "label": label.into_option(),
+            "entity_id": entity_id,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn climate_card<'v>(
+        entity_id: &str,
+        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "type": "climate_card",
             "label": label.into_option(),
             "entity_id": entity_id,
         });
@@ -796,6 +825,7 @@ fn validate_dashboard_refs(
                 | DashboardWidget::Dimmer { entity_id, .. }
                 | DashboardWidget::MetricCard { entity_id, .. }
                 | DashboardWidget::MediaCard { entity_id, .. }
+                | DashboardWidget::ClimateCard { entity_id, .. }
                 | DashboardWidget::StatusBadge { entity_id, .. } => {
                     if !config.entities.contains_key(entity_id)
                         && !config.groups.contains_key(entity_id)

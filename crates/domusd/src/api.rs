@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Extension, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -13,9 +13,12 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use domus_agent::{AgentAutonomy, AgentStreamEvent, KernelBackend, TRIAGE_PROMPT};
-use domus_core::{LeasePriority, TraitValue};
-use domus_store::UserRole;
+use domus_agent::{
+    AgentAutonomy, AgentRunOptions, AgentStreamEvent, KernelBackend, TRIAGE_PROMPT,
+    generate_session_title,
+};
+use domus_core::{LeasePriority, TemperatureUnit, TraitValue};
+use domus_store::{AgentAttachment, UserRole};
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
@@ -29,6 +32,7 @@ struct HealthResponse {
     status: &'static str,
     version: &'static str,
     home_name: String,
+    temperature_unit: TemperatureUnit,
     git_mode: domus_core::GitMode,
     uptime_seconds: u64,
     entities_count: usize,
@@ -65,6 +69,8 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/entities/{id}/explain", get(explain_entity))
         .route("/entities/{id}/leases", post(acquire_lease))
         .route("/entities/{id}/leases/{owner}", delete(release_lease))
+        .route("/entities/{id}/overrides", post(acquire_lease))
+        .route("/entities/{id}/overrides/{owner}", delete(release_lease))
         .route("/scenes/{id}/activate", post(activate_scene))
         .route("/dashboards", get(list_dashboards))
         .route("/discovery", get(list_discovery))
@@ -76,12 +82,21 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/config/reload", post(reload_config))
         .route("/config/rollback", post(rollback_config))
         .route("/agent/status", get(get_agent_status))
+        .route("/agent/models", get(list_agent_models))
         .route(
             "/agent/sessions",
             get(list_agent_sessions).post(create_agent_session),
         )
-        .route("/agent/sessions/{id}", get(get_agent_session))
-        .route("/agent/sessions/{id}/messages", post(send_agent_message))
+        .route(
+            "/agent/sessions/{id}",
+            get(get_agent_session)
+                .patch(rename_agent_session)
+                .delete(delete_agent_session),
+        )
+        .route(
+            "/agent/sessions/{id}/messages",
+            post(send_agent_message).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/agent/sessions/{id}/cancel", post(cancel_agent_run))
         .route("/agent/sessions/{id}/stream", get(stream_agent_session))
         .route("/agent/triage", post(run_agent_triage))
@@ -538,6 +553,7 @@ async fn get_health(State(rt): State<KernelRuntime>) -> Json<HealthResponse> {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
         home_name: st.config.name.clone(),
+        temperature_unit: st.config.temperature_unit,
         git_mode: st.config.git_mode,
         uptime_seconds: rt.started_at.elapsed().as_secs(),
         entities_count: st.config.entities.len(),
@@ -555,7 +571,12 @@ async fn list_entities(State(rt): State<KernelRuntime>) -> impl IntoResponse {
         .iter()
         .map(|(k, r)| (k.clone(), r.name.clone()))
         .collect();
-    Json(serde_json::json!({ "entities": entities, "rooms": rooms }))
+    let temperature_unit = st.config.temperature_unit;
+    Json(serde_json::json!({
+        "entities": entities,
+        "rooms": rooms,
+        "temperature_unit": temperature_unit,
+    }))
 }
 
 async fn get_entity(State(rt): State<KernelRuntime>, Path(id): Path<String>) -> Response {
@@ -658,7 +679,20 @@ async fn list_discovery(State(rt): State<KernelRuntime>) -> impl IntoResponse {
 }
 
 async fn list_drivers(State(rt): State<KernelRuntime>) -> impl IntoResponse {
-    let drivers = rt.list_drivers().await;
+    let st = rt.state.read().await;
+    let drivers: Vec<serde_json::Value> = st
+        .drivers
+        .values()
+        .map(|d| {
+            serde_json::json!({
+                "driver": d.driver,
+                "status": d.status,
+                "message": d.message,
+                "last_seen": d.last_seen,
+                "read_only": st.config.driver_health_is_read_only(&d.driver),
+            })
+        })
+        .collect();
     Json(serde_json::json!({ "drivers": drivers }))
 }
 
@@ -742,8 +776,70 @@ struct CreateSessionRequest {
 }
 
 #[derive(Deserialize)]
+struct RenameSessionRequest {
+    title: String,
+}
+
+#[derive(Deserialize)]
 struct SendMessageRequest {
     content: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    attachments: Vec<AgentAttachment>,
+}
+
+const MAX_ATTACHMENTS_PER_MESSAGE: usize = 4;
+const MAX_ATTACHMENT_DECODED_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ATTACHMENT_B64_BYTES: usize = 6 * 1024 * 1024;
+
+fn validate_attachments(attachments: &[AgentAttachment]) -> Result<(), &'static str> {
+    use base64::Engine as _;
+    if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+        return Err("at most 4 image attachments per message");
+    }
+    for att in attachments {
+        let mt = att.media_type.trim().to_ascii_lowercase();
+        if !matches!(
+            mt.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) {
+            return Err("unsupported image type (use PNG, JPEG, WebP, or GIF)");
+        }
+        if att.data_base64.is_empty() || att.data_base64.len() > MAX_ATTACHMENT_B64_BYTES {
+            return Err("image attachment exceeds 4 MB limit or is empty");
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(att.data_base64.trim())
+            .map_err(|_| "invalid base64 image data")?;
+        if decoded.is_empty() || decoded.len() > MAX_ATTACHMENT_DECODED_BYTES {
+            return Err("image attachment exceeds 4 MB limit or is empty");
+        }
+        let magic_ok = match mt.as_str() {
+            "image/png" => decoded.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => decoded.starts_with(&[0xFF, 0xD8, 0xFF]),
+            "image/gif" => decoded.starts_with(b"GIF87a") || decoded.starts_with(b"GIF89a"),
+            "image/webp" => {
+                decoded.len() >= 12 && &decoded[0..4] == b"RIFF" && &decoded[8..12] == b"WEBP"
+            }
+            _ => false,
+        };
+        if !magic_ok {
+            return Err("image bytes do not match declared media_type");
+        }
+    }
+    Ok(())
+}
+
+fn is_default_session_title(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    t.is_empty()
+        || t == "new session"
+        || t == "new conversation"
+        || t == "new thread"
+        || t == "untitled"
 }
 
 async fn get_agent_status(State(rt): State<KernelRuntime>) -> impl IntoResponse {
@@ -759,6 +855,47 @@ async fn get_agent_status(State(rt): State<KernelRuntime>) -> impl IntoResponse 
             "autonomy": AgentAutonomy::Direct,
         })),
     }
+}
+
+async fn list_agent_models(State(rt): State<KernelRuntime>) -> Response {
+    let Some(cfg) = &rt.agent_config else {
+        return Json(serde_json::json!({
+            "default_model": serde_json::Value::Null,
+            "models": Vec::<String>::new(),
+            "effort_levels": ["low", "medium", "high"],
+        }))
+        .into_response();
+    };
+    let mut models = Vec::<String>::new();
+    let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        && let Ok(resp) = client.get(&url).bearer_auth(&cfg.api_key).send().await
+        && resp.status().is_success()
+        && let Ok(body) = resp.json::<serde_json::Value>().await
+        && let Some(data) = body.get("data").and_then(serde_json::Value::as_array)
+    {
+        for item in data {
+            if let Some(id) = item.get("id").and_then(serde_json::Value::as_str)
+                && !id.trim().is_empty()
+            {
+                models.push(id.to_string());
+            }
+        }
+        models.sort();
+        models.dedup();
+    }
+    if !models.iter().any(|m| m == &cfg.model) {
+        models.insert(0, cfg.model.clone());
+    }
+    Json(serde_json::json!({
+        "default_model": cfg.model,
+        "models": models,
+        "effort_levels": ["low", "medium", "high"],
+    }))
+    .into_response()
 }
 
 async fn list_agent_sessions(State(rt): State<KernelRuntime>) -> Response {
@@ -853,6 +990,67 @@ async fn get_agent_session(State(rt): State<KernelRuntime>, Path(id): Path<Strin
     }
 }
 
+async fn rename_agent_session(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameSessionRequest>,
+) -> Response {
+    let Ok(uuid) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid session id" })),
+        )
+            .into_response();
+    };
+    let trimmed = req.title.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "title must be 1 to 120 characters" })),
+        )
+            .into_response();
+    }
+    match rt.store.rename_agent_session(uuid, trimmed).await {
+        Ok(true) => Json(serde_json::json!({ "id": uuid, "title": trimmed })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_agent_session(State(rt): State<KernelRuntime>, Path(id): Path<String>) -> Response {
+    let Ok(uuid) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid session id" })),
+        )
+            .into_response();
+    };
+    let session_lock = rt.session_lock(uuid).await;
+    let _session_guard = session_lock.lock().await;
+    rt.agent_runs.abort_for_delete_locked(uuid).await;
+    match rt.store.delete_agent_session(uuid).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn send_agent_message(
     State(rt): State<KernelRuntime>,
     Path(id): Path<String>,
@@ -872,6 +1070,21 @@ async fn send_agent_message(
         )
             .into_response();
     };
+    if let Err(msg) = validate_attachments(&req.attachments) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response();
+    }
+    if req.content.trim().is_empty() && req.attachments.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "message content or image attachment is required" })),
+        )
+            .into_response();
+    }
+
     let session_lock = rt.session_lock(session_id).await;
     let _session_guard = session_lock.lock().await;
 
@@ -901,9 +1114,19 @@ async fn send_agent_message(
         }
     };
 
+    let should_autotitle = session.messages.is_empty() && is_default_session_title(&session.title);
+
     let user_msg = match rt
         .store
-        .append_agent_message(session_id, "user", &req.content, "", &[], &[])
+        .append_agent_message_with_attachments(
+            session_id,
+            "user",
+            &req.content,
+            "",
+            &[],
+            &[],
+            &req.attachments,
+        )
         .await
     {
         Ok(m) => m,
@@ -916,14 +1139,21 @@ async fn send_agent_message(
         }
     };
 
+    let run_options = AgentRunOptions {
+        model: req.model,
+        reasoning_effort: req.reasoning_effort,
+        attachments: req.attachments,
+    };
+
     if let Err(err) = rt
         .agent_runs
         .start_run(
             rt.clone(),
-            agent_cfg,
+            agent_cfg.clone(),
             session_id,
             session.messages,
-            req.content,
+            req.content.clone(),
+            run_options,
         )
         .await
     {
@@ -932,6 +1162,19 @@ async fn send_agent_message(
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response();
+    }
+
+    if should_autotitle && !req.content.trim().is_empty() {
+        let store = rt.store.clone();
+        let prompt_for_title = req.content;
+        let original_title = session.title.clone();
+        tokio::spawn(async move {
+            if let Ok(title) = generate_session_title(&agent_cfg, &prompt_for_title).await {
+                let _ = store
+                    .rename_agent_session_if_title(session_id, &original_title, &title)
+                    .await;
+            }
+        });
     }
 
     (
@@ -1082,6 +1325,7 @@ async fn run_agent_triage(State(rt): State<KernelRuntime>) -> Response {
             session.id,
             Vec::new(),
             TRIAGE_PROMPT.to_string(),
+            AgentRunOptions::default(),
         )
         .await
     {

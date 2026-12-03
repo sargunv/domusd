@@ -44,6 +44,15 @@ pub enum AutomationMode {
     Shadow,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub enum TemperatureUnit {
+    #[default]
+    #[serde(alias = "c", alias = "celsius", alias = "Celsius")]
+    C,
+    #[serde(alias = "f", alias = "fahrenheit", alias = "Fahrenheit")]
+    F,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HomeLocation {
     pub latitude: f64,
@@ -98,6 +107,10 @@ pub struct AwairTargetConfig {
 pub struct LifxBridgeConfig {
     #[serde(default = "default_lifx_broadcast")]
     pub broadcast: String,
+    /// Optional explicit LAN bulb IPs polled via unicast UDP (reliable across
+    /// firewalls and rootless containers where broadcast replies are dropped).
+    #[serde(default)]
+    pub hosts: Vec<String>,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
     #[serde(default = "default_true")]
@@ -259,6 +272,8 @@ struct RootFile {
     #[serde(default)]
     location: HomeLocation,
     #[serde(default)]
+    temperature_unit: TemperatureUnit,
+    #[serde(default)]
     git_mode: GitMode,
     #[serde(default)]
     bridges: BridgesConfig,
@@ -300,6 +315,7 @@ struct TopologyFragment {
 pub struct DomusConfig {
     pub name: String,
     pub location: HomeLocation,
+    pub temperature_unit: TemperatureUnit,
     pub git_mode: GitMode,
     pub bridges: BridgesConfig,
     pub params: BTreeMap<String, serde_json::Value>,
@@ -317,6 +333,7 @@ impl Default for DomusConfig {
         Self {
             name: default_home_name(),
             location: HomeLocation::default(),
+            temperature_unit: TemperatureUnit::default(),
             git_mode: GitMode::Embedded,
             bridges: BridgesConfig::default(),
             params: BTreeMap::new(),
@@ -355,6 +372,7 @@ impl DomusConfig {
         let mut cfg = Self {
             name: root.name,
             location: root.location,
+            temperature_unit: root.temperature_unit,
             git_mode: root.git_mode,
             bridges: root.bridges,
             params: root.params,
@@ -522,6 +540,76 @@ impl DomusConfig {
         visiting.remove(gid);
         visited.insert(gid.to_string());
         Ok(())
+    }
+
+    /// Returns true if the configured driver for `(driver, device)` will not
+    /// dispatch live hardware commands (either `read_only = true` or sensor-only).
+    pub fn binding_is_read_only(&self, driver: &str, device: &str) -> bool {
+        match driver {
+            "home_assistant" => self
+                .bridges
+                .home_assistant
+                .as_ref()
+                .is_none_or(|b| b.read_only),
+            "lifx" => self.bridges.lifx.as_ref().is_none_or(|b| b.read_only),
+            "zigbee2mqtt" => self
+                .bridges
+                .zigbee2mqtt
+                .as_ref()
+                .is_none_or(|b| b.read_only),
+            "lutron_leap" => self
+                .bridges
+                .lutron_leap
+                .as_ref()
+                .is_none_or(|b| b.read_only),
+            "sonos" => self
+                .bridges
+                .sonos
+                .iter()
+                .find(|t| t.id == device)
+                .is_none_or(|t| t.read_only),
+            "esphome" => device
+                .split_once(':')
+                .and_then(|(node_id, _)| self.bridges.esphome.iter().find(|t| t.id == node_id))
+                .is_none_or(|t| t.read_only),
+            "webos" => self
+                .bridges
+                .webos
+                .iter()
+                .find(|t| t.id == device)
+                .is_none_or(|t| t.read_only),
+            _ => true,
+        }
+    }
+
+    /// Returns true if a reported driver health key (e.g. `"home_assistant"`,
+    /// `"lifx"`, `"sonos:living_room"`, `"awair:living_room"`) is read-only.
+    pub fn driver_health_is_read_only(&self, driver_name: &str) -> bool {
+        if let Some((prefix, id)) = driver_name.split_once(':') {
+            match prefix {
+                "sonos" => self
+                    .bridges
+                    .sonos
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_none_or(|t| t.read_only),
+                "esphome" => self
+                    .bridges
+                    .esphome
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_none_or(|t| t.read_only),
+                "webos" => self
+                    .bridges
+                    .webos
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_none_or(|t| t.read_only),
+                _ => true,
+            }
+        } else {
+            self.binding_is_read_only(driver_name, "")
+        }
     }
 
     /// Expand a target (either a direct entity id or a group id) into concrete

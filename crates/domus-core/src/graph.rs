@@ -21,6 +21,10 @@ pub struct EntityView {
     pub observed: BTreeMap<TraitKind, ObservedTrait>,
     pub active_leases: Vec<Lease>,
     pub matter_expose: bool,
+    /// True when this entity has controllable traits whose bound driver(s) are
+    /// currently in read-only / shadow mode.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -433,6 +437,25 @@ impl KernelState {
             .filter(|l| l.entity_id == id)
             .cloned()
             .collect();
+        let controllable: Vec<_> = spec
+            .traits
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k,
+                    TraitKind::Switchable
+                        | TraitKind::Dimmable
+                        | TraitKind::ColorTemp
+                        | TraitKind::MediaPlayer
+                        | TraitKind::Climate
+                        | TraitKind::TriggerOnly
+                )
+            })
+            .collect();
+        let read_only = !controllable.is_empty()
+            && controllable
+                .iter()
+                .all(|(_, b)| self.config.binding_is_read_only(&b.driver, &b.device));
         EntityView {
             id: id.to_string(),
             name: spec.name.clone().unwrap_or_else(|| id.to_string()),
@@ -442,6 +465,7 @@ impl KernelState {
             observed: self.observed.get(id).cloned().unwrap_or_default(),
             active_leases,
             matter_expose: spec.matter_expose,
+            read_only,
         }
     }
 }

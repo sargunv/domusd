@@ -68,6 +68,14 @@ pub struct AgentToolCallRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentMessageRecord {
     pub id: Uuid,
     pub role: String,
@@ -77,6 +85,8 @@ pub struct AgentMessageRecord {
     pub tool_calls: Vec<AgentToolCallRecord>,
     #[serde(default)]
     pub parts: Vec<AgentMessagePart>,
+    #[serde(default)]
+    pub attachments: Vec<AgentAttachment>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -617,7 +627,7 @@ impl Store {
         let c_s: String = row.get("created_at");
         let u_s: String = row.get("updated_at");
         let msg_rows = sqlx::query(
-            "SELECT id, role, content, thinking, tool_calls_json, parts_json, created_at
+            "SELECT id, role, content, thinking, tool_calls_json, parts_json, attachments_json, created_at
              FROM agent_messages
              WHERE session_id = ?
              ORDER BY created_at ASC",
@@ -633,10 +643,13 @@ impl Store {
             let thinking: String = mr.get("thinking");
             let tc_s: String = mr.get("tool_calls_json");
             let parts_s: String = mr.get("parts_json");
+            let att_s: String = mr.get("attachments_json");
             let mc_s: String = mr.get("created_at");
             let tool_calls: Vec<AgentToolCallRecord> = serde_json::from_str(&tc_s)?;
             let mut parts: Vec<AgentMessagePart> =
                 serde_json::from_str(&parts_s).unwrap_or_default();
+            let attachments: Vec<AgentAttachment> =
+                serde_json::from_str(&att_s).unwrap_or_default();
             // Synthesize chronological fallback parts for legacy messages saved before migration 0004.
             if parts.is_empty() && role == "assistant" {
                 if !thinking.trim().is_empty() {
@@ -670,6 +683,7 @@ impl Store {
                 thinking,
                 tool_calls,
                 parts,
+                attachments,
                 created_at: parse_dt(&mc_s)?,
             });
         }
@@ -682,6 +696,61 @@ impl Store {
         }))
     }
 
+    pub async fn rename_agent_session(
+        &self,
+        session_id: Uuid,
+        title: &str,
+    ) -> Result<bool, StoreError> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError::InvalidData(
+                "session title must not be empty".to_string(),
+            ));
+        }
+        let r = sqlx::query("UPDATE agent_sessions SET title = ? WHERE id = ?")
+            .bind(trimmed)
+            .bind(session_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Conditionally renames a session only if its current title still matches
+    /// `expected_title` (prevents background auto-titling from clobbering a
+    /// concurrent manual rename).
+    pub async fn rename_agent_session_if_title(
+        &self,
+        session_id: Uuid,
+        expected_title: &str,
+        new_title: &str,
+    ) -> Result<bool, StoreError> {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let r = sqlx::query("UPDATE agent_sessions SET title = ? WHERE id = ? AND title = ?")
+            .bind(trimmed)
+            .bind(session_id.to_string())
+            .bind(expected_title)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    pub async fn delete_agent_session(&self, session_id: Uuid) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM agent_messages WHERE session_id = ?")
+            .bind(session_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let r = sqlx::query("DELETE FROM agent_sessions WHERE id = ?")
+            .bind(session_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(r.rows_affected() > 0)
+    }
+
     pub async fn append_agent_message(
         &self,
         session_id: Uuid,
@@ -691,16 +760,40 @@ impl Store {
         tool_calls: &[AgentToolCallRecord],
         parts: &[AgentMessagePart],
     ) -> Result<AgentMessageRecord, StoreError> {
+        self.append_agent_message_with_attachments(
+            session_id,
+            role,
+            content,
+            thinking,
+            tool_calls,
+            parts,
+            &[],
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn append_agent_message_with_attachments(
+        &self,
+        session_id: Uuid,
+        role: &str,
+        content: &str,
+        thinking: &str,
+        tool_calls: &[AgentToolCallRecord],
+        parts: &[AgentMessagePart],
+        attachments: &[AgentAttachment],
+    ) -> Result<AgentMessageRecord, StoreError> {
         let id = Uuid::now_v7();
         let now = Utc::now();
         let ts = now.to_rfc3339();
         let tc_json = serde_json::to_string(tool_calls)?;
         let parts_json = serde_json::to_string(parts)?;
+        let att_json = serde_json::to_string(attachments)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO agent_messages
-             (id, session_id, role, content, thinking, tool_calls_json, parts_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, session_id, role, content, thinking, tool_calls_json, parts_json, attachments_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(session_id.to_string())
@@ -709,6 +802,7 @@ impl Store {
         .bind(thinking)
         .bind(tc_json)
         .bind(parts_json)
+        .bind(att_json)
         .bind(&ts)
         .execute(&mut *tx)
         .await?;
@@ -725,6 +819,7 @@ impl Store {
             thinking: thinking.to_string(),
             tool_calls: tool_calls.to_vec(),
             parts: parts.to_vec(),
+            attachments: attachments.to_vec(),
             created_at: now,
         })
     }

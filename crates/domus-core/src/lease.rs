@@ -14,8 +14,8 @@ use crate::traits::{ObservedTrait, TraitKind, TraitValue};
 pub enum LeasePriority {
     Automation = 20,
     Agent = 50,
+    #[serde(alias = "safety")]
     Manual = 100,
-    Safety = 1000,
 }
 
 impl LeasePriority {

@@ -14,6 +14,11 @@ enum GitMode {
   readonly,
 }
 
+enum TemperatureUnit {
+  C,
+  F,
+}
+
 enum TraitKind {
   switchable,
   dimmable,
@@ -40,7 +45,6 @@ enum LeasePriority {
   automation,
   agent,
   manual,
-  safety,
 }
 
 enum DriverStatus {
@@ -54,6 +58,7 @@ model HealthResponse {
   status: string;
   version: string;
   home_name: string;
+  temperature_unit: TemperatureUnit;
   git_mode: GitMode;
   uptime_seconds: int64;
   entities_count: int32;
@@ -91,11 +96,13 @@ model EntityView {
   observed: Record<ObservedTrait>;
   active_leases: Lease[];
   matter_expose: boolean;
+  read_only: boolean;
 }
 
 model EntitiesResponse {
   entities: EntityView[];
   rooms: Record<string>;
+  temperature_unit: TemperatureUnit;
 }
 
 model TraitExplanation {
@@ -140,6 +147,7 @@ model DashboardWidget {
 
 model DashboardSection {
   title: string;
+  layout?: string | null;
   widgets: DashboardWidget[];
 }
 
@@ -173,6 +181,7 @@ model DriverHealth {
   status: DriverStatus;
   message?: string | null;
   last_seen: utcDateTime;
+  read_only: boolean;
 }
 
 model DriversResponse {
@@ -267,6 +276,12 @@ union AgentMessagePart {
   },
 }
 
+model AgentAttachment {
+  name?: string | null;
+  media_type: string;
+  data_base64: string;
+}
+
 model AgentMessage {
   id: string;
   role: string;
@@ -274,6 +289,7 @@ model AgentMessage {
   thinking: string;
   tool_calls: AgentToolCallRecord[];
   parts: AgentMessagePart[];
+  attachments?: AgentAttachment[];
   created_at: utcDateTime;
 }
 
@@ -324,12 +340,34 @@ model AgentSessionDetail {
   last_error?: string | null;
 }
 
+model AgentModelsResponse {
+  default_model?: string | null;
+  models: string[];
+  effort_levels: string[];
+}
+
 model CreateAgentSessionRequest {
   title?: string | null;
 }
 
+model RenameAgentSessionRequest {
+  title: string;
+}
+
+model RenameAgentSessionResponse {
+  id: string;
+  title: string;
+}
+
+model DeleteAgentSessionResponse {
+  deleted: boolean;
+}
+
 model SendAgentMessageRequest {
   content: string;
+  `model`?: string | null;
+  reasoning_effort?: string | null;
+  attachments?: AgentAttachment[];
 }
 
 model AgentRunAcceptedResponse {
@@ -457,6 +495,16 @@ interface KernelApi {
     @path owner: string,
   ): MutationResponse;
 
+  @post @route("/entities/{id}/overrides") setOverride(
+    @path id: string,
+    @body body: AcquireLeaseRequest,
+  ): MutationResponse;
+
+  @delete @route("/entities/{id}/overrides/{owner}") clearOverride(
+    @path id: string,
+    @path owner: string,
+  ): MutationResponse;
+
   @post @route("/scenes/{id}/activate") activateScene(
     @path id: string,
   ): MutationResponse;
@@ -486,6 +534,7 @@ interface KernelApi {
   @post @route("/config/rollback") rollbackConfig(): RollbackResponse;
 
   @get @route("/agent/status") getAgentStatus(): AgentStatusResponse;
+  @get @route("/agent/models") listAgentModels(): AgentModelsResponse;
   @get @route("/agent/sessions") listAgentSessions(): AgentSessionsResponse;
   @post @route("/agent/sessions") createAgentSession(
     @body body: CreateAgentSessionRequest,
@@ -493,6 +542,13 @@ interface KernelApi {
   @get @route("/agent/sessions/{id}") getAgentSession(
     @path id: string,
   ): AgentSessionDetail;
+  @patch @route("/agent/sessions/{id}") renameAgentSession(
+    @path id: string,
+    @body body: RenameAgentSessionRequest,
+  ): RenameAgentSessionResponse;
+  @delete @route("/agent/sessions/{id}") deleteAgentSession(
+    @path id: string,
+  ): DeleteAgentSessionResponse;
   @post @route("/agent/sessions/{id}/messages") sendAgentMessage(
     @path id: string,
     @body body: SendAgentMessageRequest,

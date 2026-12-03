@@ -8,7 +8,7 @@ pub mod traits;
 
 pub use config::{
     AutomationFile, ConfigError, DashboardFile, DomusConfig, EntitySpec, GitMode, GroupSpec,
-    HomeLocation, RoomSpec, SceneSpec, TraitBinding,
+    HomeLocation, RoomSpec, SceneSpec, TemperatureUnit, TraitBinding,
 };
 pub use dashboard::{DashboardPage, DashboardSection, DashboardWidget};
 pub use events::{

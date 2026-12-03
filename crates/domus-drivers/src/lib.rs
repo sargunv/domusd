@@ -338,9 +338,11 @@ pub struct LifxBulbState {
     pub kelvin: u16,
 }
 
-/// Poll LIFX bulbs on the LAN via UDP broadcast and record discovered MAC -> state mappings.
+/// Poll LIFX bulbs on the LAN via UDP broadcast and optional explicit unicast
+/// IPv4 hosts, recording discovered MAC -> state mappings.
 pub fn spawn_lifx_poller(
     broadcast_addr: Ipv4Addr,
+    explicit_hosts: Vec<Ipv4Addr>,
     poll_interval_secs: u64,
     tx: mpsc::Sender<DriverEvent>,
 ) -> (
@@ -372,7 +374,19 @@ pub fn spawn_lifx_poller(
 
         loop {
             ticker.tick().await;
-            if let Err(err) = sock.send_to(&req, dest).await {
+            let mut sent_any = false;
+            for host_ip in &explicit_hosts {
+                match sock
+                    .send_to(&req, SocketAddr::new(IpAddr::V4(*host_ip), LIFX_PORT))
+                    .await
+                {
+                    Ok(_) => sent_any = true,
+                    Err(err) => warn!(host = %host_ip, error = %err, "LIFX unicast poll failed"),
+                }
+            }
+            if let Err(err) = sock.send_to(&req, dest).await
+                && !sent_any
+            {
                 warn!(error = %err, "LIFX broadcast poll failed");
                 let _ = tx
                     .send(DriverEvent::Health(DriverHealth {

@@ -71,6 +71,10 @@ struct Args {
     #[arg(long, env = "DOMUSD_AGENT_MODEL")]
     agent_model: Option<String>,
 
+    /// Optional fast/tiny model for generating Steward thread titles.
+    #[arg(long, env = "DOMUSD_AGENT_TITLE_MODEL")]
+    agent_title_model: Option<String>,
+
     /// Agent config autonomy mode: direct (default) or propose.
     #[arg(long, env = "DOMUSD_AGENT_AUTONOMY", default_value = "direct")]
     agent_autonomy: String,
@@ -146,6 +150,7 @@ async fn main() -> Result<()> {
                 base_url,
                 api_key,
                 model,
+                title_model: args.agent_title_model.filter(|s| !s.trim().is_empty()),
                 autonomy,
                 max_turns: args.agent_max_turns.max(1),
             })

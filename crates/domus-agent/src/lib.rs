@@ -8,11 +8,15 @@ use chrono::{DateTime, Utc};
 use domus_core::{
     DiscoveredDevice, DriverHealth, EntityView, ExplainReport, KernelEvent, TraceSpan, TraitValue,
 };
-use domus_store::{AgentMessagePart, AgentMessageRecord, AgentToolCallRecord, ToolPartStatus};
+use domus_store::{
+    AgentAttachment, AgentMessagePart, AgentMessageRecord, AgentToolCallRecord, ToolPartStatus,
+};
 use futures_util::StreamExt;
 use rig_agent::AgentBuilder;
 use rig_agent::agent::MultiTurnStreamItem;
-use rig_core::message::Message;
+use rig_core::message::{
+    DocumentSourceKind, Image, ImageMediaType, Message, MimeType, UserContent,
+};
 use rig_core::providers::openai::OpenAIConfig;
 use rig_core::streaming::{Item, StreamEvent};
 use rig_core::tool::{Tool, ToolContext};
@@ -36,8 +40,16 @@ pub struct AgentConfig {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    pub title_model: Option<String>,
     pub autonomy: AgentAutonomy,
     pub max_turns: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentRunOptions {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub attachments: Vec<AgentAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,13 +471,13 @@ struct AcquireLeaseTool {
 }
 
 impl Tool for AcquireLeaseTool {
-    const NAME: &'static str = "acquire_lease";
+    const NAME: &'static str = "control_device";
     type Args = AcquireLeaseArgs;
     type Output = String;
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "Acquire an agent-priority lease on an entity trait (subject to kernel policy guardrails)."
+        "Control a device by setting a temporary override on one of its traits (subject to configured limits)."
             .to_string()
     }
     fn parameters(&self) -> Value {
@@ -544,23 +556,43 @@ impl Tool for RollbackConfigTool {
 pub const TRIAGE_PROMPT: &str = "\
 Perform a concise system health triage of this home. \
 Inspect driver health (`list_drivers`), declared entities (`list_entities`), and recent events/traces (`list_events_and_traces`). \
-Report: (1) any degraded/auth_expired/unreachable drivers, (2) any unavailable or stale sensors/entities (like dead batteries), \
-(3) any active lease conflicts or guardrail denials, and (4) clear, prioritized next actions.";
+Report: (1) any degraded/auth_expired/unreachable drivers or read-only shadow bridges, (2) any unavailable or stale sensors/entities (like dead batteries), \
+(3) any active overrides or limit denials, and (4) clear, prioritized next actions.";
+
+const DASHBOARD_DSL_GUIDE: &str = "\
+Starlark Dashboard DSL (`dashboards/*.star`):
+Define `dashboard(world)` returning `page(title, sections=[...])`.
+Layout rules:
+- `section(title, widgets, layout=\"card\")` (or `card(title, widgets)`) renders as a bordered card panel in the responsive column grid.
+- Only pass `layout=\"strip\"` for a short row of 2-4 top quick-access chips; NEVER put large groups of devices in a strip.
+- `room_card(room_id, title, entity_ids)` renders a room card panel (often paired with `room_entities(world, room_id)`).
+- `scene_button(label, scene)` is placed in the sticky page header bar.
+- `metric_card(entity_id, metrics, label=None)` is placed in the sticky page header bar as live reading chips.
+  Valid metric keys: \"co2_ppm\", \"temp_c\", \"humidity_pct\", \"voc_ppb\", \"pm25_ugm3\", \"power_w\", \"energy_kwh\", \"battery_pct\".
+  Never guess \"value\" for air_quality entities — always use \"temp_c\", \"humidity_pct\", \"co2_ppm\", etc.
+Row widgets inside cards:
+- `dimmer(entity_id, label=None)` — light row with toggle + brightness slider.
+- `toggle(entity_id, label=None)` — switch row with toggle + wattage when metered.
+- `media_card(entity_id, label=None)` — speaker/TV row with playback state, track title, and play/pause.
+- `climate_card(entity_id, label=None)` — thermostat/AC row with mode and current/target temperature.
+- `status_badge(label, entity_id)` — read-only status row (doors, windows, sensors).
+Keep dashboards scannable: group into 4-8 balanced cards (by room or by function), avoid duplicate devices across cards, and use concise labels.";
 
 fn build_preamble(autonomy: AgentAutonomy) -> String {
     let mode_note = match autonomy {
         AgentAutonomy::Direct => {
-            "Autonomy mode is DIRECT: `write_config_file` validates, simulates, commits to Git, and hot-reloads immediately. Every edit is reversible via `rollback_config`."
+            "Config edits via `write_config_file` validate, simulate, commit to Git, and hot-reload immediately. Every edit is reversible via `rollback_config`."
         }
         AgentAutonomy::Propose => {
-            "Autonomy mode is PROPOSE: `write_config_file` validates and simulates changes without applying them to disk; present the validated result clearly."
+            "Proposal mode: `write_config_file` validates and simulates changes without applying them to disk; present the validated result clearly."
         }
     };
     format!(
-        "You are the embedded steward agent for `domusd`, a declarative home automation kernel.\n\
+        "You are the embedded steward for `domusd`, a declarative local-first home automation system.\n\
          Always ground answers in live tool calls—never guess entity IDs, states, or config contents.\n\
-         When writing Starlark automations (`automations/*.star`), define pure `reconcile(world, clock)` and/or `on_event(event, world, clock)` functions returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, or `alert(...)`. Builtins: `param(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
-         When writing Starlark dashboards (`dashboards/*.star`), define `dashboard(world)` returning `page(title, sections=[section(title, [...])])` using `scene_button`, `toggle`, `dimmer`, `room_card`, `metric_card`, `media_card`, `status_badge`.\n\
+         Use plain, human-friendly language (say \"override\" or \"paused automation\", never jargon like \"lease\" or \"arbitrator\").\n\
+         Starlark Automations (`automations/*.star`): define pure `reconcile(world, clock)` and/or `on_event(event, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, or `alert(...)`. Builtins: `param(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
+         {DASHBOARD_DSL_GUIDE}\n\
          {mode_note}\n\
          Keep responses concise, concrete, and formatted in clean Markdown."
     )
@@ -650,7 +682,73 @@ pub async fn run_agent_turn(
     prior_messages: &[AgentMessageRecord],
     user_prompt: &str,
 ) -> Result<AgentTurnOutput> {
-    run_agent_turn_stream(cfg, backend, prior_messages, user_prompt, |_| {}).await
+    run_agent_turn_stream(
+        cfg,
+        backend,
+        prior_messages,
+        user_prompt,
+        &AgentRunOptions::default(),
+        |_| {},
+    )
+    .await
+}
+
+fn build_user_message(text: &str, attachments: &[AgentAttachment]) -> Message {
+    if attachments.is_empty() {
+        return Message::user(text.to_string());
+    }
+    let mut items = Vec::with_capacity(attachments.len() + 1);
+    if !text.is_empty() {
+        items.push(UserContent::text(text.to_string()));
+    }
+    for att in attachments {
+        items.push(UserContent::Image(Image {
+            data: DocumentSourceKind::Base64(att.data_base64.clone()),
+            media_type: ImageMediaType::from_mime_type(&att.media_type),
+            detail: None,
+            native: None,
+        }));
+    }
+    if items.is_empty() {
+        Message::user(text.to_string())
+    } else {
+        Message::User { content: items }
+    }
+}
+
+/// Generate a concise 3-6 word thread title using a fast/tiny model.
+pub async fn generate_session_title(cfg: &AgentConfig, first_prompt: &str) -> Result<String> {
+    let model_name = cfg
+        .title_model
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(&cfg.model);
+    let client = OpenAIConfig::new(cfg.api_key.clone())
+        .with_base_url(cfg.base_url.clone())
+        .client();
+    let agent = AgentBuilder::new(client.chat(model_name.to_string()))
+        .max_tokens(32)
+        .preamble(
+            "Generate a concise 3 to 6 word title for this smart home assistant conversation. \
+             Output plain text only: no quotes, no markdown, no prefixes, no trailing punctuation.",
+        )
+        .build();
+    let raw = agent
+        .prompt(truncate_str(first_prompt, 600))
+        .await?
+        .output()
+        .to_string();
+    let cleaned = raw
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '.' | '#'))
+        .trim();
+    if cleaned.is_empty() {
+        anyhow::bail!("empty generated title");
+    }
+    Ok(truncate_str(cleaned, 80))
 }
 
 pub async fn run_agent_turn_stream<F>(
@@ -658,15 +756,22 @@ pub async fn run_agent_turn_stream<F>(
     backend: Arc<dyn KernelBackend>,
     prior_messages: &[AgentMessageRecord],
     user_prompt: &str,
+    options: &AgentRunOptions,
     mut on_event: F,
 ) -> Result<AgentTurnOutput>
 where
     F: FnMut(AgentStreamEvent) + Send,
 {
+    let active_model = options
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(&cfg.model);
     let client = OpenAIConfig::new(cfg.api_key.clone())
         .with_base_url(cfg.base_url.clone())
         .client();
-    let model = client.chat(cfg.model.clone());
+    let model = client.chat(active_model.to_string());
     let rec = ToolRecorder::new();
 
     let mut builder = AgentBuilder::new(model)
@@ -705,6 +810,15 @@ where
             rec: rec.clone(),
         });
 
+    if let Some(effort) = options
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| matches!(*e, "low" | "medium" | "high"))
+    {
+        builder = builder.additional_params(json!({ "reasoning_effort": effort }));
+    }
+
     if cfg.autonomy == AgentAutonomy::Direct {
         builder = builder
             .tool(AcquireLeaseTool {
@@ -730,13 +844,15 @@ where
             if m.role == "assistant" {
                 Message::assistant(m.content.clone())
             } else {
-                Message::user(m.content.clone())
+                build_user_message(&m.content, &m.attachments)
             }
         })
         .collect();
 
+    let current_msg = build_user_message(user_prompt, &options.attachments);
+
     let mut stream = agent
-        .prompt(user_prompt)
+        .prompt(current_msg)
         .history(history)
         .max_turns(cfg.max_turns)
         .stream();

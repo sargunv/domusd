@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -50,14 +52,68 @@ pub struct HaBridgeOptions {
     pub read_only: bool,
 }
 
+#[derive(Debug, Clone)]
+struct HaCommand {
+    entity_id: String,
+    desired: TraitValue,
+}
+
+/// Non-blocking handle for sending Home Assistant `call_service` writes over
+/// the active bridge WebSocket when `read_only = false`.
+#[derive(Clone)]
+pub struct HaCommandHandle {
+    read_only: bool,
+    tx: mpsc::Sender<HaCommand>,
+    connected: Arc<AtomicBool>,
+}
+
+impl HaCommandHandle {
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn send_trait(&self, entity_id: &str, desired: &TraitValue) -> anyhow::Result<bool> {
+        if self.read_only {
+            return Ok(false);
+        }
+        if build_ha_service_calls(entity_id, desired, false).is_empty() {
+            return Ok(false);
+        }
+        if !self.connected.load(Ordering::Acquire) {
+            anyhow::bail!("home_assistant bridge is disconnected");
+        }
+        self.tx
+            .try_send(HaCommand {
+                entity_id: entity_id.to_string(),
+                desired: desired.clone(),
+            })
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => {
+                    anyhow::anyhow!("home_assistant command queue is full")
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    anyhow::anyhow!("home_assistant command channel closed")
+                }
+            })?;
+        Ok(true)
+    }
+}
+
 pub fn spawn_ha_bridge(
     opts: HaBridgeOptions,
     tx: mpsc::Sender<BridgeMessage>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> (tokio::task::JoinHandle<()>, HaCommandHandle) {
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<HaCommand>(128);
+    let connected = Arc::new(AtomicBool::new(false));
+    let connected_task = connected.clone();
+    let read_only = opts.read_only;
+
+    let handle = tokio::spawn(async move {
         let mut backoff = Duration::from_secs(2);
         loop {
-            match run_session(&opts, &tx).await {
+            connected_task.store(false, Ordering::Release);
+            while cmd_rx.try_recv().is_ok() {}
+            match run_session(&opts, &tx, &mut cmd_rx, &connected_task).await {
                 Ok(()) => {
                     backoff = Duration::from_secs(2);
                 }
@@ -73,10 +129,21 @@ pub fn spawn_ha_bridge(
                         .await;
                 }
             }
+            connected_task.store(false, Ordering::Release);
+            while cmd_rx.try_recv().is_ok() {}
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
-    })
+    });
+
+    (
+        handle,
+        HaCommandHandle {
+            read_only,
+            tx: cmd_tx,
+            connected,
+        },
+    )
 }
 
 fn to_ws_url(base: &str) -> String {
@@ -95,6 +162,8 @@ fn to_ws_url(base: &str) -> String {
 async fn run_session(
     opts: &HaBridgeOptions,
     tx: &mpsc::Sender<BridgeMessage>,
+    cmd_rx: &mut mpsc::Receiver<HaCommand>,
+    connected: &AtomicBool,
 ) -> Result<(), BridgeError> {
     let ws_url = to_ws_url(&opts.url);
     info!(url = %ws_url, read_only = opts.read_only, "connecting to Home Assistant");
@@ -115,6 +184,20 @@ async fn run_session(
         return Err(BridgeError::Auth(auth_resp.to_string()));
     }
 
+    // 2. Fetch HA config first so we know its temperature unit (°F vs °C).
+    send_json(&mut ws, json!({ "id": 1, "type": "get_config" })).await?;
+    let mut ha_uses_fahrenheit = false;
+    let cfg_resp = next_json(&mut ws).await?;
+    if cfg_resp.get("id").and_then(Value::as_u64) == Some(1) {
+        let temp_unit = cfg_resp
+            .get("result")
+            .and_then(|r| r.get("unit_system"))
+            .and_then(|u| u.get("temperature"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        ha_uses_fahrenheit = temp_unit.contains('F');
+    }
+
     let _ = tx
         .send(BridgeMessage::DriverHealth(DriverHealth {
             driver: "home_assistant".to_string(),
@@ -128,69 +211,187 @@ async fn run_session(
         }))
         .await;
 
-    // 2. Fetch initial states, config entries, and subscribe to events.
-    send_json(&mut ws, json!({ "id": 1, "type": "get_states" })).await?;
-    send_json(&mut ws, json!({ "id": 2, "type": "config_entries/get" })).await?;
+    // 3. Fetch initial states, config entries, and subscribe to events.
+    send_json(&mut ws, json!({ "id": 2, "type": "get_states" })).await?;
+    send_json(&mut ws, json!({ "id": 3, "type": "config_entries/get" })).await?;
     send_json(
         &mut ws,
-        json!({ "id": 3, "type": "subscribe_events", "event_type": "state_changed" }),
+        json!({ "id": 4, "type": "subscribe_events", "event_type": "state_changed" }),
     )
     .await?;
     send_json(
         &mut ws,
-        json!({ "id": 4, "type": "subscribe_events", "event_type": "zha_event" }),
+        json!({ "id": 5, "type": "subscribe_events", "event_type": "zha_event" }),
     )
     .await?;
 
-    while let Some(frame) = ws.next().await {
-        let msg = frame.map_err(Box::new)?;
-        let text = match msg {
-            Message::Text(t) => t,
-            Message::Ping(p) => {
-                let _ = ws.send(Message::Pong(p)).await;
-                continue;
-            }
-            Message::Close(_) => return Err(BridgeError::Closed),
-            _ => continue,
-        };
-        let val: Value = serde_json::from_str(&text)?;
-        match val.get("type").and_then(Value::as_str) {
-            Some("result") => {
-                let id = val.get("id").and_then(Value::as_u64);
-                if id == Some(1)
-                    && let Some(states) = val.get("result").and_then(Value::as_array)
-                {
-                    info!(count = states.len(), "ingested initial HA states");
-                    for st in states {
-                        handle_ha_state(st, tx).await;
+    while cmd_rx.try_recv().is_ok() {}
+    connected.store(true, Ordering::Release);
+    let mut next_id: u64 = 100;
+
+    loop {
+        tokio::select! {
+            frame = ws.next() => {
+                let Some(frame) = frame else {
+                    break;
+                };
+                let msg = frame.map_err(Box::new)?;
+                let text = match msg {
+                    Message::Text(t) => t,
+                    Message::Ping(p) => {
+                        let _ = ws.send(Message::Pong(p)).await;
+                        continue;
                     }
-                } else if id == Some(2)
-                    && let Some(entries) = val.get("result").and_then(Value::as_array)
-                {
-                    handle_config_entries(entries, tx).await;
+                    Message::Close(_) => return Err(BridgeError::Closed),
+                    _ => continue,
+                };
+                let val: Value = serde_json::from_str(&text)?;
+                match val.get("type").and_then(Value::as_str) {
+                    Some("result") => {
+                        let id = val.get("id").and_then(Value::as_u64);
+                        if id == Some(2)
+                            && let Some(states) = val.get("result").and_then(Value::as_array)
+                        {
+                            info!(count = states.len(), ha_uses_fahrenheit, "ingested initial HA states");
+                            for st in states {
+                                handle_ha_state(st, ha_uses_fahrenheit, tx).await;
+                            }
+                        } else if id == Some(3)
+                            && let Some(entries) = val.get("result").and_then(Value::as_array)
+                        {
+                            handle_config_entries(entries, tx).await;
+                        } else if val.get("success").and_then(Value::as_bool) == Some(false) {
+                            warn!(id = ?id, error = ?val.get("error"), "HA command failed");
+                        }
+                    }
+                    Some("event") => {
+                        if let Some(ev) = val.get("event") {
+                            let ev_type = ev.get("event_type").and_then(Value::as_str);
+                            if ev_type == Some("state_changed")
+                                && let Some(new_state) = ev.get("data").and_then(|d| d.get("new_state"))
+                            {
+                                handle_ha_state(new_state, ha_uses_fahrenheit, tx).await;
+                            } else if ev_type == Some("zha_event")
+                                && let Some(data) = ev.get("data")
+                            {
+                                handle_zha_event(data, tx).await;
+                            }
+                        }
+                    }
+                    _ => {
+                        debug!(msg = %val, "ignoring HA ws frame");
+                    }
                 }
             }
-            Some("event") => {
-                if let Some(ev) = val.get("event") {
-                    let ev_type = ev.get("event_type").and_then(Value::as_str);
-                    if ev_type == Some("state_changed")
-                        && let Some(new_state) = ev.get("data").and_then(|d| d.get("new_state"))
-                    {
-                        handle_ha_state(new_state, tx).await;
-                    } else if ev_type == Some("zha_event")
-                        && let Some(data) = ev.get("data")
-                    {
-                        handle_zha_event(data, tx).await;
-                    }
+            Some(cmd) = cmd_rx.recv() => {
+                if opts.read_only {
+                    continue;
                 }
-            }
-            _ => {
-                debug!(msg = %val, "ignoring HA ws frame");
+                for (domain, service, service_data) in
+                    build_ha_service_calls(&cmd.entity_id, &cmd.desired, ha_uses_fahrenheit)
+                {
+                    next_id += 1;
+                    let frame = json!({
+                        "id": next_id,
+                        "type": "call_service",
+                        "domain": domain,
+                        "service": service,
+                        "service_data": service_data,
+                        "target": { "entity_id": cmd.entity_id },
+                    });
+                    send_json(&mut ws, frame).await?;
+                }
             }
         }
     }
 
     Err(BridgeError::Closed)
+}
+
+fn build_ha_service_calls(
+    entity_id: &str,
+    desired: &TraitValue,
+    ha_uses_fahrenheit: bool,
+) -> Vec<(&'static str, &'static str, Value)> {
+    let domain = entity_id.split('.').next().unwrap_or("");
+    match desired {
+        TraitValue::Switchable { on } => {
+            let svc_domain = match domain {
+                "light" => "light",
+                "switch" => "switch",
+                "fan" => "fan",
+                _ => "homeassistant",
+            };
+            let service = if *on { "turn_on" } else { "turn_off" };
+            vec![(svc_domain, service, json!({}))]
+        }
+        TraitValue::Dimmable { brightness_pct } => {
+            let pct = brightness_pct.clamp(0.0, 100.0).round() as u8;
+            if pct == 0 {
+                vec![("light", "turn_off", json!({}))]
+            } else {
+                vec![("light", "turn_on", json!({ "brightness_pct": pct }))]
+            }
+        }
+        TraitValue::ColorTemp { kelvin } => {
+            vec![(
+                "light",
+                "turn_on",
+                json!({ "color_temp_kelvin": (*kelvin).clamp(1500, 9000) }),
+            )]
+        }
+        TraitValue::MediaPlayer { state, volume, .. } => {
+            let mut calls = Vec::new();
+            if let Some(vol) = volume.filter(|v| v.is_finite()) {
+                calls.push((
+                    "media_player",
+                    "volume_set",
+                    json!({ "volume_level": vol.clamp(0.0, 1.0) }),
+                ));
+            }
+            match state {
+                MediaPlaybackState::Playing => {
+                    calls.push(("media_player", "media_play", json!({})));
+                }
+                MediaPlaybackState::Paused => {
+                    calls.push(("media_player", "media_pause", json!({})));
+                }
+                MediaPlaybackState::Idle => {
+                    calls.push(("media_player", "media_stop", json!({})));
+                }
+                MediaPlaybackState::Off => {
+                    calls.push(("media_player", "turn_off", json!({})));
+                }
+                _ => {}
+            }
+            calls
+        }
+        TraitValue::Climate {
+            mode,
+            target_temp_c,
+            ..
+        } => {
+            let mut calls = Vec::new();
+            if !mode.is_empty() {
+                calls.push(("climate", "set_hvac_mode", json!({ "hvac_mode": mode })));
+            }
+            if let Some(t_c) = target_temp_c.filter(|v| v.is_finite()) {
+                let target = if ha_uses_fahrenheit {
+                    (t_c * 9.0 / 5.0 + 32.0).round()
+                } else {
+                    (t_c * 2.0).round() / 2.0
+                };
+                calls.push((
+                    "climate",
+                    "set_temperature",
+                    json!({ "temperature": target }),
+                ));
+            }
+            calls
+        }
+        TraitValue::TriggerOnly { .. } => vec![("button", "press", json!({}))],
+        _ => Vec::new(),
+    }
 }
 
 async fn send_json<S>(ws: &mut S, val: Value) -> Result<(), BridgeError>
@@ -266,7 +467,7 @@ async fn handle_zha_event(data: &Value, tx: &mpsc::Sender<BridgeMessage>) {
         .await;
 }
 
-async fn handle_ha_state(st: &Value, tx: &mpsc::Sender<BridgeMessage>) {
+async fn handle_ha_state(st: &Value, ha_uses_fahrenheit: bool, tx: &mpsc::Sender<BridgeMessage>) {
     let Some(entity_id) = st.get("entity_id").and_then(Value::as_str) else {
         return;
     };
@@ -284,7 +485,7 @@ async fn handle_ha_state(st: &Value, tx: &mpsc::Sender<BridgeMessage>) {
     };
 
     let domain = entity_id.split('.').next().unwrap_or("");
-    let values = map_ha_traits(domain, state_str, attrs);
+    let values = map_ha_traits(domain, state_str, attrs, ha_uses_fahrenheit);
     let now = Utc::now();
 
     if !values.is_empty() {
@@ -322,10 +523,15 @@ async fn handle_ha_state(st: &Value, tx: &mpsc::Sender<BridgeMessage>) {
     }
 }
 
+fn f_to_c(f: f64) -> f64 {
+    (f - 32.0) * 5.0 / 9.0
+}
+
 pub fn map_ha_traits(
     domain: &str,
     state_str: &str,
     attrs: Option<&serde_json::Map<String, Value>>,
+    ha_uses_fahrenheit: bool,
 ) -> Vec<TraitValue> {
     let mut out = Vec::new();
     match domain {
@@ -392,6 +598,11 @@ pub fn map_ha_traits(
                         power_w: (dc == Some("power")).then_some(v),
                         energy_kwh: (dc == Some("energy")).then_some(v),
                     });
+                } else if dc == Some("temperature") && unit.contains('F') {
+                    out.push(TraitValue::Sensor {
+                        value: f_to_c(v),
+                        unit: "°C".to_string(),
+                    });
                 } else {
                     out.push(TraitValue::Sensor { value: v, unit });
                 }
@@ -442,14 +653,23 @@ pub fn map_ha_traits(
             });
         }
         "climate" => {
+            let attr_unit = attrs
+                .and_then(|a| a.get("temperature_unit"))
+                .and_then(Value::as_str);
+            let is_f = attr_unit
+                .map(|u| u.contains('F'))
+                .unwrap_or(ha_uses_fahrenheit);
+            let norm = |v: f64| -> f32 { if is_f { f_to_c(v) as f32 } else { v as f32 } };
             let current = attrs
                 .and_then(|a| a.get("current_temperature"))
                 .and_then(Value::as_f64)
-                .map(|v| v as f32);
+                .filter(|v| v.is_finite())
+                .map(norm);
             let target = attrs
                 .and_then(|a| a.get("temperature"))
                 .and_then(Value::as_f64)
-                .map(|v| v as f32);
+                .filter(|v| v.is_finite())
+                .map(norm);
             out.push(TraitValue::Climate {
                 mode: state_str.to_string(),
                 current_temp_c: current,
@@ -475,9 +695,27 @@ mod tests {
             "color_temp_kelvin": 2700,
         }))
         .unwrap();
-        let traits = map_ha_traits("light", "on", Some(&attrs));
+        let traits = map_ha_traits("light", "on", Some(&attrs), true);
         assert_eq!(traits.len(), 3);
         assert_eq!(traits[0], TraitValue::Switchable { on: true });
         assert_eq!(traits[2], TraitValue::ColorTemp { kelvin: 2700 });
+
+        let clim_attrs: serde_json::Map<String, Value> = serde_json::from_value(json!({
+            "current_temperature": 68.0,
+            "temperature": 75.0,
+        }))
+        .unwrap();
+        let clim = map_ha_traits("climate", "off", Some(&clim_attrs), true);
+        match &clim[0] {
+            TraitValue::Climate {
+                current_temp_c,
+                target_temp_c,
+                ..
+            } => {
+                assert!((current_temp_c.unwrap() - 20.0).abs() < 0.01);
+                assert!((target_temp_c.unwrap() - 23.89).abs() < 0.05);
+            }
+            other => panic!("expected Climate, got {other:?}"),
+        }
     }
 }

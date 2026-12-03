@@ -11,6 +11,10 @@ pub struct DashboardPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DashboardSection {
     pub title: String,
+    /// Optional layout hint: `"card"` (default) renders as a card panel in the
+    /// responsive grid; `"strip"` renders as a compact horizontal chip bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
     pub widgets: Vec<DashboardWidget>,
 }
 
@@ -40,6 +44,10 @@ pub enum DashboardWidget {
         metrics: Vec<String>,
     },
     MediaCard {
+        label: Option<String>,
+        entity_id: String,
+    },
+    ClimateCard {
         label: Option<String>,
         entity_id: String,
     },

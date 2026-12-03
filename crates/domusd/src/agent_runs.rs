@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
 use domus_agent::{
-    ActiveAgentRun, ActiveToolCall, ActiveToolStatus, AgentConfig, AgentStreamEvent, KernelBackend,
-    run_agent_turn_stream,
+    ActiveAgentRun, ActiveToolCall, ActiveToolStatus, AgentConfig, AgentRunOptions,
+    AgentStreamEvent, KernelBackend, run_agent_turn_stream,
 };
 use domus_store::{AgentMessagePart, AgentMessageRecord, ToolPartStatus};
 use tokio::sync::{Mutex, broadcast};
@@ -111,6 +111,7 @@ impl AgentRunRegistry {
         session_id: Uuid,
         prior_messages: Vec<AgentMessageRecord>,
         user_prompt: String,
+        options: AgentRunOptions,
     ) -> anyhow::Result<()> {
         let mut guard = self.inner.lock().await;
         if guard.active.contains_key(&session_id) {
@@ -150,6 +151,7 @@ impl AgentRunRegistry {
                 backend,
                 &prior_messages,
                 &user_prompt,
+                &options,
                 move |ev| {
                     if let Ok(mut ch) = ch_cb.lock() {
                         apply_event_to_snapshot(&mut ch.snapshot, &ev);
@@ -300,6 +302,22 @@ impl AgentRunRegistry {
         }
         info!(session_id = %session_id, "agent run cancelled by user");
         Ok(true)
+    }
+
+    /// Aborts any active run for `session_id` without persisting partial output.
+    /// Caller MUST hold `rt.session_lock(session_id)`.
+    pub async fn abort_for_delete_locked(&self, session_id: Uuid) {
+        let removed = {
+            let mut guard = self.inner.lock().await;
+            guard.last_errors.remove(&session_id);
+            guard.active.remove(&session_id)
+        };
+        if let Some(entry) = removed {
+            entry.handle.abort();
+            if let Ok(ch) = entry.channel.lock() {
+                let _ = ch.tx.send(AgentStreamEvent::RunCancelled);
+            }
+        }
     }
 }
 

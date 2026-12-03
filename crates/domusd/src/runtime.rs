@@ -7,7 +7,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use domus_agent::AgentConfig;
-use domus_bridge_ha::{BridgeMessage, HaBridgeOptions, spawn_ha_bridge};
+use domus_bridge_ha::{BridgeMessage, HaBridgeOptions, HaCommandHandle, spawn_ha_bridge};
 use domus_core::config::AutomationMode;
 use domus_core::{
     DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth, EventPayload, ExplainReport,
@@ -48,8 +48,10 @@ pub struct KernelRuntime {
     pub agent_runs: AgentRunRegistry,
     /// Deduplicates unchanged shadow-mode intent emissions per (automation, entity).
     last_shadow_intents: Arc<Mutex<HashMap<(String, String), TraitValue>>>,
-    /// Handles for native driver background tasks restarted on config reload.
+    /// Handles for native driver and HA bridge background tasks restarted on config reload.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// Optional Home Assistant `call_service` pass-through handle (active when `read_only = false`).
+    ha_cmd: Arc<RwLock<Option<HaCommandHandle>>>,
     /// Dispatches live hardware commands across native LAN drivers.
     pub dispatcher: DriverDispatcher,
     pub store: Store,
@@ -106,6 +108,7 @@ impl KernelRuntime {
             agent_runs: AgentRunRegistry::new(),
             last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
+            ha_cmd: Arc::new(RwLock::new(None)),
             dispatcher: DriverDispatcher::new(),
             store,
             events_tx,
@@ -151,7 +154,18 @@ impl KernelRuntime {
             }
         });
 
-        // 3. Optional Home Assistant WebSocket bridge
+        // 3. Home Assistant bridge & native local LAN drivers (restarted on config reload)
+        self.restart_native_drivers(config).await;
+    }
+
+    async fn restart_native_drivers(&self, config: &DomusConfig) {
+        let mut handles = self.native_driver_tasks.lock().await;
+        for h in handles.drain(..) {
+            h.abort();
+        }
+        self.dispatcher.reset().await;
+        *self.ha_cmd.write().await = None;
+
         if let Some(ha_cfg) = &config.bridges.home_assistant {
             let token = ha_cfg
                 .token_file
@@ -162,7 +176,7 @@ impl KernelRuntime {
 
             if let Some(token) = token.filter(|t| !t.is_empty()) {
                 let (tx, mut rx) = mpsc::channel(1024);
-                let _handle = spawn_ha_bridge(
+                let (ha_handle, ha_cmd) = spawn_ha_bridge(
                     HaBridgeOptions {
                         url: ha_cfg.url.clone(),
                         token,
@@ -170,12 +184,14 @@ impl KernelRuntime {
                     },
                     tx,
                 );
+                *self.ha_cmd.write().await = Some(ha_cmd);
+                handles.push(ha_handle);
                 let rt_ha = self.clone();
-                tokio::spawn(async move {
+                handles.push(tokio::spawn(async move {
                     while let Some(msg) = rx.recv().await {
                         rt_ha.handle_bridge_message(msg).await;
                     }
-                });
+                }));
             } else {
                 warn!(
                     env = %ha_cfg.token_env,
@@ -184,16 +200,6 @@ impl KernelRuntime {
             }
         }
 
-        // 4. Native local LAN drivers (Awair Element, LIFX)
-        self.restart_native_drivers(config).await;
-    }
-
-    async fn restart_native_drivers(&self, config: &DomusConfig) {
-        let mut handles = self.native_driver_tasks.lock().await;
-        for h in handles.drain(..) {
-            h.abort();
-        }
-        self.dispatcher.reset().await;
         let has_any = !config.bridges.awair.is_empty()
             || config.bridges.lifx.is_some()
             || config.bridges.zigbee2mqtt.is_some()
@@ -223,9 +229,27 @@ impl KernelRuntime {
                 .broadcast
                 .parse::<Ipv4Addr>()
                 .unwrap_or(Ipv4Addr::BROADCAST);
-            let (h, ips) = spawn_lifx_poller(bcast, lifx_cfg.poll_interval_secs, dtx.clone());
+            let explicit_hosts: Vec<Ipv4Addr> = lifx_cfg
+                .hosts
+                .iter()
+                .filter_map(|h| match h.trim().parse::<Ipv4Addr>() {
+                    Ok(ip) => Some(ip),
+                    Err(err) => {
+                        warn!(host = %h, error = %err, "ignoring non-IPv4 LIFX host");
+                        None
+                    }
+                })
+                .collect();
+            let (h, bulbs) = spawn_lifx_poller(
+                bcast,
+                explicit_hosts,
+                lifx_cfg.poll_interval_secs,
+                dtx.clone(),
+            );
             handles.push(h);
-            self.dispatcher.register_lifx(lifx_cfg.read_only, ips).await;
+            self.dispatcher
+                .register_lifx(lifx_cfg.read_only, bulbs)
+                .await;
         }
         if let Some(z2m) = &config.bridges.zigbee2mqtt {
             let password = z2m
@@ -943,6 +967,10 @@ impl KernelRuntime {
         tokio::task::spawn_blocking(move || ScriptEngine::validate_config(&cfg_check, now))
             .await
             .context("starlark validation task panicked")??;
+        // Disable previous write handles before publishing the new config so
+        // commands cannot hit a stale/previously-writable bridge mid-reload.
+        self.dispatcher.reset().await;
+        *self.ha_cmd.write().await = None;
         {
             let mut st = self.state.write().await;
             st.reload_config(cfg.clone());
@@ -971,12 +999,27 @@ impl KernelRuntime {
                     .map(|b| b.device.clone())
             };
             let dry_run = if let Some(dev) = ext_device {
-                match self.dispatcher.dispatch(&drv, &dev, &val).await {
-                    Ok(DispatchOutcome::Executed) => false,
-                    Ok(DispatchOutcome::DryRun) => true,
-                    Err(err) => {
-                        warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
-                        true
+                if drv == "home_assistant" {
+                    let ha = self.ha_cmd.read().await.clone();
+                    match ha {
+                        Some(handle) => match handle.send_trait(&dev, &val) {
+                            Ok(true) => false,
+                            Ok(false) => true,
+                            Err(err) => {
+                                warn!(entity_id = %eid, driver = %drv, error = %err, "HA call_service command failed");
+                                true
+                            }
+                        },
+                        None => true,
+                    }
+                } else {
+                    match self.dispatcher.dispatch(&drv, &dev, &val).await {
+                        Ok(DispatchOutcome::Executed) => false,
+                        Ok(DispatchOutcome::DryRun) => true,
+                        Err(err) => {
+                            warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
+                            true
+                        }
                     }
                 }
             } else {
