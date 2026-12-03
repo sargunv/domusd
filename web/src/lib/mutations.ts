@@ -71,7 +71,7 @@ export function useAcquireLease() {
             : input.ttlSeconds,
       };
       return unwrap(
-        api.POST("/api/v1/entities/{id}/overrides", {
+        api.POST("/api/v1/entities/{id}/leases", {
           params: { path: { id: input.entityId } },
           body,
         }),
@@ -107,7 +107,7 @@ export function useReleaseLease() {
       auto?: boolean;
     }) =>
       unwrap(
-        api.DELETE("/api/v1/entities/{id}/overrides/{owner}", {
+        api.DELETE("/api/v1/entities/{id}/leases/{owner}", {
           params: {
             path: { id: input.entityId, owner: input.owner ?? WEB_OWNER },
           },

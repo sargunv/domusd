@@ -557,6 +557,36 @@ model DeleteUserResponse {
   deleted: boolean;
 }
 
+model ApiKeyRecord {
+  id: string;
+  name: string;
+  key_prefix: string;
+  role: UserRole;
+  created_by: string;
+  created_at: utcDateTime;
+  expires_at?: utcDateTime | null;
+  last_used_at?: utcDateTime | null;
+}
+
+model ApiKeysResponse {
+  api_keys: ApiKeyRecord[];
+}
+
+model CreateApiKeyRequest {
+  name: string;
+  role: UserRole;
+  expires_in_days?: int64 | null;
+}
+
+model CreatedApiKey {
+  key: ApiKeyRecord;
+  token: string;
+}
+
+model RevokeApiKeyResponse {
+  revoked: boolean;
+}
+
 model AuthStatusResponse {
   oidc_enabled: boolean;
   authenticated: boolean;
@@ -590,16 +620,6 @@ interface KernelApi {
   ): MutationResponse;
 
   @delete @route("/entities/{id}/leases/{owner}") releaseLease(
-    @path id: string,
-    @path owner: string,
-  ): MutationResponse;
-
-  @post @route("/entities/{id}/overrides") setOverride(
-    @path id: string,
-    @body body: AcquireLeaseRequest,
-  ): MutationResponse;
-
-  @delete @route("/entities/{id}/overrides/{owner}") clearOverride(
     @path id: string,
     @path owner: string,
   ): MutationResponse;
@@ -748,4 +768,12 @@ interface KernelApi {
   @delete @route("/users/{id}") deleteUser(
     @path id: string,
   ): DeleteUserResponse;
+  @get @route("/api-keys") listApiKeys(): ApiKeysResponse;
+  @post @route("/api-keys") createApiKey(@body body: CreateApiKeyRequest): {
+    @statusCode statusCode: 201;
+    @body body: CreatedApiKey;
+  };
+  @delete @route("/api-keys/{id}") revokeApiKey(
+    @path id: string,
+  ): RevokeApiKeyResponse;
 }

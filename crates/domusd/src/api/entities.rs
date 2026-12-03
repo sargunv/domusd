@@ -1,0 +1,335 @@
+use std::net::SocketAddr;
+
+use axum::Json;
+use axum::extract::connect_info::ConnectInfo;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse, Response};
+use chrono::Utc;
+use domus_core::{LeasePriority, TemperatureUnit, TraitValue};
+use serde::{Deserialize, Serialize};
+
+use super::error::{ApiError, ApiResult};
+use crate::runtime::KernelRuntime;
+
+const MAX_LSP_WS_BYTES: usize = 768 * 1024;
+
+#[derive(Serialize)]
+pub struct HealthResponse {
+    status: &'static str,
+    version: &'static str,
+    home_name: String,
+    temperature_unit: TemperatureUnit,
+    git_mode: domus_core::GitMode,
+    uptime_seconds: u64,
+    entities_count: usize,
+    automations_count: usize,
+    dashboards_count: usize,
+}
+
+#[derive(Deserialize)]
+pub struct AcquireLeaseRequest {
+    owner: String,
+    priority: LeasePriority,
+    desired: TraitValue,
+    reason: String,
+    ttl_seconds: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct MutationResponse {
+    events_recorded: usize,
+    commands_emitted: usize,
+    trace_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    entity_id: Option<String>,
+    limit: Option<i64>,
+}
+
+pub async fn prometheus_metrics(State(rt): State<KernelRuntime>) -> String {
+    rt.prometheus.render()
+}
+
+pub async fn get_health(State(rt): State<KernelRuntime>) -> Json<HealthResponse> {
+    let st = rt.state.read().await;
+    Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        home_name: st.config.name.clone(),
+        temperature_unit: st.config.temperature_unit,
+        git_mode: st.config.git_mode,
+        uptime_seconds: rt.started_at.elapsed().as_secs(),
+        entities_count: st.config.entities.len(),
+        automations_count: st.config.automations.len(),
+        dashboards_count: st.config.dashboards.len(),
+    })
+}
+
+pub async fn get_matter_status(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    Json(rt.matter.status().await)
+}
+
+pub async fn list_entities(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let st = rt.state.read().await;
+    let entities = st.entity_views(Utc::now());
+    let rooms: std::collections::BTreeMap<String, String> = st
+        .config
+        .rooms
+        .iter()
+        .map(|(k, r)| (k.clone(), r.name.clone()))
+        .collect();
+    let temperature_unit = st.config.temperature_unit;
+    Json(serde_json::json!({
+        "entities": entities,
+        "rooms": rooms,
+        "temperature_unit": temperature_unit,
+    }))
+}
+
+pub async fn get_entity(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let st = rt.state.read().await;
+    let entity = st
+        .entity_views(Utc::now())
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown entity '{id}'")))?;
+    Ok(Json(entity))
+}
+
+pub async fn explain_entity(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let report = rt
+        .explain_entity(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("unknown entity '{id}'")))?;
+    Ok(Json(report))
+}
+
+pub async fn acquire_lease(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+    Json(req): Json<AcquireLeaseRequest>,
+) -> ApiResult<Json<MutationResponse>> {
+    let (events_recorded, commands_emitted, trace_id) = rt
+        .acquire_lease_api(
+            &id,
+            req.owner,
+            req.priority,
+            req.desired,
+            req.reason,
+            req.ttl_seconds,
+        )
+        .await
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    Ok(Json(MutationResponse {
+        events_recorded,
+        commands_emitted,
+        trace_id: trace_id.to_string(),
+    }))
+}
+
+pub async fn release_lease(
+    State(rt): State<KernelRuntime>,
+    Path((id, owner)): Path<(String, String)>,
+) -> ApiResult<Json<MutationResponse>> {
+    let (events_recorded, commands_emitted, trace_id) = rt
+        .release_lease_api(&id, &owner)
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?;
+    Ok(Json(MutationResponse {
+        events_recorded,
+        commands_emitted,
+        trace_id: trace_id.to_string(),
+    }))
+}
+
+pub async fn activate_scene(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<MutationResponse>> {
+    let (events_recorded, commands_emitted, trace_id) = rt
+        .activate_scene_api(&id)
+        .await
+        .map_err(|err| ApiError::not_found(err.to_string()))?;
+    Ok(Json(MutationResponse {
+        events_recorded,
+        commands_emitted,
+        trace_id: trace_id.to_string(),
+    }))
+}
+
+pub async fn list_dashboards(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let dashboards = rt.evaluate_dashboards().await;
+    Json(serde_json::json!({ "dashboards": dashboards }))
+}
+
+pub async fn list_automations(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let automations = rt.list_automations().await;
+    Json(serde_json::json!({ "automations": automations }))
+}
+
+pub async fn list_drivers(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let st = rt.state.read().await;
+    let drivers: Vec<serde_json::Value> = st
+        .drivers
+        .values()
+        .map(|d| {
+            serde_json::json!({
+                "driver": d.driver,
+                "status": d.status,
+                "message": d.message,
+                "last_seen": d.last_seen,
+                "read_only": st.config.driver_health_is_read_only(&d.driver),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "drivers": drivers }))
+}
+
+pub async fn list_events(
+    State(rt): State<KernelRuntime>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let events = rt
+        .store
+        .list_events(q.entity_id.as_deref(), None, limit)
+        .await?;
+    Ok(Json(serde_json::json!({ "events": events })))
+}
+
+pub async fn list_traces(
+    State(rt): State<KernelRuntime>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let spans = rt.store.list_traces(q.entity_id.as_deref(), limit).await?;
+    Ok(Json(serde_json::json!({ "spans": spans })))
+}
+
+pub async fn query_metrics(
+    State(rt): State<KernelRuntime>,
+    Path((entity_id, metric_name)): Path<(String, String)>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let limit = q.limit.unwrap_or(200).clamp(1, 2000);
+    let points = rt
+        .store
+        .query_metrics(&entity_id, &metric_name, limit)
+        .await?;
+    Ok(Json(serde_json::json!({ "points": points })))
+}
+
+fn normalize_host_port(scheme: &str, authority: &str) -> String {
+    let lower = authority.trim().to_ascii_lowercase();
+    if scheme == "https" {
+        lower.strip_suffix(":443").unwrap_or(&lower).to_string()
+    } else if scheme == "http" {
+        lower.strip_suffix(":80").unwrap_or(&lower).to_string()
+    } else {
+        lower
+    }
+}
+
+fn same_origin_ws_ok(headers: &HeaderMap, peer: Option<SocketAddr>, rt: &KernelRuntime) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let (origin_scheme, origin_rest) = if let Some(rest) = origin.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = origin.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return false;
+    };
+    let origin_authority = origin_rest.split('/').next().unwrap_or("");
+    let from_trusted_proxy = peer.is_some_and(|addr| rt.trusted_proxies.contains(&addr.ip()));
+
+    let req_host = if from_trusted_proxy {
+        headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(header::HOST))
+    } else {
+        headers.get(header::HOST)
+    }
+    .and_then(|v| v.to_str().ok())
+    .map(|h| h.split(',').next().unwrap_or("").trim())
+    .unwrap_or("");
+
+    let req_scheme = if from_trusted_proxy {
+        headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|p| {
+                p.split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+    } else {
+        None
+    };
+
+    if let Some(expected_scheme) = req_scheme.as_deref()
+        && expected_scheme != origin_scheme
+    {
+        return false;
+    }
+
+    !req_host.is_empty()
+        && normalize_host_port(origin_scheme, origin_authority)
+            == normalize_host_port(origin_scheme, req_host)
+}
+
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    State(rt): State<KernelRuntime>,
+) -> ApiResult<Response> {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if !same_origin_ws_ok(&headers, peer, &rt) {
+        return Err(ApiError::forbidden("cross-origin WebSocket rejected"));
+    }
+    Ok(ws
+        .max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| handle_ws(socket, rt)))
+}
+
+pub async fn lsp_ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    State(rt): State<KernelRuntime>,
+) -> ApiResult<Response> {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if !same_origin_ws_ok(&headers, peer, &rt) {
+        return Err(ApiError::forbidden("cross-origin WebSocket rejected"));
+    }
+    Ok(ws
+        .max_message_size(MAX_LSP_WS_BYTES)
+        .max_frame_size(MAX_LSP_WS_BYTES)
+        .on_upgrade(move |socket| crate::lsp::handle_lsp_ws(socket, rt)))
+}
+
+async fn handle_ws(mut socket: WebSocket, rt: KernelRuntime) {
+    let mut rx = rt.events_tx.subscribe();
+    while let Ok(event) = rx.recv().await {
+        if let Ok(text) = serde_json::to_string(&event)
+            && socket.send(Message::Text(text.into())).await.is_err()
+        {
+            break;
+        }
+    }
+}

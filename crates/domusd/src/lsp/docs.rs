@@ -1,0 +1,274 @@
+pub(super) struct BuiltinDoc {
+    pub(super) name: &'static str,
+    pub(super) signature: &'static str,
+    pub(super) summary: &'static str,
+    pub(super) example: &'static str,
+    pub(super) is_dashboard: bool,
+}
+
+pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
+    BuiltinDoc {
+        name: "intent",
+        signature: "intent(entity_id, power=None, brightness_pct=None, kelvin=None, reason=\"automation\")",
+        summary: "Declare desired state for an entity during `reconcile(world, clock)`.",
+        example: "intent(\"living_room.lamp\", power=True, reason=\"evening schedule\")",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "acquire_lease",
+        signature: "acquire_lease(entity_id, owner, priority=\"automation\", ttl_seconds=None, reason=\"\", power=None, brightness_pct=None, kelvin=None, media_state=None, volume=None)",
+        summary: "Acquire a timed or owned override on an entity (e.g., from `on_event`).",
+        example: "acquire_lease(\"bedroom.speaker\", \"sleep\", ttl_seconds=3600, media_state=\"playing\", volume=0.2)",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "release_lease",
+        signature: "release_lease(entity_id, owner)",
+        summary: "Release a previously acquired override by owner.",
+        example: "release_lease(\"bedroom.speaker\", \"sleep\")",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "is_on",
+        signature: "is_on(world, entity_id) -> bool",
+        summary: "Return whether an entity's reported `switchable` trait is currently on.",
+        example: "if is_on(world, \"living_room.lamp\"):",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "has_lease",
+        signature: "has_lease(world, entity_id, owner) -> bool",
+        summary: "Check whether `owner` currently holds an active override on `entity_id`.",
+        example: "if has_lease(world, \"kitchen.lights\", \"web:user\"):",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "room_entities",
+        signature: "room_entities(world, room_id) -> list[str]",
+        summary: "Return the sorted list of entity IDs declared in `room_id`.",
+        example: "for eid in room_entities(world, \"living_room\"):",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "param",
+        signature: "param(world, key, default)",
+        summary: "Read a typed parameter from `[params]` in `domusd.toml`, falling back to `default`.",
+        example: "hours = param(world, \"grow_light_daily_hours\", 10.0)",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "duration",
+        signature: "duration(seconds=0, minutes=0, hours=0) -> int",
+        summary: "Convert seconds/minutes/hours into integer seconds (for `clock[\"now\"]` arithmetic).",
+        example: "half = duration(hours=hours / 2.0)",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "alert",
+        signature: "alert(title, message, severity=\"warning\")",
+        summary: "Emit an alert event into the kernel event log.",
+        example: "alert(\"Door open\", \"Front door open for 15 minutes\", severity=\"info\")",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "page",
+        signature: "page(title, sections)",
+        summary: "Root return value of `def dashboard(world):` containing ordered sections/cards.",
+        example: "page(\"Home\", [card(\"Living Room\", [dimmer(\"living_room.ceiling\")])])",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "card",
+        signature: "card(title, widgets)",
+        summary: "Render a titled card panel of device rows on the dashboard grid.",
+        example: "card(\"Living Room\", [dimmer(\"living_room.lamp\"), toggle(\"living_room.fan\")])",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "section",
+        signature: "section(title, widgets, layout=None)",
+        summary: "Group widgets into a section (`layout=\"card\"` or `layout=\"header\"`).",
+        example: "section(\"Scenes\", [scene_button(\"Evening\", \"evening\")])",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "toggle",
+        signature: "toggle(entity_id, label=None)",
+        summary: "Render a switchable device row with live reported state and toggle control.",
+        example: "toggle(\"kitchen.under_cabinet\", label=\"Under-cabinet\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "dimmer",
+        signature: "dimmer(entity_id, label=None)",
+        summary: "Render a dimmable light row with brightness slider and power toggle.",
+        example: "dimmer(\"living_room.ceiling\", label=\"Ceiling lights\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "scene_button",
+        signature: "scene_button(label, scene)",
+        summary: "Render a one-tap scene pill in the Home header bar.",
+        example: "scene_button(\"Evening\", \"evening\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "metric_card",
+        signature: "metric_card(entity_id, metrics, label=None)",
+        summary: "Render live sensor readings (e.g. `[\"co2_ppm\", \"temp_c\", \"humidity_pct\"]`).",
+        example: "metric_card(\"living_room.air\", [\"co2_ppm\", \"temp_c\"])",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "media_card",
+        signature: "media_card(entity_id, label=None)",
+        summary: "Render a speaker / TV media player row with playback control.",
+        example: "media_card(\"living_room.speaker\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "climate_card",
+        signature: "climate_card(entity_id, label=None)",
+        summary: "Render a thermostat / AC row showing current and target temperature.",
+        example: "climate_card(\"bedroom.thermostat\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "room_card",
+        signature: "room_card(room_id, title, entity_ids)",
+        summary: "Render a room card containing the listed entity IDs.",
+        example: "room_card(\"office\", \"Office\", room_entities(world, \"office\"))",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "status_badge",
+        signature: "status_badge(label, entity_id)",
+        summary: "Render a compact read-only sensor/contact status row.",
+        example: "status_badge(\"Front Door\", \"entry.front_door\")",
+        is_dashboard: true,
+    },
+];
+
+pub(super) const CLOCK_KEYS: &[(&str, &str)] = &[
+    ("now", "Current UTC Unix timestamp in seconds (`int`)."),
+    ("iso", "Current UTC timestamp in RFC 3339 format (`str`)."),
+    ("year", "Current UTC year (`int`)."),
+    ("month", "Current UTC month 1..12 (`int`)."),
+    ("day", "Current UTC day of month 1..31 (`int`)."),
+    ("hour", "Current UTC hour 0..23 (`int`)."),
+    ("minute", "Current UTC minute 0..59 (`int`)."),
+    ("weekday", "Day of week, 0 = Monday .. 6 = Sunday (`int`)."),
+    (
+        "solar_noon",
+        "Nearest solar noon Unix timestamp in seconds (`int`).",
+    ),
+    (
+        "sunrise",
+        "Nearest sunrise Unix timestamp in seconds (`int | None`).",
+    ),
+    (
+        "sunset",
+        "Nearest sunset Unix timestamp in seconds (`int | None`).",
+    ),
+];
+
+pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
+    ("name", "Human-readable display name (`string`)."),
+    (
+        "temperature_unit",
+        "Display temperature unit: `\"F\"` or `\"C\"` (default `\"C\"`).",
+    ),
+    (
+        "git_mode",
+        "Declarative config Git mode: `\"embedded\"`, `\"remote\"`, or `\"readonly\"`.",
+    ),
+    (
+        "latitude",
+        "Home latitude in decimal degrees for solar sunrise/sunset/noon calculations.",
+    ),
+    (
+        "longitude",
+        "Home longitude in decimal degrees for solar sunrise/sunset/noon calculations.",
+    ),
+    (
+        "timezone",
+        "IANA timezone name (e.g. `\"America/Los_Angeles\"`).",
+    ),
+    (
+        "read_only",
+        "Shadow mode: when `true`, driver observes state without sending hardware commands.",
+    ),
+    ("room", "Room ID declared under `[rooms.<id>]`."),
+    (
+        "tags",
+        "Optional list of string tags for grouping or Starlark queries.",
+    ),
+    (
+        "matter_expose",
+        "When `true`, expose this entity over the local Matter bridge.",
+    ),
+    (
+        "driver",
+        "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, or `webos`.",
+    ),
+    (
+        "device",
+        "Driver-specific external device ID (e.g. HA entity ID, LIFX MAC, Sonos speaker ID).",
+    ),
+    (
+        "poll_interval_secs",
+        "Polling interval in seconds for LAN polling drivers (minimum 10s for LIFX).",
+    ),
+    (
+        "hosts",
+        "Explicit LAN IPv4 addresses to poll directly via unicast.",
+    ),
+    (
+        "broadcast",
+        "Subnet broadcast IPv4 address for LAN discovery (default `255.255.255.255`).",
+    ),
+    (
+        "url",
+        "Base HTTP/WebSocket URL for the bridge (e.g. `http://192.168.1.10:8123`).",
+    ),
+    (
+        "token_file",
+        "Path to a mounted secret file containing the bridge API token.",
+    ),
+    (
+        "token_env",
+        "Environment variable name containing the bridge API token.",
+    ),
+    (
+        "automation_modes",
+        "Map of automation stem name -> `\"enforce\"` or `\"shadow\"`.",
+    ),
+    ("members", "List of entity IDs belonging to this group."),
+];
+
+pub(super) const KNOWN_DRIVERS: &[(&str, &str)] = &[
+    (
+        "home_assistant",
+        "Home Assistant WebSocket & service pass-through bridge",
+    ),
+    ("lifx", "Native LIFX LAN UDP bulb driver"),
+    ("sonos", "Native Sonos UPnP SOAP speaker driver"),
+    ("awair", "Native Awair Element Local API air-quality sensor"),
+    ("zigbee2mqtt", "Zigbee2MQTT MQTT bridge driver"),
+    ("esphome", "ESPHome local HTTP driver"),
+    ("lutron_leap", "Lutron Caséta LEAP TLS driver"),
+    ("webos", "LG webOS TV LAN driver"),
+];
+
+pub(super) const METRIC_NAMES: &[(&str, &str)] = &[
+    ("co2_ppm", "Carbon dioxide concentration (ppm)"),
+    (
+        "temp_c",
+        "Temperature (normalized in °C, rendered in configured unit)",
+    ),
+    ("humidity_pct", "Relative humidity (%)"),
+    ("pm25_ugm3", "Fine particulate matter PM2.5 (µg/m³)"),
+    ("voc_ppb", "Volatile organic compounds (ppb)"),
+    ("lux", "Ambient illuminance (lx)"),
+    ("power_w", "Active electrical power (W)"),
+];

@@ -1,0 +1,305 @@
+mod agent;
+mod auth;
+mod config;
+mod entities;
+mod error;
+mod users;
+
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::middleware;
+use axum::routing::{delete, get, patch, post};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+use crate::runtime::KernelRuntime;
+
+pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router {
+    // Accessible by any authenticated role (guest, member, admin).
+    let guest_routes = Router::new()
+        .route("/auth/me", get(auth::get_auth_me))
+        .route("/entities", get(entities::list_entities))
+        .route("/entities/{id}", get(entities::get_entity))
+        .route("/entities/{id}/explain", get(entities::explain_entity))
+        .route("/entities/{id}/leases", post(entities::acquire_lease))
+        .route(
+            "/entities/{id}/leases/{owner}",
+            delete(entities::release_lease),
+        )
+        .route("/scenes/{id}/activate", post(entities::activate_scene))
+        .route("/dashboards", get(entities::list_dashboards))
+        .route("/ws", get(entities::ws_handler));
+
+    // Accessible by member and admin roles (`PUT /config/file` additionally requires admin).
+    let member_routes = Router::new()
+        .route("/automations", get(entities::list_automations))
+        .route("/discovery", get(config::list_discovery))
+        .route("/discovery/draft", post(config::draft_discovery_entity))
+        .route("/drivers", get(entities::list_drivers))
+        .route("/events", get(entities::list_events))
+        .route("/traces", get(entities::list_traces))
+        .route(
+            "/metrics/{entity_id}/{metric_name}",
+            get(entities::query_metrics),
+        )
+        .route("/config/files", get(config::list_config_files))
+        .route(
+            "/config/file",
+            get(config::read_config_file).put(config::write_config_file),
+        )
+        .route(
+            "/config/commit-message",
+            post(config::suggest_commit_message),
+        )
+        .route("/config/diff", get(config::get_config_diff))
+        .route("/config/history", get(config::config_history))
+        .route("/lsp", get(entities::lsp_ws_handler))
+        .route("/agent/status", get(agent::get_agent_status))
+        .route("/agent/models", get(agent::list_agent_models))
+        .route(
+            "/agent/sessions",
+            get(agent::list_agent_sessions).post(agent::create_agent_session),
+        )
+        .route(
+            "/agent/sessions/{id}",
+            get(agent::get_agent_session)
+                .patch(agent::rename_agent_session)
+                .delete(agent::delete_agent_session),
+        )
+        .route(
+            "/agent/sessions/{id}/messages",
+            post(agent::send_agent_message).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/agent/sessions/{id}/cancel", post(agent::cancel_agent_run))
+        .route(
+            "/agent/sessions/{id}/stream",
+            get(agent::stream_agent_session),
+        )
+        .route("/agent/triage", post(agent::run_agent_triage))
+        .route("/matter/status", get(entities::get_matter_status))
+        .layer(middleware::from_fn(auth::require_member_middleware));
+
+    // Accessible by admin role only.
+    let admin_routes = Router::new()
+        .route("/config/reload", post(config::reload_config))
+        .route("/config/rollback", post(config::rollback_config))
+        .route("/users", get(users::list_users).post(users::create_user))
+        .route(
+            "/users/{id}",
+            patch(users::update_user).delete(users::delete_user),
+        )
+        .route(
+            "/api-keys",
+            get(users::list_api_keys).post(users::create_api_key),
+        )
+        .route("/api-keys/{id}", delete(users::revoke_api_key))
+        .layer(middleware::from_fn(auth::require_admin_middleware));
+
+    let protected_api = Router::new()
+        .merge(guest_routes)
+        .merge(member_routes)
+        .merge(admin_routes)
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            auth::auth_middleware,
+        ));
+
+    // Health and OIDC auth routes live outside auth middleware.
+    let api = Router::new()
+        .route("/health", get(entities::get_health))
+        .route("/auth/status", get(auth::get_auth_status))
+        .route("/auth/oidc/login", get(auth::oidc_login))
+        .route("/auth/oidc/callback", get(auth::oidc_callback))
+        .route(
+            "/auth/logout",
+            get(auth::auth_logout).post(auth::auth_logout),
+        )
+        .merge(protected_api);
+
+    let mut app = Router::new()
+        .nest("/api/v1", api)
+        .route("/metrics", get(entities::prometheus_metrics))
+        .layer(TraceLayer::new_for_http())
+        .with_state(runtime);
+
+    if let Some(dir) = web_dir
+        && dir.is_dir()
+    {
+        let index = dir.join("index.html");
+        let service = ServeDir::new(&dir).not_found_service(ServeFile::new(index));
+        app = app.fallback_service(service);
+    }
+
+    app
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use domus_matter::MatterBridgeConfig;
+    use domus_store::{Store, UserRole};
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn test_app() -> (Router, Store, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("domusd-api-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("domusd.toml"),
+            "name = \"Test Home\"\ngit_mode = \"readonly\"\n",
+        )
+        .unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let prom = PrometheusBuilder::new().build_recorder().handle();
+        let rt = KernelRuntime::boot(
+            dir.clone(),
+            store.clone(),
+            prom,
+            Some("bootstrap-secret".to_string()),
+            HashSet::new(),
+            Vec::new(),
+            None,
+            None,
+            MatterBridgeConfig {
+                enabled: false,
+                ..MatterBridgeConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        (build_router(rt, None), store, dir)
+    }
+
+    async fn status(app: &Router, method: Method, uri: &str, token: Option<&str>) -> StatusCode {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(t) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let body = if uri == "/api/v1/config/file" {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(r#"{"path":"domusd.toml","content":"name = \"x\"\n"}"#)
+        } else {
+            Body::empty()
+        };
+        app.clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn route_group_rbac_and_api_key_lifecycle() {
+        let (app, store, dir) = test_app().await;
+
+        let guest = store
+            .create_api_key("Guest Tablet", UserRole::Guest, "admin", None)
+            .await
+            .unwrap();
+        let member = store
+            .create_api_key("External Agent", UserRole::Member, "admin", None)
+            .await
+            .unwrap();
+        let admin = store
+            .create_api_key("Ops CLI", UserRole::Admin, "admin", None)
+            .await
+            .unwrap();
+
+        // Public health works without auth; protected routes reject unauth or invalid keys.
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/health", None).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/entities", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/entities", Some("domus_bogus")).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Guest: entities ok, drivers & admin routes forbidden.
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/auth/me", Some(&guest.token)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/entities", Some(&guest.token)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/drivers", Some(&guest.token)).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/users", Some(&guest.token)).await,
+            StatusCode::FORBIDDEN
+        );
+
+        // Member: drivers & config read ok, config write & api-keys forbidden.
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/drivers", Some(&member.token)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::GET,
+                "/api/v1/config/files",
+                Some(&member.token)
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::PUT,
+                "/api/v1/config/file",
+                Some(&member.token)
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/api-keys", Some(&member.token)).await,
+            StatusCode::FORBIDDEN
+        );
+
+        // Admin API key & bootstrap token: admin routes ok.
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/api-keys", Some(&admin.token)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/users", Some("bootstrap-secret")).await,
+            StatusCode::OK
+        );
+
+        // Revoking member key immediately invalidates it.
+        assert_eq!(
+            status(
+                &app,
+                Method::DELETE,
+                &format!("/api/v1/api-keys/{}", member.key.id),
+                Some(&admin.token)
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/drivers", Some(&member.token)).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
