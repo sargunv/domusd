@@ -4,19 +4,24 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use domus_core::{
     DiscoveredDevice, DriverHealth, EntityView, ExplainReport, KernelEvent, TraceSpan, TraitValue,
 };
 use domus_store::{AgentMessageRecord, AgentToolCallRecord};
+use futures_util::StreamExt;
 use rig_agent::AgentBuilder;
+use rig_agent::agent::MultiTurnStreamItem;
 use rig_core::message::Message;
 use rig_core::providers::openai::OpenAIConfig;
+use rig_core::streaming::{Item, StreamEvent};
 use rig_core::tool::{Tool, ToolContext};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -561,9 +566,77 @@ fn build_preamble(autonomy: AgentAutonomy) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveToolStatus {
+    Running,
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveToolCall {
+    pub id: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub status: ActiveToolStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveAgentRun {
+    pub session_id: Uuid,
+    pub started_at: DateTime<Utc>,
+    pub thinking: String,
+    pub text: String,
+    pub tool_calls: Vec<ActiveToolCall>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentStreamEvent {
+    Snapshot {
+        running: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        active_run: Option<ActiveAgentRun>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_error: Option<String>,
+    },
+    RunStarted {
+        session_id: Uuid,
+        started_at: DateTime<Utc>,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    ToolCallStarted {
+        id: String,
+        tool: String,
+        arguments: Value,
+    },
+    ToolCallFinished {
+        id: String,
+        tool: String,
+        ok: bool,
+        result: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    RunCompleted {
+        message: AgentMessageRecord,
+    },
+    RunFailed {
+        error: String,
+    },
+    RunCancelled,
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentTurnOutput {
     pub reply: String,
+    pub thinking: String,
     pub tool_calls: Vec<AgentToolCallRecord>,
 }
 
@@ -575,6 +648,19 @@ pub async fn run_agent_turn(
     prior_messages: &[AgentMessageRecord],
     user_prompt: &str,
 ) -> Result<AgentTurnOutput> {
+    run_agent_turn_stream(cfg, backend, prior_messages, user_prompt, |_| {}).await
+}
+
+pub async fn run_agent_turn_stream<F>(
+    cfg: &AgentConfig,
+    backend: Arc<dyn KernelBackend>,
+    prior_messages: &[AgentMessageRecord],
+    user_prompt: &str,
+    mut on_event: F,
+) -> Result<AgentTurnOutput>
+where
+    F: FnMut(AgentStreamEvent) + Send,
+{
     let client = OpenAIConfig::new(cfg.api_key.clone())
         .with_base_url(cfg.base_url.clone())
         .client();
@@ -647,15 +733,90 @@ pub async fn run_agent_turn(
         })
         .collect();
 
-    let resp = agent
+    let mut stream = agent
         .prompt(user_prompt)
         .history(history)
         .max_turns(cfg.max_turns)
-        .await?;
+        .stream();
+
+    let mut thinking = String::new();
+    let mut reply = String::new();
+    let mut need_thinking_sep = false;
+
+    while let Some(item) = stream.next().await {
+        match item? {
+            MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning {
+                text,
+                ..
+            })) => {
+                if !text.is_empty() {
+                    if need_thinking_sep && !thinking.is_empty() {
+                        thinking.push_str("\n\n");
+                        on_event(AgentStreamEvent::ThinkingDelta {
+                            text: "\n\n".to_string(),
+                        });
+                    }
+                    need_thinking_sep = false;
+                    thinking.push_str(&text);
+                    on_event(AgentStreamEvent::ThinkingDelta { text });
+                }
+            }
+            MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
+                text,
+                ..
+            })) => {
+                if !text.is_empty() {
+                    reply.push_str(&text);
+                    on_event(AgentStreamEvent::TextDelta { text });
+                }
+            }
+            MultiTurnStreamItem::ToolExecutionStarted { tool_call } => {
+                if !thinking.is_empty() {
+                    need_thinking_sep = true;
+                }
+                on_event(AgentStreamEvent::ToolCallStarted {
+                    id: tool_call.id.to_string(),
+                    tool: tool_call.function.name.to_string(),
+                    arguments: Value::Object(tool_call.function.arguments.clone()),
+                });
+            }
+            MultiTurnStreamItem::ToolResultItem { tool_result, .. } => {
+                let text = tool_result
+                    .content
+                    .iter()
+                    .map(|c| c.to_text("[image]"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let preview = truncate_str(&text, 4000);
+                on_event(AgentStreamEvent::ToolCallFinished {
+                    id: tool_result.call.to_string(),
+                    tool: tool_result.name.to_string(),
+                    ok: !tool_result.is_error,
+                    result: preview,
+                });
+            }
+            MultiTurnStreamItem::FinalResponse(resp) => {
+                let final_text = resp.output().to_string();
+                if !final_text.is_empty() {
+                    if reply.is_empty() {
+                        on_event(AgentStreamEvent::TextDelta {
+                            text: final_text.clone(),
+                        });
+                    }
+                    // Use the final turn's authoritative output as the persisted
+                    // assistant reply rather than concatenating interim drafts
+                    // emitted before tool calls.
+                    reply = final_text;
+                }
+            }
+            _ => {}
+        }
+    }
 
     let tool_calls = rec.take().await;
     Ok(AgentTurnOutput {
-        reply: resp.output().to_string(),
+        reply,
+        thinking,
         tool_calls,
     })
 }

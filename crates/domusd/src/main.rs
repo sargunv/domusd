@@ -1,6 +1,8 @@
 mod agent_backend;
+mod agent_runs;
 mod api;
 mod config_git;
+mod oidc;
 mod runtime;
 
 use std::collections::HashSet;
@@ -10,12 +12,14 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Parser;
 use domus_agent::{AgentAutonomy, AgentConfig};
+use domus_matter::{DEFAULT_MATTER_PORT, MatterBridgeConfig};
 use domus_store::Store;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use crate::api::build_router;
+use crate::oidc::{OidcAuth, OidcConfig};
 use crate::runtime::KernelRuntime;
 
 #[derive(Debug, Parser)]
@@ -70,6 +74,46 @@ struct Args {
     /// Maximum multi-turn tool calls per agent prompt.
     #[arg(long, env = "DOMUSD_AGENT_MAX_TURNS", default_value_t = 12)]
     agent_max_turns: usize,
+
+    /// Optional OIDC issuer URL (enables native OIDC login, e.g. Authelia).
+    #[arg(long, env = "DOMUSD_OIDC_ISSUER")]
+    oidc_issuer: Option<String>,
+
+    /// OIDC client ID.
+    #[arg(long, env = "DOMUSD_OIDC_CLIENT_ID")]
+    oidc_client_id: Option<String>,
+
+    /// OIDC client secret.
+    #[arg(long, env = "DOMUSD_OIDC_CLIENT_SECRET")]
+    oidc_client_secret: Option<String>,
+
+    /// External public URL for OIDC redirects (e.g. https://domusd.example.com).
+    #[arg(long, env = "DOMUSD_PUBLIC_URL")]
+    public_url: Option<String>,
+
+    /// Secret key for signing OIDC session cookies (32+ bytes recommended).
+    #[arg(long, env = "DOMUSD_SESSION_SECRET")]
+    session_secret: Option<String>,
+
+    /// Set Secure attribute on auth cookies (disable only for local HTTP dev).
+    #[arg(long, env = "DOMUSD_SECURE_COOKIES", default_value_t = true)]
+    secure_cookies: bool,
+
+    /// Enable embedded Rust Matter bridge (rs-matter) for local LAN voice control.
+    #[arg(long, env = "DOMUSD_MATTER_ENABLED", default_value_t = false)]
+    matter_enabled: bool,
+
+    /// Matter bridge UDP port.
+    #[arg(long, env = "DOMUSD_MATTER_PORT", default_value_t = DEFAULT_MATTER_PORT)]
+    matter_port: u16,
+
+    /// 12-bit Matter commissioning discriminator (0..=4095).
+    #[arg(long, env = "DOMUSD_MATTER_DISCRIMINATOR", default_value_t = 3840)]
+    matter_discriminator: u16,
+
+    /// 27-bit Matter setup passcode.
+    #[arg(long, env = "DOMUSD_MATTER_PASSCODE", default_value_t = 2020_2021)]
+    matter_passcode: u32,
 }
 
 #[tokio::main]
@@ -105,6 +149,50 @@ async fn main() -> Result<()> {
         _ => None,
     };
 
+    let oidc_auth = if let Some(issuer) = args.oidc_issuer.filter(|s| !s.trim().is_empty()) {
+        let client_id = args
+            .oidc_client_id
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("DOMUSD_OIDC_CLIENT_ID is required when DOMUSD_OIDC_ISSUER is set")
+            })?;
+        let client_secret = args
+            .oidc_client_secret
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "DOMUSD_OIDC_CLIENT_SECRET is required when DOMUSD_OIDC_ISSUER is set"
+                )
+            })?;
+        let public_url = args
+            .public_url
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("DOMUSD_PUBLIC_URL is required when DOMUSD_OIDC_ISSUER is set")
+            })?;
+        Some(OidcAuth::new(OidcConfig {
+            issuer,
+            client_id,
+            client_secret,
+            public_url,
+            secure_cookies: args.secure_cookies,
+            session_secret: args
+                .session_secret
+                .map(String::into_bytes)
+                .unwrap_or_default(),
+        })?)
+    } else {
+        None
+    };
+
+    let matter_config = MatterBridgeConfig {
+        enabled: args.matter_enabled,
+        port: args.matter_port,
+        discriminator: args.matter_discriminator,
+        passcode: args.matter_passcode,
+        ..Default::default()
+    };
+
     let runtime = KernelRuntime::boot(
         args.config.clone(),
         store,
@@ -112,6 +200,8 @@ async fn main() -> Result<()> {
         args.api_token.clone(),
         trusted,
         agent_config,
+        oidc_auth,
+        matter_config,
     )
     .await?;
 

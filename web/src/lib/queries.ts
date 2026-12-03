@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 
 import { api, unwrap } from "./api";
+import { getLiveStatus } from "./live";
 
 export const keys = {
   health: ["health"] as const,
@@ -15,6 +16,7 @@ export const keys = {
   metrics: (entityId: string, metric: string) =>
     ["metrics", entityId, metric] as const,
   configHistory: ["config", "history"] as const,
+  agent: ["agent"] as const,
   agentStatus: ["agent", "status"] as const,
   agentSessions: ["agent", "sessions"] as const,
   agentSession: (id: string) => ["agent", "sessions", id] as const,
@@ -115,10 +117,23 @@ export const agentStatusQuery = queryOptions({
   staleTime: 60_000,
 });
 
+/** How often to recheck agent sessions while a run is in flight. */
+const RUNNING_POLL_MS = 4_000;
+
+/** The app-wide default: poll only while the kernel's event stream is down. */
+function idlePoll(): number | false {
+  return getLiveStatus() === "open" ? false : 15_000;
+}
+
 export const agentSessionsQuery = queryOptions({
   queryKey: keys.agentSessions,
   queryFn: ({ signal }) =>
     unwrap(api.GET("/api/v1/agent/sessions", { signal })),
+  // Runs finish server-side, possibly in another tab; watch for that.
+  refetchInterval: (query) =>
+    query.state.data?.sessions.some((session) => session.running) === true
+      ? RUNNING_POLL_MS
+      : idlePoll(),
 });
 
 export const agentSessionQuery = (id: string) =>
@@ -131,4 +146,7 @@ export const agentSessionQuery = (id: string) =>
           signal,
         }),
       ),
+    // The run streams over SSE; this is the backstop if the stream drops.
+    refetchInterval: (query) =>
+      query.state.data?.running === true ? RUNNING_POLL_MS : idlePoll(),
   });

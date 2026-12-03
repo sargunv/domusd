@@ -34,7 +34,10 @@ export type AgentMessage = Schemas["AgentMessage"];
 export type AgentToolCallRecord = Schemas["AgentToolCallRecord"];
 export type AgentSessionSummary = Schemas["AgentSessionSummary"];
 export type AgentSessionDetail = Schemas["AgentSessionDetail"];
-export type AgentTurnResponse = Schemas["AgentTurnResponse"];
+export type AgentRunAcceptedResponse = Schemas["AgentRunAcceptedResponse"];
+export type ActiveAgentRun = Schemas["ActiveAgentRun"];
+export type ActiveToolCall = Schemas["ActiveToolCall"];
+export type ActiveToolStatus = Schemas["ActiveToolStatus"];
 
 export const api = createClient<paths>({ baseUrl: "/" });
 

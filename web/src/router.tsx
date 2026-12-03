@@ -3,6 +3,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
 } from "@tanstack/react-router";
 
 import { Shell } from "./components/shell";
@@ -15,7 +16,7 @@ import {
   entityQuery,
   explainQuery,
 } from "./lib/queries";
-import { AgentRoute, validateAgentSearch } from "./routes/agent";
+import { validateAgentSearch } from "./routes/agent-search";
 import { DashboardRoute } from "./routes/dashboard";
 import { EntitiesRoute, validateEntitiesSearch } from "./routes/entities";
 import { EntityRoute } from "./routes/entity";
@@ -77,7 +78,8 @@ const agentRoute = createRoute({
       void context.queryClient.prefetchQuery(agentSessionQuery(deps.session));
     }
   },
-  component: AgentRoute,
+  // The agent page carries the Markdown renderer; load it on first visit.
+  component: lazyRouteComponent(() => import("./routes/agent"), "AgentRoute"),
 });
 
 const routeTree = rootRoute.addChildren([

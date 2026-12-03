@@ -4,15 +4,18 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 
+import { withMessage } from "./agent-stream";
 import {
   api,
   errorMessage,
   unwrap,
   type AcquireLeaseRequest,
+  type AgentRunAcceptedResponse,
+  type AgentSessionDetail,
   type LeasePriority,
   type MutationResponse,
 } from "./api";
-import { agentSessionQuery, keys } from "./queries";
+import { keys } from "./queries";
 import { toast } from "./toast";
 
 /** The lease owner this console acquires and releases leases as. */
@@ -203,28 +206,42 @@ function titleFrom(prompt: string): string {
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
 }
 
-/** Refetches a session's thread and the session list, even if not on screen. */
-async function refreshSession(queryClient: QueryClient, sessionId: string) {
-  await Promise.all([
-    queryClient.fetchQuery({ ...agentSessionQuery(sessionId), staleTime: 0 }),
-    queryClient.invalidateQueries({
-      queryKey: keys.agentSessions,
-      refetchType: "all",
-    }),
-  ]);
+/** Marks a cached session as running with the prompt that started it. */
+function markRunning(
+  queryClient: QueryClient,
+  accepted: AgentRunAcceptedResponse,
+) {
+  const key = keys.agentSession(accepted.session_id);
+  const cached = queryClient.getQueryData<AgentSessionDetail>(key);
+  if (cached === undefined) {
+    void queryClient.invalidateQueries({ queryKey: key });
+  } else {
+    queryClient.setQueryData<AgentSessionDetail>(key, {
+      ...withMessage(cached, accepted.user_message),
+      running: accepted.running,
+      active_run: null,
+      last_error: null,
+    });
+  }
+  void queryClient.invalidateQueries({ queryKey: keys.agentSessions });
 }
 
+export type SendAgentMessageInput = {
+  sessionId: string | null;
+  content: string;
+  /** Called as soon as a new session exists, before the run starts. */
+  onSession?: (sessionId: string) => void;
+};
+
 /**
- * Sends a prompt to the built-in agent, creating a session first when
- * `sessionId` is null. Resolves to the agent's turn.
+ * Starts an agent run, creating a session first when `sessionId` is null.
+ * Resolves once the kernel accepts the run; follow it with
+ * `useAgentRunStream`.
  */
 export function useSendAgentMessage() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: {
-      sessionId: string | null;
-      content: string;
-    }) => {
+    mutationFn: async (input: SendAgentMessageInput) => {
       let sessionId = input.sessionId;
       if (sessionId === null) {
         const session = await unwrap(
@@ -233,58 +250,72 @@ export function useSendAgentMessage() {
           }),
         );
         sessionId = session.id;
+        queryClient.setQueryData(keys.agentSession(session.id), session);
+        void queryClient.invalidateQueries({ queryKey: keys.agentSessions });
+        input.onSession?.(session.id);
       }
-      const turn = await unwrap(
+      // Don't let an older read of the session land after the run starts.
+      await queryClient.cancelQueries({
+        queryKey: keys.agentSession(sessionId),
+      });
+      return unwrap(
         api.POST("/api/v1/agent/sessions/{id}/messages", {
           params: { path: { id: sessionId } },
           body: { content: input.content },
         }),
       );
-      await refreshSession(queryClient, turn.session_id);
-      return turn;
     },
+    onSuccess: (accepted) => markRunning(queryClient, accepted),
     onError: (error) => {
       toast({
         tone: "fault",
-        title: "The agent couldn't answer",
+        title: "Couldn't reach the agent",
         body: errorMessage(error),
       });
-    },
-    // The agent may have acted on devices, so refresh everything.
-    onSettled: () => {
-      void queryClient.invalidateQueries();
     },
   });
 }
 
+/** Starts a triage run in a new session. */
 export function useRunTriage() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async () => {
-      const turn = await unwrap(api.POST("/api/v1/agent/triage"));
-      await refreshSession(queryClient, turn.session_id);
-      return turn;
-    },
-    onSuccess: (turn) => {
-      const failed = turn.tool_calls.filter((call) => !call.ok).length;
+    mutationFn: () => unwrap(api.POST("/api/v1/agent/triage")),
+    onSuccess: (accepted) => markRunning(queryClient, accepted),
+    onError: (error) => {
       toast({
-        tone: "ok",
-        title: "Triage finished",
-        body:
-          failed > 0
-            ? `${turn.tool_calls.length} checks run, ${failed} failed.`
-            : `${turn.tool_calls.length} checks run.`,
+        tone: "fault",
+        title: "Couldn't start a triage",
+        body: errorMessage(error),
       });
+    },
+  });
+}
+
+/** Stops a session's run. The stream reports when it has stopped. */
+export function useCancelAgentRun() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionId: string) =>
+      unwrap(
+        api.POST("/api/v1/agent/sessions/{id}/cancel", {
+          params: { path: { id: sessionId } },
+        }),
+      ),
+    onSuccess: (result, sessionId) => {
+      if (!result.cancelled) {
+        // Nothing was running; the run must have just ended.
+        void queryClient.invalidateQueries({
+          queryKey: keys.agentSession(sessionId),
+        });
+      }
     },
     onError: (error) => {
       toast({
         tone: "fault",
-        title: "Triage didn't finish",
+        title: "Couldn't stop the agent",
         body: errorMessage(error),
       });
-    },
-    onSettled: () => {
-      void queryClient.invalidateQueries();
     },
   });
 }

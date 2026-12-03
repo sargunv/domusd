@@ -12,6 +12,7 @@ anyhow.workspace = true
 chrono.workspace = true
 domus-core.workspace = true
 domus-store.workspace = true
+futures-util.workspace = true
 rig-agent.workspace = true
 rig-core.workspace = true
 schemars.workspace = true

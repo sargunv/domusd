@@ -32,6 +32,26 @@ export default defineConfig(({ mode }) => {
               },
               { name: "tanstack", test: /node_modules[\\/]@tanstack[\\/]/ },
               { name: "radix", test: /node_modules[\\/]@radix-ui[\\/]/ },
+              {
+                // Vite's preload helper, kept out of the lazy Markdown chunks
+                // so the entry doesn't drag them in.
+                name: "preload",
+                test: /preload-helper/,
+              },
+              {
+                // Streamdown renders agent Markdown; its parser stack is
+                // split so no single chunk grows past the size budget.
+                name: "markdown-html",
+                test: /node_modules[\\/](parse5|entities|rehype-raw|hast-util-raw|hast-util-from-parse5|hast-util-to-parse5|character-entities[\w-]*|property-information|web-namespaces|zwitch)[\\/]/,
+              },
+              {
+                name: "markdown-syntax",
+                test: /node_modules[\\/](unified|remark-[\w-]+|rehype-[\w-]+|micromark[\w-]*|mdast-[\w-]+|hast-[\w-]+|hastscript|unist-[\w-]+|vfile[\w-]*|decode-named-character-reference|html-url-attributes)[\\/]/,
+              },
+              {
+                name: "markdown",
+                test: /node_modules[\\/](streamdown|marked|remend|tailwind-merge)[\\/]/,
+              },
             ],
           },
         },

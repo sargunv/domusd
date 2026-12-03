@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Streamdown renders agent Markdown with its own Tailwind classes. */
+@source "../node_modules/streamdown/dist/*.js";
+
 /*
  * domusd console: a wall-mounted switch plate rendered in the browser.
  * Plates hold controls; controls are raised caps or recessed wells; a lit
@@ -79,6 +82,16 @@
   --color-fault: var(--fault);
   --color-steel: var(--steel);
   --color-violet: var(--violet);
+
+  /* The shadcn-style tokens Streamdown's renderers use, mapped onto the plate. */
+  --color-background: var(--cap);
+  --color-foreground: var(--ink);
+  --color-muted: var(--well);
+  --color-muted-foreground: var(--ink-3);
+  --color-border: var(--rule);
+  --color-sidebar: var(--well);
+  --color-primary: var(--signal);
+  --color-primary-foreground: var(--cap);
 }
 
 @layer base {
@@ -190,6 +203,156 @@
   animation: converge 1.4s ease-in-out infinite;
 }
 
+@keyframes shimmer-text {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* Text with a light sweeping across it while the agent is working. */
+.shimmer {
+  background: linear-gradient(
+      90deg,
+      var(--ink-3) 0%,
+      var(--ink-3) 35%,
+      var(--ink) 50%,
+      var(--ink-3) 65%,
+      var(--ink-3) 100%
+    )
+    0 0 / 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-text 2.2s linear infinite;
+}
+
+@keyframes disclose-down {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--radix-collapsible-content-height);
+    opacity: 1;
+  }
+}
+
+@keyframes disclose-up {
+  from {
+    height: var(--radix-collapsible-content-height);
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+/* Radix Collapsible content that slides open and shut. */
+.disclose {
+  overflow: hidden;
+}
+
+.disclose[data-state="open"] {
+  animation: disclose-down 180ms ease-out;
+}
+
+.disclose[data-state="closed"] {
+  animation: disclose-up 140ms ease-in;
+}
+
+/*
+ * Agent Markdown. Streamdown supplies the structure; these rules set it in
+ * the console's type and spacing.
+ */
+.ai-markdown {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+
+  & > :first-child {
+    margin-top: 0;
+  }
+
+  & > :last-child {
+    margin-bottom: 0;
+  }
+
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--font-display);
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--ink);
+  }
+
+  & [data-streamdown="link"] {
+    color: var(--signal);
+    font-weight: 500;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  & [data-streamdown="inline-code"] {
+    border-radius: 5px;
+    padding: 0.1em 0.35em;
+    font-size: 0.86em;
+    color: var(--ink);
+    box-shadow: inset 0 1px 2px var(--shade);
+  }
+
+  & [data-streamdown="strong"] {
+    color: var(--ink);
+  }
+
+  & [data-streamdown="blockquote"] {
+    border-inline-start-color: var(--rule);
+    color: var(--ink-2);
+  }
+
+  & [data-streamdown="code-block"] {
+    border-radius: 12px;
+    box-shadow:
+      inset 0 1px 3px var(--shade),
+      inset 0 -1px 0 var(--highlight);
+  }
+
+  & [data-streamdown="code-block-body"] {
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  & [data-streamdown="table-wrapper"] {
+    border-radius: 12px;
+  }
+
+  & [data-streamdown="table-header-cell"] {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  &
+    :is([data-streamdown="unordered-list"], [data-streamdown="ordered-list"])
+    li::marker {
+    color: var(--ink-3);
+  }
+}
+
+/* Smaller, quieter Markdown for the agent's reasoning. */
+.ai-markdown-muted {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--ink-2);
+
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 0.875rem;
+    color: var(--ink-2);
+  }
+}
+
 .skeleton {
   background: linear-gradient(
     90deg,
@@ -203,8 +366,15 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-converge,
-  .skeleton {
+  .skeleton,
+  .disclose[data-state] {
     animation: none;
+  }
+
+  .shimmer {
+    animation: none;
+    color: var(--ink-2);
+    background: none;
   }
 
   .cap {

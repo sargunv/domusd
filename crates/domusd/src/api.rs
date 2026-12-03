@@ -1,18 +1,21 @@
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use domus_agent::{AgentAutonomy, KernelBackend, TRIAGE_PROMPT, run_agent_turn};
+use domus_agent::{AgentAutonomy, AgentStreamEvent, KernelBackend, TRIAGE_PROMPT};
 use domus_core::{LeasePriority, TraitValue};
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -78,16 +81,23 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         )
         .route("/agent/sessions/{id}", get(get_agent_session))
         .route("/agent/sessions/{id}/messages", post(send_agent_message))
+        .route("/agent/sessions/{id}/cancel", post(cancel_agent_run))
+        .route("/agent/sessions/{id}/stream", get(stream_agent_session))
         .route("/agent/triage", post(run_agent_triage))
+        .route("/matter/status", get(get_matter_status))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(
             runtime.clone(),
             auth_middleware,
         ));
 
-    // Health endpoint lives outside auth middleware for OCI/systemd probes.
+    // Health and OIDC auth routes live outside auth middleware.
     let api = Router::new()
         .route("/health", get(get_health))
+        .route("/auth/status", get(get_auth_status))
+        .route("/auth/oidc/login", get(oidc_login))
+        .route("/auth/oidc/callback", get(oidc_callback))
+        .route("/auth/logout", get(auth_logout).post(auth_logout))
         .merge(protected_api);
 
     let mut app = Router::new()
@@ -113,12 +123,14 @@ async fn auth_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    if let Some(expected) = &rt.api_token {
-        let bearer_ok = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|tok| tok == expected);
+    if rt.api_token.is_some() || rt.oidc.is_some() || !rt.trusted_proxies.is_empty() {
+        let bearer_ok = rt.api_token.as_ref().is_some_and(|expected| {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .is_some_and(|tok| tok == expected)
+        });
 
         let proxy_ok = request
             .extensions()
@@ -129,7 +141,12 @@ async fn auth_middleware(
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|u| !u.trim().is_empty());
 
-        if !bearer_ok && !proxy_ok {
+        let oidc_ok = rt
+            .oidc
+            .as_ref()
+            .is_some_and(|o| o.verify_session_headers(&headers).is_some());
+
+        if !bearer_ok && !proxy_ok && !oidc_ok {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "error": "unauthorized" })),
@@ -138,6 +155,96 @@ async fn auth_middleware(
         }
     }
     next.run(request).await
+}
+
+#[derive(Deserialize)]
+struct OidcCallbackQuery {
+    code: String,
+    state: String,
+}
+
+async fn get_auth_status(State(rt): State<KernelRuntime>, headers: HeaderMap) -> impl IntoResponse {
+    let oidc_enabled = rt.oidc.is_some();
+    let user = rt
+        .oidc
+        .as_ref()
+        .and_then(|o| o.verify_session_headers(&headers));
+    Json(serde_json::json!({
+        "oidc_enabled": oidc_enabled,
+        "authenticated": user.is_some(),
+        "user": user,
+        "login_url": if oidc_enabled { Some("/api/v1/auth/oidc/login") } else { None },
+        "logout_url": if oidc_enabled { Some("/api/v1/auth/logout") } else { None },
+    }))
+}
+
+async fn oidc_login(State(rt): State<KernelRuntime>) -> Response {
+    let Some(oidc) = &rt.oidc else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "OIDC is not configured" })),
+        )
+            .into_response();
+    };
+    match oidc.begin_login().await {
+        Ok((auth_url, tx_cookie)) => {
+            let mut resp = Redirect::temporary(&auth_url).into_response();
+            if let Ok(val) = HeaderValue::from_str(&tx_cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": format!("OIDC login failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn oidc_callback(
+    State(rt): State<KernelRuntime>,
+    headers: HeaderMap,
+    Query(q): Query<OidcCallbackQuery>,
+) -> Response {
+    let Some(oidc) = &rt.oidc else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "OIDC is not configured" })),
+        )
+            .into_response();
+    };
+    match oidc.finish_login(&q.code, &q.state, &headers).await {
+        Ok((_user, session_cookie)) => {
+            let mut resp = Redirect::temporary("/").into_response();
+            if let Ok(val) = HeaderValue::from_str(&session_cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            if let Ok(clear) = HeaderValue::from_str(&oidc.clear_cookie(crate::oidc::TX_COOKIE)) {
+                resp.headers_mut().append(header::SET_COOKIE, clear);
+            }
+            resp
+        }
+        Err(err) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": format!("OIDC callback failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn auth_logout(State(rt): State<KernelRuntime>) -> Response {
+    let secure = rt.oidc.as_ref().is_none_or(|o| o.secure_cookies());
+    let clear = crate::oidc::format_cookie(crate::oidc::SESSION_COOKIE, "", 0, secure);
+    let mut resp = Redirect::temporary("/").into_response();
+    if let Ok(val) = HeaderValue::from_str(&clear) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn get_matter_status(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    Json(rt.matter.status().await)
 }
 
 async fn prometheus_metrics(State(rt): State<KernelRuntime>) -> String {
@@ -375,7 +482,24 @@ async fn get_agent_status(State(rt): State<KernelRuntime>) -> impl IntoResponse 
 
 async fn list_agent_sessions(State(rt): State<KernelRuntime>) -> Response {
     match rt.store.list_agent_sessions(50).await {
-        Ok(sessions) => Json(serde_json::json!({ "sessions": sessions })).into_response(),
+        Ok(sessions) => {
+            let running = rt.agent_runs.running_sessions().await;
+            let enriched: Vec<serde_json::Value> = sessions
+                .into_iter()
+                .map(|s| {
+                    let is_running = running.contains(&s.id);
+                    serde_json::json!({
+                        "id": s.id,
+                        "title": s.title,
+                        "created_at": s.created_at,
+                        "updated_at": s.updated_at,
+                        "message_count": s.message_count,
+                        "running": is_running,
+                    })
+                })
+                .collect();
+            Json(serde_json::json!({ "sessions": enriched })).into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -393,7 +517,17 @@ async fn create_agent_session(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "New session".to_string());
     match rt.store.create_agent_session(&title).await {
-        Ok(session) => Json(session).into_response(),
+        Ok(session) => Json(serde_json::json!({
+            "id": session.id,
+            "title": session.title,
+            "created_at": session.created_at,
+            "updated_at": session.updated_at,
+            "messages": session.messages,
+            "running": false,
+            "active_run": serde_json::Value::Null,
+            "last_error": serde_json::Value::Null,
+        }))
+        .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -411,7 +545,20 @@ async fn get_agent_session(State(rt): State<KernelRuntime>, Path(id): Path<Strin
             .into_response();
     };
     match rt.store.get_agent_session(uuid).await {
-        Ok(Some(session)) => Json(session).into_response(),
+        Ok(Some(session)) => {
+            let (running, active_run, last_error) = rt.agent_runs.status_for(uuid).await;
+            Json(serde_json::json!({
+                "id": session.id,
+                "title": session.title,
+                "created_at": session.created_at,
+                "updated_at": session.updated_at,
+                "messages": session.messages,
+                "running": running,
+                "active_run": active_run,
+                "last_error": last_error,
+            }))
+            .into_response()
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),
@@ -447,6 +594,14 @@ async fn send_agent_message(
     let session_lock = rt.session_lock(session_id).await;
     let _session_guard = session_lock.lock().await;
 
+    if rt.agent_runs.is_running(session_id).await {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "an agent run is already in progress for this session" })),
+        )
+            .into_response();
+    }
+
     let session = match rt.store.get_agent_session(session_id).await {
         Ok(Some(s)) => s,
         Ok(None) => {
@@ -465,46 +620,145 @@ async fn send_agent_message(
         }
     };
 
-    if let Err(err) = rt
+    let user_msg = match rt
         .store
-        .append_agent_message(session_id, "user", &req.content, &[])
+        .append_agent_message(session_id, "user", &req.content, "", &[])
+        .await
+    {
+        Ok(m) => m,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    if let Err(err) = rt
+        .agent_runs
+        .start_run(
+            rt.clone(),
+            agent_cfg,
+            session_id,
+            session.messages,
+            req.content,
+        )
         .await
     {
         return (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response();
     }
 
-    let backend: Arc<dyn KernelBackend> = Arc::new(rt.clone());
-    match run_agent_turn(&agent_cfg, backend, &session.messages, &req.content).await {
-        Ok(turn) => {
-            match rt
-                .store
-                .append_agent_message(session_id, "assistant", &turn.reply, &turn.tool_calls)
-                .await
-            {
-                Ok(msg) => Json(serde_json::json!({
-                    "session_id": session_id,
-                    "reply": turn.reply,
-                    "tool_calls": turn.tool_calls,
-                    "message": msg,
-                }))
-                .into_response(),
-                Err(err) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": err.to_string() })),
-                )
-                    .into_response(),
-            }
-        }
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "session_id": session_id,
+            "running": true,
+            "user_message": user_msg,
+        })),
+    )
+        .into_response()
+}
+
+async fn cancel_agent_run(State(rt): State<KernelRuntime>, Path(id): Path<String>) -> Response {
+    let Ok(session_id) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid session id" })),
+        )
+            .into_response();
+    };
+    match rt.agent_runs.cancel_run(&rt, session_id).await {
+        Ok(cancelled) => Json(serde_json::json!({ "cancelled": cancelled })).into_response(),
         Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": format!("agent turn failed: {err}") })),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),
     }
+}
+
+async fn stream_agent_session(State(rt): State<KernelRuntime>, Path(id): Path<String>) -> Response {
+    let Ok(session_id) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid session id" })),
+        )
+            .into_response();
+    };
+    let (initial, rx) = rt.agent_runs.subscribe(session_id).await;
+    let runs = rt.agent_runs.clone();
+
+    enum StreamState {
+        SendInitial {
+            initial: Option<AgentStreamEvent>,
+            rx: Option<tokio::sync::broadcast::Receiver<AgentStreamEvent>>,
+        },
+        Live(tokio::sync::broadcast::Receiver<AgentStreamEvent>),
+        Done,
+    }
+
+    let sse_stream = stream::unfold(
+        (
+            StreamState::SendInitial {
+                initial: Some(initial),
+                rx,
+            },
+            runs,
+        ),
+        move |(state, runs)| async move {
+            match state {
+                StreamState::SendInitial { mut initial, rx } => {
+                    let ev = initial.take()?;
+                    let data = serde_json::to_string(&ev).unwrap_or_default();
+                    let next = match rx {
+                        Some(rx) => StreamState::Live(rx),
+                        None => StreamState::Done,
+                    };
+                    Some((
+                        Ok::<Event, Infallible>(Event::default().data(data)),
+                        (next, runs),
+                    ))
+                }
+                StreamState::Live(mut rx) => match rx.recv().await {
+                    Ok(ev) => {
+                        let terminal = matches!(
+                            ev,
+                            AgentStreamEvent::RunCompleted { .. }
+                                | AgentStreamEvent::RunFailed { .. }
+                                | AgentStreamEvent::RunCancelled
+                        );
+                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        let next = if terminal {
+                            StreamState::Done
+                        } else {
+                            StreamState::Live(rx)
+                        };
+                        Some((Ok(Event::default().data(data)), (next, runs)))
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let (snap, new_rx) = runs.subscribe(session_id).await;
+                        let data = serde_json::to_string(&snap).unwrap_or_default();
+                        let next = match new_rx {
+                            Some(fresh_rx) => StreamState::Live(fresh_rx),
+                            None => StreamState::Done,
+                        };
+                        Some((Ok(Event::default().data(data)), (next, runs)))
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                },
+                StreamState::Done => None,
+            }
+        },
+    );
+
+    Sse::new(sse_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
 }
 
 async fn run_agent_triage(State(rt): State<KernelRuntime>) -> Response {
@@ -525,41 +779,71 @@ async fn run_agent_triage(State(rt): State<KernelRuntime>) -> Response {
                 .into_response();
         }
     };
-    let _ = rt
+    let user_msg = match rt
         .store
-        .append_agent_message(session.id, "user", TRIAGE_PROMPT, &[])
-        .await;
-    let backend: Arc<dyn KernelBackend> = Arc::new(rt.clone());
-    match run_agent_turn(&agent_cfg, backend, &[], TRIAGE_PROMPT).await {
-        Ok(turn) => {
-            match rt
-                .store
-                .append_agent_message(session.id, "assistant", &turn.reply, &turn.tool_calls)
-                .await
-            {
-                Ok(msg) => Json(serde_json::json!({
-                    "session_id": session.id,
-                    "reply": turn.reply,
-                    "tool_calls": turn.tool_calls,
-                    "message": msg,
-                }))
-                .into_response(),
-                Err(err) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": err.to_string() })),
-                )
-                    .into_response(),
-            }
+        .append_agent_message(session.id, "user", TRIAGE_PROMPT, "", &[])
+        .await
+    {
+        Ok(m) => m,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
         }
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": format!("triage failed: {err}") })),
+    };
+    if let Err(err) = rt
+        .agent_runs
+        .start_run(
+            rt.clone(),
+            agent_cfg,
+            session.id,
+            Vec::new(),
+            TRIAGE_PROMPT.to_string(),
         )
-            .into_response(),
+        .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
     }
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "session_id": session.id,
+            "running": true,
+            "user_message": user_msg,
+        })),
+    )
+        .into_response()
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(rt): State<KernelRuntime>) -> impl IntoResponse {
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(rt): State<KernelRuntime>,
+) -> Response {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let origin_host = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"))
+            .map(|rest| rest.split('/').next().unwrap_or(""));
+        let req_host = headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(header::HOST))
+            .and_then(|v| v.to_str().ok())
+            .map(|h| h.split(',').next().unwrap_or("").trim());
+        if origin_host != req_host {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "cross-origin WebSocket rejected" })),
+            )
+                .into_response();
+        }
+    }
     ws.on_upgrade(move |socket| handle_ws(socket, rt))
 }
 

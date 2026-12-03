@@ -1,9 +1,22 @@
 //! Native local-first hardware drivers for `domusd`.
 //!
-//! Currently ships:
-//! - **Awair Element** local HTTP poller (`GET http://<host>/air-data/latest`).
-//! - **LIFX LAN** UDP binary protocol client (port 56700: GetService, GetColor,
-//!   SetPower, SetColor) with zero cloud dependency.
+//! Ships zero-cloud LAN drivers:
+//! - **Awair Element** local HTTP pollers (`GET http://<host>/air-data/latest`).
+//! - **LIFX LAN** UDP binary protocol (port 56700).
+//! - **Zigbee2MQTT** MQTT broker client (`rumqttc`).
+//! - **ESPHome** local HTTP/SSE event stream (`GET http://<host>/events`).
+//! - **LG webOS** local SSAP WebSocket (`ws://<host>:3000`).
+//! - **Lutron Caseta LEAP** JSON-over-TLS protocol framing (port 8081).
+
+pub mod esphome;
+pub mod leap;
+pub mod webos;
+pub mod zigbee2mqtt;
+
+pub use esphome::{EspHomeDeviceTarget, esphome_press_button, spawn_esphome_drivers};
+pub use leap::{LeapEvent, leap_read_zones, leap_set_zone_level, parse_leap_frame};
+pub use webos::{WebOsDeviceTarget, spawn_webos_drivers};
+pub use zigbee2mqtt::{Zigbee2MqttOptions, spawn_zigbee2mqtt_driver};
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;

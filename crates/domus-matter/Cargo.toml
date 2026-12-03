@@ -1,0 +1,16 @@
+[package]
+name = "domus-matter"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+domus-core.workspace = true
+rs-matter.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true

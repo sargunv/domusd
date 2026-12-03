@@ -1,22 +1,44 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import {
-  MessagesSquare,
+  Activity,
+  Lightbulb,
   PanelLeft,
   Plus,
-  SendHorizontal,
+  Sparkles,
   Stethoscope,
+  Timer,
+  X,
+  type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useMemo, useRef, useState } from "react";
 
-import { MessageItem, Thinking, UserBubble } from "../components/agent-thread";
+import {
+  LiveTurn,
+  MessageItem,
+  PendingPrompt,
+} from "../components/agent-thread";
+import {
+  Conversation,
+  ConversationContent,
+  ConversationEmptyState,
+  ConversationScrollButton,
+} from "../components/ai/conversation";
+import { MessageError } from "../components/ai/message";
+import { PromptInput } from "../components/ai/prompt-input";
 import { PageTitle } from "../components/shell";
+import { runFromActive, useAgentRunStream } from "../lib/agent-stream";
 import type {
   AgentAutonomy,
+  AgentSessionDetail,
   AgentSessionSummary,
   AgentStatusResponse,
 } from "../lib/api";
-import { useRunTriage, useSendAgentMessage } from "../lib/mutations";
+import {
+  useCancelAgentRun,
+  useRunTriage,
+  useSendAgentMessage,
+} from "../lib/mutations";
 import {
   agentSessionQuery,
   agentSessionsQuery,
@@ -27,19 +49,7 @@ import { cx } from "../ui/cx";
 import { Key } from "../ui/key";
 import { Lamp, type LampTone } from "../ui/lamp";
 import { Plate } from "../ui/plate";
-import { Empty, ErrorState, Loading } from "../ui/state";
-
-export type AgentSearch = { session?: string };
-
-export function validateAgentSearch(
-  search: Record<string, unknown>,
-): AgentSearch {
-  const session = search.session;
-  return {
-    session:
-      typeof session === "string" && session !== "" ? session : undefined,
-  };
-}
+import { ErrorState, Loading } from "../ui/state";
 
 const route = getRouteApi("/agent");
 
@@ -67,11 +77,12 @@ const AGENT_ENV = [
   },
 ] as const;
 
-const STARTERS = [
-  "Triage broken integrations",
-  "Why didn't the grow lights turn on?",
-  "Draft a 45m auto-off rule for the towel warmer",
-] as const;
+const STARTERS: { prompt: string; icon: LucideIcon }[] = [
+  { prompt: "Triage broken integrations", icon: Stethoscope },
+  { prompt: "Why didn't the grow lights turn on?", icon: Lightbulb },
+  { prompt: "Draft a 45m auto-off rule for the towel warmer", icon: Timer },
+  { prompt: "What changed around the house in the last hour?", icon: Activity },
+];
 
 const AUTONOMY: Record<
   AgentAutonomy,
@@ -88,6 +99,14 @@ const AUTONOMY: Record<
     hint: "The agent drafts changes and rules for you to review; it won't act on devices.",
   },
 };
+
+/*
+ * The workspace fills the viewport below the page title so the thread and the
+ * session list scroll on their own while the composer stays docked. The
+ * offsets cover the shell header, page title and, on phones, the tab bar.
+ */
+const WORKSPACE_HEIGHT =
+  "h-[max(30rem,calc(100dvh-20rem))] md:h-[max(32rem,calc(100dvh-13rem))]";
 
 function AutonomyBadge({ autonomy }: { autonomy: AgentAutonomy }) {
   const mode = AUTONOMY[autonomy];
@@ -154,60 +173,9 @@ function Disabled() {
   );
 }
 
-function SessionRail({
-  selected,
-  open,
-  onPick,
-}: {
-  selected: string | undefined;
-  open: boolean;
-  onPick: () => void;
-}) {
-  const sessions = useQuery(agentSessionsQuery);
-  const now = useNow(30_000);
-  const list = [...(sessions.data?.sessions ?? [])].sort((a, b) =>
-    b.updated_at.localeCompare(a.updated_at),
-  );
-  return (
-    <Plate
-      as="div"
-      title="Sessions"
-      aside={
-        list.length > 0 && <span className="tabular-nums">{list.length}</span>
-      }
-      className={cx(open ? "block" : "hidden", "lg:sticky lg:top-6 lg:block")}
-      bodyClassName="p-2 sm:p-2 lg:max-h-[calc(100dvh-14rem)] lg:overflow-y-auto"
-    >
-      {sessions.isPending && <Loading rows={3} className="p-2 [&>*]:h-14" />}
-      {sessions.isError && (
-        <ErrorState
-          error={sessions.error}
-          title="Couldn't load sessions"
-          onRetry={() => void sessions.refetch()}
-          className="m-2"
-        />
-      )}
-      {sessions.isSuccess && list.length === 0 && (
-        <p className="p-3 text-sm text-ink-2">
-          No sessions yet. Ask something or run a triage to start one.
-        </p>
-      )}
-      {list.length > 0 && (
-        <ul className="grid gap-1">
-          {list.map((session) => (
-            <SessionItem
-              key={session.id}
-              session={session}
-              active={session.id === selected}
-              now={now}
-              onPick={onPick}
-            />
-          ))}
-        </ul>
-      )}
-    </Plate>
-  );
-}
+/* ---------------------------------------------------------------------------
+ * Session rail
+ * ------------------------------------------------------------------------- */
 
 function SessionItem({
   session,
@@ -232,26 +200,39 @@ function SessionItem({
           active ? "cap" : "hover:bg-cap/50",
         )}
       >
-        <span
-          className={cx(
-            "truncate font-medium",
-            active ? "text-ink" : "text-ink-2",
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            className={cx(
+              "min-w-0 flex-1 truncate font-medium",
+              active ? "text-ink" : "text-ink-2",
+            )}
+          >
+            {session.title.trim() || "Untitled session"}
+          </span>
+          {session.running && (
+            <Lamp tone="lit" size="sm" pulse label="Agent is working" />
           )}
-        >
-          {session.title.trim() || "Untitled session"}
         </span>
         <span className="flex items-center gap-2 text-xs text-ink-3">
-          <span className="tabular-nums">
-            {session.message_count === 1
-              ? "1 message"
-              : `${session.message_count} messages`}
-          </span>
+          {session.running ? (
+            <span className="font-medium text-ink-2">Working…</span>
+          ) : (
+            <span className="tabular-nums">
+              {session.message_count === 1
+                ? "1 message"
+                : `${session.message_count} messages`}
+            </span>
+          )}
           <span aria-hidden>·</span>
           <time
             dateTime={session.updated_at}
             title={`Started ${formatTimestamp(session.created_at)}`}
           >
-            {formatRelative(session.updated_at, now)}
+            {formatRelative(
+              session.updated_at,
+              // A session updated since the last tick isn't in the future.
+              Math.max(now, Date.parse(session.updated_at)),
+            )}
           </time>
         </span>
       </Link>
@@ -259,178 +240,193 @@ function SessionItem({
   );
 }
 
-function Starters({ onPick }: { onPick: (prompt: string) => void }) {
-  return (
-    <Empty
-      icon={<MessagesSquare />}
-      title="Ask the steward"
-      className="border-none p-2 sm:p-4"
-    >
-      <p>
-        It can read entities, leases, traces and driver health, explain why a
-        device is in its state, and draft rules for your configuration.
-      </p>
-      <ul className="mt-4 flex flex-wrap gap-2" aria-label="Suggestions">
-        {STARTERS.map((prompt) => (
-          <li key={prompt}>
-            <Key size="sm" onClick={() => onPick(prompt)}>
-              {prompt}
-            </Key>
-          </li>
-        ))}
-      </ul>
-    </Empty>
-  );
-}
-
-function useScrollToEnd(
-  end: RefObject<HTMLElement | null>,
-  sessionId: string | undefined,
-  count: number,
-) {
-  const lastSession = useRef(sessionId);
-  useEffect(() => {
-    if (count === 0) {
-      return;
-    }
-    const jump =
-      lastSession.current !== sessionId ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    lastSession.current = sessionId;
-    end.current?.scrollIntoView({
-      block: "end",
-      behavior: jump ? "auto" : "smooth",
-    });
-  }, [end, sessionId, count]);
-}
-
-function Composer({
-  draft,
-  setDraft,
-  onSubmit,
-  busy,
-  inputRef,
-}: {
-  draft: string;
-  setDraft: (value: string) => void;
-  onSubmit: () => void;
-  busy: boolean;
-  inputRef: RefObject<HTMLTextAreaElement | null>;
-}) {
-  const empty = draft.trim() === "";
-  return (
-    <form
-      className="plate sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-10 flex items-end gap-2 rounded-[14px] p-2 md:bottom-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit();
-      }}
-    >
-      <label htmlFor="agent-prompt" className="sr-only">
-        Message the agent
-      </label>
-      <textarea
-        id="agent-prompt"
-        ref={inputRef}
-        value={draft}
-        rows={1}
-        placeholder="Ask about your home, or describe a rule to draft"
-        onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing
-          ) {
-            event.preventDefault();
-            onSubmit();
-          }
-        }}
-        className="well field-sizing-content max-h-48 min-h-10 flex-1 resize-none rounded-[9px] px-3 py-2 text-[15px] leading-6 text-ink placeholder:text-ink-3 focus:outline-none focus-visible:outline-2 focus-visible:outline-signal"
-      />
-      <Key type="submit" disabled={busy || empty} aria-label="Send">
-        <SendHorizontal className="size-4" />
-        <span className="hidden sm:inline">{busy ? "Working" : "Send"}</span>
-      </Key>
-    </form>
-  );
-}
-
-function Conversation({
+function SessionRail({
   selected,
-  pendingPrompt,
-  triaging,
-  onStarter,
-  onReset,
+  open,
+  onPick,
+  onNew,
 }: {
   selected: string | undefined;
-  pendingPrompt: string | null;
-  triaging: boolean;
-  onStarter: (prompt: string) => void;
-  onReset: () => void;
+  open: boolean;
+  onPick: () => void;
+  onNew: () => void;
 }) {
-  const session = useQuery({
-    ...agentSessionQuery(selected ?? ""),
-    enabled: selected !== undefined,
-  });
-  const end = useRef<HTMLLIElement>(null);
-  const messages = selected === undefined ? [] : (session.data?.messages ?? []);
-  const busy = pendingPrompt !== null || triaging;
-  useScrollToEnd(end, selected, messages.length + (busy ? 1 : 0));
-
-  const title =
-    selected === undefined
-      ? "New session"
-      : session.data?.title.trim() || "Untitled session";
-
-  if (selected !== undefined && session.isError) {
-    return (
-      <div className="grid justify-items-start gap-3">
-        <ErrorState
-          error={session.error}
-          title="Couldn't open this session"
-          onRetry={() => void session.refetch()}
-          className="w-full"
-        />
-        <Key size="sm" onClick={onReset}>
-          <Plus className="size-3.5" />
-          Start a new session
-        </Key>
-      </div>
-    );
-  }
-
+  const sessions = useQuery(agentSessionsQuery);
+  const now = useNow(30_000);
+  const list = [...(sessions.data?.sessions ?? [])].sort((a, b) =>
+    b.updated_at.localeCompare(a.updated_at),
+  );
   return (
-    <section aria-label={title} className="grid min-w-0 gap-4">
-      <h2 className="font-display text-xl leading-tight font-semibold text-ink">
-        {title}
-      </h2>
-      {selected !== undefined && session.isPending ? (
-        <Loading rows={3} className="[&>*]:h-20" label="Loading session" />
-      ) : (
-        messages.length === 0 && !busy && <Starters onPick={onStarter} />
+    <aside
+      aria-label="Sessions"
+      className={cx(
+        "absolute inset-y-0 left-0 z-30 w-[min(20rem,88%)] flex-col border-r border-rule bg-plate lg:static lg:z-auto lg:flex lg:w-auto lg:bg-[color-mix(in_oklab,var(--well)_40%,var(--plate))]",
+        open ? "flex" : "hidden",
       )}
-      {(messages.length > 0 || busy) && (
-        <ol className="grid gap-6" aria-live="polite">
-          {messages.map((message) => (
-            <MessageItem key={message.id} message={message} />
-          ))}
-          {pendingPrompt !== null && (
-            <UserBubble content={pendingPrompt} pending />
+    >
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-rule/70 pr-2 pl-4">
+        <h2 className="flex items-baseline gap-2 font-display text-lg font-semibold text-ink">
+          Sessions
+          {list.length > 0 && (
+            <span className="text-sm font-medium text-ink-3 tabular-nums">
+              {list.length}
+            </span>
           )}
-          {busy && (
-            <Thinking>
-              {triaging
-                ? "Checking system health, drivers and stale sensors"
-                : "Thinking"}
-            </Thinking>
-          )}
-          <li ref={end} aria-hidden className="h-px" />
-        </ol>
-      )}
-    </section>
+        </h2>
+        <Key size="sm" onClick={onNew}>
+          <Plus className="size-3.5" />
+          New
+        </Key>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+        {sessions.isPending && <Loading rows={4} className="[&>*]:h-14" />}
+        {sessions.isError && (
+          <ErrorState
+            error={sessions.error}
+            title="Couldn't load sessions"
+            onRetry={() => void sessions.refetch()}
+          />
+        )}
+        {sessions.isSuccess && list.length === 0 && (
+          <p className="p-3 text-sm text-ink-2">
+            No sessions yet. Ask something or run a triage to start one.
+          </p>
+        )}
+        {list.length > 0 && (
+          <ul className="grid gap-1">
+            {list.map((session) => (
+              <SessionItem
+                key={session.id}
+                session={session}
+                active={session.id === selected}
+                now={now}
+                onPick={onPick}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+    </aside>
   );
 }
+
+/* ---------------------------------------------------------------------------
+ * Thread
+ * ------------------------------------------------------------------------- */
+
+function Starters({
+  onPick,
+  onTriage,
+  triaging,
+}: {
+  onPick: (prompt: string) => void;
+  onTriage: () => void;
+  triaging: boolean;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 overflow-y-auto">
+      <div className="m-auto w-full max-w-2xl px-4 py-8 sm:px-6">
+        <ConversationEmptyState icon={<Sparkles />} title="Ask the steward">
+          <p className="text-ink-2">
+            It reads entities, leases, traces and driver health, explains why a
+            device is in its state, and drafts rules for your configuration.
+          </p>
+        </ConversationEmptyState>
+        <ul className="mt-6 grid gap-2 sm:grid-cols-2" aria-label="Suggestions">
+          {STARTERS.map(({ prompt, icon: Icon }) => (
+            <li key={prompt} className="grid">
+              <button
+                type="button"
+                onClick={() => onPick(prompt)}
+                className="cap flex items-start gap-3 rounded-[12px] p-3 text-left text-[15px] leading-snug text-ink active:cap-pressed"
+              >
+                <Icon
+                  className="mt-0.5 size-4 shrink-0 text-ink-3"
+                  strokeWidth={1.75}
+                />
+                {prompt}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-4 text-center text-sm text-ink-3">
+          Or{" "}
+          <button
+            type="button"
+            onClick={onTriage}
+            disabled={triaging}
+            className="font-medium text-signal underline decoration-1 underline-offset-3 disabled:opacity-50"
+          >
+            run a full triage
+          </button>{" "}
+          of drivers, discovery and stale sensors.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function lastUserPrompt(session: AgentSessionDetail): string | null {
+  for (let index = session.messages.length - 1; index >= 0; index -= 1) {
+    const message = session.messages[index];
+    if (message?.role === "user") {
+      return message.content;
+    }
+  }
+  return null;
+}
+
+function Thread({
+  session,
+  pendingPrompt,
+  onRetry,
+  retrying,
+}: {
+  session: AgentSessionDetail;
+  pendingPrompt: string | null;
+  onRetry: (prompt: string) => void;
+  retrying: boolean;
+}) {
+  const stream = useAgentRunStream(session.id, session.running);
+  const active = session.active_run;
+  // Before the stream connects, draw what the server already reported.
+  const fallback = useMemo(
+    () =>
+      active === null || active === undefined ? null : runFromActive(active),
+    [active],
+  );
+  const run = stream.run ?? fallback;
+  const showLive = session.running || pendingPrompt !== null;
+  const retryPrompt = lastUserPrompt(session);
+  const error =
+    !showLive && session.last_error !== null && session.last_error !== undefined
+      ? session.last_error
+      : null;
+
+  return (
+    <Conversation aria-busy={showLive}>
+      <ConversationContent>
+        {session.messages.map((message) => (
+          <MessageItem key={message.id} message={message} />
+        ))}
+        {pendingPrompt !== null && <PendingPrompt content={pendingPrompt} />}
+        {showLive && <LiveTurn run={session.running ? run : null} />}
+        {error !== null && (
+          <MessageError
+            message={error}
+            retrying={retrying}
+            onRetry={
+              retryPrompt === null ? undefined : () => onRetry(retryPrompt)
+            }
+          />
+        )}
+      </ConversationContent>
+      <ConversationScrollButton />
+    </Conversation>
+  );
+}
+
+type Pending = { sessionId: string | null; content: string };
 
 function Workspace({ status }: { status: AgentStatusResponse }) {
   const search = route.useSearch();
@@ -438,111 +434,288 @@ function Workspace({ status }: { status: AgentStatusResponse }) {
   const selected = search.session;
   const send = useSendAgentMessage();
   const triage = useRunTriage();
+  const cancel = useCancelAgentRun();
   const [draft, setDraft] = useState("");
   const [railOpen, setRailOpen] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
-  const open = (session: string | undefined) =>
-    void navigate({ search: session === undefined ? {} : { session } });
+  const session = useQuery({
+    ...agentSessionQuery(selected ?? ""),
+    enabled: selected !== undefined,
+  });
+  const detail = selected === undefined ? undefined : session.data;
+  const running = detail?.running === true;
+
+  const open = (id: string | undefined) =>
+    void navigate({ search: id === undefined ? {} : { session: id } });
+
+  const focusInput = () => requestAnimationFrame(() => input.current?.focus());
 
   const submit = (text: string) => {
     const content = text.trim();
-    if (content === "" || send.isPending) {
+    if (content === "" || send.isPending || running) {
       return;
     }
+    const origin = selected ?? null;
     setDraft("");
+    setPending({ sessionId: origin, content });
     send.mutate(
-      { sessionId: selected ?? null, content },
       {
-        onSuccess: (turn) => {
-          if (turn.session_id !== selected) {
-            open(turn.session_id);
-          }
+        sessionId: origin,
+        content,
+        // Show the new session straight away; the run follows over SSE.
+        onSession: (id) => {
+          setPending((current) =>
+            current === null ? null : { ...current, sessionId: id },
+          );
+          open(id);
         },
+      },
+      {
+        onSettled: () => setPending(null),
         onError: () => setDraft((current) => current || content),
       },
     );
   };
 
   const runTriage = () =>
-    triage.mutate(undefined, { onSuccess: (turn) => open(turn.session_id) });
+    triage.mutate(undefined, {
+      onSuccess: (accepted) => open(accepted.session_id),
+    });
 
   const newSession = () => {
     open(undefined);
     setRailOpen(false);
-    requestAnimationFrame(() => input.current?.focus());
+    focusInput();
   };
 
-  // Show the prompt in flight only in the thread it was sent from.
+  // Show a prompt in flight only in the thread it was sent to.
   const pendingPrompt =
-    send.isPending && (send.variables.sessionId ?? undefined) === selected
-      ? send.variables.content
+    pending !== null && (pending.sessionId ?? undefined) === selected
+      ? pending.content
       : null;
+
+  const title =
+    selected === undefined
+      ? "New session"
+      : detail?.title.trim() || (session.isPending ? "" : "Untitled session");
 
   return (
     <>
       <PageTitle
         title="Agent"
         actions={
-          <>
-            <Key onClick={newSession}>
-              <Plus className="size-4" />
-              New session
-            </Key>
-            <Key
-              onClick={runTriage}
-              disabled={triage.isPending}
-              className="font-semibold"
-            >
-              {triage.isPending ? (
-                <Lamp tone="lit" size="sm" pulse />
-              ) : (
-                <Stethoscope className="size-4 text-signal" />
-              )}
-              {triage.isPending ? "Triaging" : "Run triage"}
-            </Key>
-          </>
+          <Key
+            onClick={runTriage}
+            disabled={triage.isPending}
+            className="font-semibold"
+          >
+            {triage.isPending ? (
+              <Lamp tone="lit" size="sm" pulse />
+            ) : (
+              <Stethoscope className="size-4 text-signal" />
+            )}
+            {triage.isPending ? "Starting triage" : "Run triage"}
+          </Key>
         }
       >
         <StatusLine status={status} />
       </PageTitle>
 
-      <div className="grid items-start gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]">
-        <div className="grid gap-3">
-          <Key
-            tone="quiet"
-            size="sm"
-            className="justify-self-start lg:hidden"
-            aria-expanded={railOpen}
-            onClick={() => setRailOpen((value) => !value)}
-          >
-            <PanelLeft className="size-4" />
-            {railOpen ? "Hide sessions" : "Sessions"}
-          </Key>
-          <SessionRail
-            selected={selected}
-            open={railOpen}
-            onPick={() => setRailOpen(false)}
+      <div
+        className={cx(
+          "plate relative grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-[18px] lg:grid-cols-[18rem_minmax(0,1fr)]",
+          WORKSPACE_HEIGHT,
+        )}
+      >
+        {railOpen && (
+          <button
+            type="button"
+            aria-label="Close sessions"
+            onClick={() => setRailOpen(false)}
+            className="absolute inset-0 z-20 bg-[color-mix(in_oklab,var(--ink)_18%,transparent)] lg:hidden"
           />
-        </div>
-        <Plate as="div" bodyClassName="grid gap-5">
-          <Conversation
+        )}
+        <SessionRail
+          selected={selected}
+          open={railOpen}
+          onPick={() => setRailOpen(false)}
+          onNew={newSession}
+        />
+
+        <section
+          aria-label={title || "Session"}
+          className="flex min-h-0 min-w-0 flex-col"
+        >
+          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-rule/70 px-2 sm:px-4">
+            <Key
+              tone="quiet"
+              size="icon"
+              className="lg:hidden"
+              aria-label={railOpen ? "Hide sessions" : "Show sessions"}
+              aria-expanded={railOpen}
+              onClick={() => setRailOpen((value) => !value)}
+            >
+              {railOpen ? (
+                <X className="size-4" />
+              ) : (
+                <PanelLeft className="size-4" />
+              )}
+            </Key>
+            <h2 className="min-w-0 flex-1 truncate font-display text-lg leading-tight font-semibold text-ink">
+              {title}
+            </h2>
+            {running && (
+              <span className="well inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold tracking-wide text-ink-2 uppercase">
+                <Lamp tone="lit" size="sm" pulse />
+                Running
+              </span>
+            )}
+            <Key
+              size="sm"
+              tone="quiet"
+              className="lg:hidden"
+              onClick={newSession}
+            >
+              <Plus className="size-3.5" />
+              New
+            </Key>
+          </header>
+
+          <ThreadPane
             selected={selected}
+            session={session}
             pendingPrompt={pendingPrompt}
-            triaging={triage.isPending}
             onStarter={submit}
+            onTriage={runTriage}
+            triaging={triage.isPending}
             onReset={newSession}
+            retrying={send.isPending}
           />
-          <Composer
-            draft={draft}
-            setDraft={setDraft}
-            onSubmit={() => submit(draft)}
-            busy={send.isPending}
-            inputRef={input}
-          />
-        </Plate>
+
+          <div className="shrink-0 border-t border-rule/70 px-3 py-3 sm:px-6">
+            <PromptInput
+              className="mx-auto max-w-3xl"
+              value={draft}
+              onChange={setDraft}
+              onSubmit={() => submit(draft)}
+              onStop={
+                selected === undefined
+                  ? undefined
+                  : () => cancel.mutate(selected)
+              }
+              running={running}
+              sending={send.isPending}
+              stopping={cancel.isPending}
+              inputRef={input}
+              placeholder={
+                running
+                  ? "The steward is working…"
+                  : "Ask about your home or draft a rule"
+              }
+              hint={
+                running ? (
+                  "Keeps running if you leave or refresh this page."
+                ) : (
+                  <>
+                    <kbd className="font-sans font-semibold">Enter</kbd> to send
+                    · <kbd className="font-sans font-semibold">Shift+Enter</kbd>{" "}
+                    for a new line
+                  </>
+                )
+              }
+            />
+          </div>
+        </section>
       </div>
     </>
+  );
+}
+
+function ThreadPane({
+  selected,
+  session,
+  pendingPrompt,
+  onStarter,
+  onTriage,
+  triaging,
+  onReset,
+  retrying,
+}: {
+  selected: string | undefined;
+  session: UseQueryResult<AgentSessionDetail>;
+  pendingPrompt: string | null;
+  onStarter: (prompt: string) => void;
+  onTriage: () => void;
+  triaging: boolean;
+  onReset: () => void;
+  retrying: boolean;
+}) {
+  if (selected === undefined) {
+    if (pendingPrompt !== null) {
+      // Creating the session; the thread takes over once it exists.
+      return (
+        <Conversation>
+          <ConversationContent>
+            <PendingPrompt content={pendingPrompt} />
+            <LiveTurn run={null} />
+          </ConversationContent>
+        </Conversation>
+      );
+    }
+    return (
+      <Starters onPick={onStarter} onTriage={onTriage} triaging={triaging} />
+    );
+  }
+  if (session.isError) {
+    return (
+      <div className="flex min-h-0 flex-1 overflow-y-auto">
+        <div className="m-auto grid w-full max-w-xl justify-items-start gap-3 p-6">
+          <ErrorState
+            error={session.error}
+            title="Couldn't open this session"
+            onRetry={() => void session.refetch()}
+            className="w-full"
+          />
+          <Key size="sm" onClick={onReset}>
+            <Plus className="size-3.5" />
+            Start a new session
+          </Key>
+        </div>
+      </div>
+    );
+  }
+  if (session.data === undefined) {
+    return (
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <Loading
+          rows={3}
+          className="mx-auto max-w-3xl px-4 pt-6 sm:px-6 [&>*]:h-20"
+          label="Loading session"
+        />
+      </div>
+    );
+  }
+  const detail = session.data;
+  if (
+    detail.messages.length === 0 &&
+    !detail.running &&
+    pendingPrompt === null &&
+    (detail.last_error ?? null) === null
+  ) {
+    return (
+      <Starters onPick={onStarter} onTriage={onTriage} triaging={triaging} />
+    );
+  }
+  return (
+    <Thread
+      key={detail.id}
+      session={detail}
+      pendingPrompt={pendingPrompt}
+      onRetry={onStarter}
+      retrying={retrying}
+    />
   );
 }
 

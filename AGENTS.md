@@ -20,12 +20,15 @@ A declarative, agent-friendly microkernel for local-first home automation.
 - `crates/domus-bridge-ha/` — Home Assistant WebSocket bridge (read-only shadow
   mode by default) for Strangler-Fig migration.
 - `crates/domus-drivers/` — Native local device drivers (Awair Element local
-  HTTP API, LIFX LAN UDP binary protocol).
+  HTTP, LIFX LAN UDP, Zigbee2MQTT MQTT, ESPHome HTTP/SSE, LG webOS SSAP, Lutron
+  Caseta LEAP framing).
+- `crates/domus-matter/` — Embedded Rust Matter bridge (`rs-matter`) exposing
+  `matter_expose = true` entities with CSA QR & manual pairing codes.
 - `crates/domus-agent/` — Embedded `rig-core` + `rig-agent` home steward with
-  in-process typed tools (inspection, Starlark authoring + staging/simulation,
-  lease actuation, Git rollback).
-- `crates/domusd/` — Main daemon binary (`axum` HTTP/WS API, `/metrics`, auth
-  middleware, embedded Git config history & rollback, static SPA serving).
+  real-time reasoning/tool/text streaming and in-process typed tools.
+- `crates/domusd/` — Main daemon binary (`axum` HTTP/WS/SSE API, `/metrics`,
+  native OIDC + trusted proxy + Bearer auth, detached streaming agent runs,
+  embedded Git config history & rollback, static SPA serving).
 - `crates/domusctl/` — CLI binary (`check`, `simulate`, `health`, `get`, `set`,
   `explain`, `discover`, `drivers`, `traces`, `reload`).
 - `api/` — TypeSpec API contract emitting `api/gen/openapi.yaml`.

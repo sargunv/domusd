@@ -13,7 +13,12 @@ use domus_core::{
     DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth, EventPayload, ExplainReport,
     KernelEvent, KernelState, LeasePriority, TraceSpan, TraitValue, ValueQuality,
 };
-use domus_drivers::{AwairDeviceTarget, DriverEvent, spawn_awair_pollers, spawn_lifx_poller};
+use domus_drivers::{
+    AwairDeviceTarget, DriverEvent, EspHomeDeviceTarget, WebOsDeviceTarget, Zigbee2MqttOptions,
+    spawn_awair_pollers, spawn_esphome_drivers, spawn_lifx_poller, spawn_webos_drivers,
+    spawn_zigbee2mqtt_driver,
+};
+use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
 use domus_store::Store;
 use metrics::{counter, gauge};
@@ -23,7 +28,9 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::agent_runs::AgentRunRegistry;
 use crate::config_git::{ConfigHistoryResponse, ensure_git_initialized, list_commits};
+use crate::oidc::OidcAuth;
 
 #[derive(Clone)]
 pub struct KernelRuntime {
@@ -36,6 +43,10 @@ pub struct KernelRuntime {
     pub config_mutation_lock: Arc<Mutex<()>>,
     /// Per-session locks serializing concurrent user turns in an agent session.
     session_locks: Arc<Mutex<HashMap<Uuid, Arc<Mutex<()>>>>>,
+    /// Tracks detached streaming agent runs per session.
+    pub agent_runs: AgentRunRegistry,
+    /// Deduplicates unchanged shadow-mode intent emissions per (automation, entity).
+    last_shadow_intents: Arc<Mutex<HashMap<(String, String), TraitValue>>>,
     /// Handles for native driver background tasks restarted on config reload.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     pub store: Store,
@@ -45,9 +56,12 @@ pub struct KernelRuntime {
     pub api_token: Option<String>,
     pub trusted_proxies: Arc<HashSet<IpAddr>>,
     pub agent_config: Option<AgentConfig>,
+    pub oidc: Option<OidcAuth>,
+    pub matter: MatterBridge,
 }
 
 impl KernelRuntime {
+    #[allow(clippy::too_many_arguments)]
     pub async fn boot(
         config_dir: PathBuf,
         store: Store,
@@ -55,6 +69,8 @@ impl KernelRuntime {
         api_token: Option<String>,
         trusted_proxies: HashSet<IpAddr>,
         agent_config: Option<AgentConfig>,
+        oidc: Option<OidcAuth>,
+        matter_config: MatterBridgeConfig,
     ) -> Result<Self> {
         let config = DomusConfig::load_dir(&config_dir)
             .with_context(|| format!("loading config from {}", config_dir.display()))?;
@@ -74,6 +90,7 @@ impl KernelRuntime {
             kernel_state.drivers.insert(health.driver.clone(), health);
         }
 
+        let matter = MatterBridge::start(matter_config, &config);
         let (events_tx, _) = broadcast::channel(512);
         let runtime = Self {
             config_dir,
@@ -81,6 +98,8 @@ impl KernelRuntime {
             lease_persist_lock: Arc::new(Mutex::new(())),
             config_mutation_lock: Arc::new(Mutex::new(())),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
+            agent_runs: AgentRunRegistry::new(),
+            last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
             store,
             events_tx,
@@ -89,6 +108,8 @@ impl KernelRuntime {
             api_token,
             trusted_proxies: Arc::new(trusted_proxies),
             agent_config,
+            oidc,
+            matter,
         };
 
         runtime.spawn_background_tasks(&config).await;
@@ -165,7 +186,12 @@ impl KernelRuntime {
         for h in handles.drain(..) {
             h.abort();
         }
-        if config.bridges.awair.is_empty() && config.bridges.lifx.is_none() {
+        let has_any = !config.bridges.awair.is_empty()
+            || config.bridges.lifx.is_some()
+            || config.bridges.zigbee2mqtt.is_some()
+            || !config.bridges.esphome.is_empty()
+            || !config.bridges.webos.is_empty();
+        if !has_any {
             return;
         }
         let (dtx, mut drx) = mpsc::channel(512);
@@ -192,6 +218,49 @@ impl KernelRuntime {
                 lifx_cfg.poll_interval_secs,
                 dtx.clone(),
             ));
+        }
+        if let Some(z2m) = &config.bridges.zigbee2mqtt {
+            let password = z2m
+                .password_env
+                .as_deref()
+                .and_then(|env| std::env::var(env).ok())
+                .filter(|v| !v.is_empty());
+            handles.push(spawn_zigbee2mqtt_driver(
+                Zigbee2MqttOptions {
+                    broker_host: z2m.broker_host.clone(),
+                    broker_port: z2m.broker_port,
+                    base_topic: z2m.base_topic.clone(),
+                    username: z2m.username.clone(),
+                    password,
+                },
+                dtx.clone(),
+            ));
+        }
+        if !config.bridges.esphome.is_empty() {
+            let targets = config
+                .bridges
+                .esphome
+                .iter()
+                .map(|t| EspHomeDeviceTarget {
+                    id: t.id.clone(),
+                    host: t.host.clone(),
+                    poll_interval_secs: t.poll_interval_secs,
+                })
+                .collect();
+            handles.extend(spawn_esphome_drivers(targets, dtx.clone()));
+        }
+        if !config.bridges.webos.is_empty() {
+            let targets = config
+                .bridges
+                .webos
+                .iter()
+                .map(|t| WebOsDeviceTarget {
+                    id: t.id.clone(),
+                    host: t.host.clone(),
+                    client_key: t.client_key.clone(),
+                })
+                .collect();
+            handles.extend(spawn_webos_drivers(targets, dtx.clone()));
         }
         drop(dtx);
         let rt_drv = self.clone();
@@ -256,7 +325,7 @@ impl KernelRuntime {
                     let mut st = self.state.write().await;
                     let bindings = st.lookup_bindings(&driver, &external_device).to_vec();
                     for (entity_id, declared_kind) in bindings {
-                        if values.is_empty() && quality != ValueQuality::Ok {
+                        if values.is_empty() {
                             if let Some(ev) = st.mark_quality(
                                 &entity_id,
                                 declared_kind,
@@ -476,6 +545,19 @@ impl KernelRuntime {
                     reason,
                 } => {
                     if mode == AutomationMode::Shadow {
+                        let changed = {
+                            let mut seen = self.last_shadow_intents.lock().await;
+                            let key = (auto_name.to_string(), entity_id.clone());
+                            if seen.get(&key) == Some(&desired) {
+                                false
+                            } else {
+                                seen.insert(key, desired.clone());
+                                true
+                            }
+                        };
+                        if !changed {
+                            continue;
+                        }
                         events.push(KernelEvent {
                             id: Uuid::now_v7(),
                             trace_id,
@@ -852,6 +934,8 @@ impl KernelRuntime {
             let mut st = self.state.write().await;
             st.reload_config(cfg.clone());
         }
+        self.last_shadow_intents.lock().await.clear();
+        self.matter.reload_endpoints(&cfg).await;
         self.restart_native_drivers(&cfg).await;
         info!("reloaded declarative config");
         Ok(())

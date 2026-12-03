@@ -110,12 +110,69 @@ fn default_lifx_broadcast() -> String {
     "255.255.255.255".to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Zigbee2MqttBridgeConfig {
+    pub broker_host: String,
+    #[serde(default = "default_mqtt_port")]
+    pub broker_port: u16,
+    #[serde(default = "default_z2m_base_topic")]
+    pub base_topic: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password_env: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EspHomeTargetConfig {
+    pub id: String,
+    pub host: String,
+    #[serde(default = "default_poll_secs")]
+    pub poll_interval_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WebOsTargetConfig {
+    pub id: String,
+    pub host: String,
+    #[serde(default)]
+    pub client_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LutronLeapBridgeConfig {
+    pub host: String,
+    #[serde(default = "default_leap_port")]
+    pub port: u16,
+    pub ca_cert_file: String,
+    pub client_cert_file: String,
+    pub client_key_file: String,
+}
+
+fn default_mqtt_port() -> u16 {
+    1883
+}
+
+fn default_z2m_base_topic() -> String {
+    "zigbee2mqtt".to_string()
+}
+
+fn default_leap_port() -> u16 {
+    8081
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BridgesConfig {
     pub home_assistant: Option<HomeAssistantBridgeConfig>,
     #[serde(default)]
     pub awair: Vec<AwairTargetConfig>,
     pub lifx: Option<LifxBridgeConfig>,
+    pub zigbee2mqtt: Option<Zigbee2MqttBridgeConfig>,
+    #[serde(default)]
+    pub esphome: Vec<EspHomeTargetConfig>,
+    #[serde(default)]
+    pub webos: Vec<WebOsTargetConfig>,
+    pub lutron_leap: Option<LutronLeapBridgeConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

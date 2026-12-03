@@ -251,8 +251,31 @@ model AgentMessage {
   id: string;
   role: string;
   content: string;
+  thinking: string;
   tool_calls: AgentToolCallRecord[];
   created_at: utcDateTime;
+}
+
+enum ActiveToolStatus {
+  running,
+  ok,
+  error,
+}
+
+model ActiveToolCall {
+  id: string;
+  tool: string;
+  arguments: Record<unknown>;
+  status: ActiveToolStatus;
+  result?: string | null;
+}
+
+model ActiveAgentRun {
+  session_id: string;
+  started_at: utcDateTime;
+  thinking: string;
+  text: string;
+  tool_calls: ActiveToolCall[];
 }
 
 model AgentSessionSummary {
@@ -261,6 +284,7 @@ model AgentSessionSummary {
   created_at: utcDateTime;
   updated_at: utcDateTime;
   message_count: int32;
+  running: boolean;
 }
 
 model AgentSessionsResponse {
@@ -273,6 +297,9 @@ model AgentSessionDetail {
   created_at: utcDateTime;
   updated_at: utcDateTime;
   messages: AgentMessage[];
+  running: boolean;
+  active_run?: ActiveAgentRun | null;
+  last_error?: string | null;
 }
 
 model CreateAgentSessionRequest {
@@ -283,11 +310,56 @@ model SendAgentMessageRequest {
   content: string;
 }
 
-model AgentTurnResponse {
+model AgentRunAcceptedResponse {
   session_id: string;
-  reply: string;
-  tool_calls: AgentToolCallRecord[];
-  message: AgentMessage;
+  running: boolean;
+  user_message: AgentMessage;
+}
+
+model CancelAgentRunResponse {
+  cancelled: boolean;
+}
+
+model MatterPairingInfo {
+  manual_code: string;
+  qr_payload: string;
+  discriminator: int32;
+  passcode: int32;
+  vendor_id: int32;
+  product_id: int32;
+}
+
+model MatterEndpoint {
+  endpoint_id: int32;
+  entity_id: string;
+  name: string;
+  room: string;
+  device_type: string;
+  device_type_id: int32;
+}
+
+model MatterBridgeStatus {
+  enabled: boolean;
+  listening: boolean;
+  port: int32;
+  device_name: string;
+  pairing?: MatterPairingInfo | null;
+  endpoints: MatterEndpoint[];
+}
+
+model AuthUser {
+  `sub`: string;
+  email?: string | null;
+  name?: string | null;
+  exp: int64;
+}
+
+model AuthStatusResponse {
+  oidc_enabled: boolean;
+  authenticated: boolean;
+  user?: AuthUser | null;
+  login_url?: string | null;
+  logout_url?: string | null;
 }
 
 model RollbackResponse {
@@ -354,6 +426,17 @@ interface KernelApi {
   @post @route("/agent/sessions/{id}/messages") sendAgentMessage(
     @path id: string,
     @body body: SendAgentMessageRequest,
-  ): AgentTurnResponse;
-  @post @route("/agent/triage") runAgentTriage(): AgentTurnResponse;
+  ): {
+    @statusCode statusCode: 202;
+    @body body: AgentRunAcceptedResponse;
+  };
+  @post @route("/agent/sessions/{id}/cancel") cancelAgentRun(
+    @path id: string,
+  ): CancelAgentRunResponse;
+  @post @route("/agent/triage") runAgentTriage(): {
+    @statusCode statusCode: 202;
+    @body body: AgentRunAcceptedResponse;
+  };
+  @get @route("/matter/status") getMatterStatus(): MatterBridgeStatus;
+  @get @route("/auth/status") getAuthStatus(): AuthStatusResponse;
 }

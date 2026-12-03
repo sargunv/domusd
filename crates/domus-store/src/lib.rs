@@ -45,6 +45,8 @@ pub struct AgentMessageRecord {
     pub id: Uuid,
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub thinking: String,
     pub tool_calls: Vec<AgentToolCallRecord>,
     pub created_at: DateTime<Utc>,
 }
@@ -546,7 +548,7 @@ impl Store {
         let c_s: String = row.get("created_at");
         let u_s: String = row.get("updated_at");
         let msg_rows = sqlx::query(
-            "SELECT id, role, content, tool_calls_json, created_at
+            "SELECT id, role, content, thinking, tool_calls_json, created_at
              FROM agent_messages
              WHERE session_id = ?
              ORDER BY created_at ASC",
@@ -563,6 +565,7 @@ impl Store {
                 id: parse_uuid(&mid)?,
                 role: mr.get("role"),
                 content: mr.get("content"),
+                thinking: mr.get("thinking"),
                 tool_calls: serde_json::from_str(&tc_s)?,
                 created_at: parse_dt(&mc_s)?,
             });
@@ -581,6 +584,7 @@ impl Store {
         session_id: Uuid,
         role: &str,
         content: &str,
+        thinking: &str,
         tool_calls: &[AgentToolCallRecord],
     ) -> Result<AgentMessageRecord, StoreError> {
         let id = Uuid::now_v7();
@@ -590,13 +594,14 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO agent_messages
-             (id, session_id, role, content, tool_calls_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+             (id, session_id, role, content, thinking, tool_calls_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(session_id.to_string())
         .bind(role)
         .bind(content)
+        .bind(thinking)
         .bind(tc_json)
         .bind(&ts)
         .execute(&mut *tx)
@@ -611,6 +616,7 @@ impl Store {
             id,
             role: role.to_string(),
             content: content.to_string(),
+            thinking: thinking.to_string(),
             tool_calls: tool_calls.to_vec(),
             created_at: now,
         })
