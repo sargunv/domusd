@@ -1,34 +1,59 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
-import type { EntityView, LeasePriority } from "../lib/api";
+import type { EntityView } from "../lib/api";
 import { powerState } from "../lib/devices";
 import { useAcquireLease } from "../lib/mutations";
 import {
-  bool,
   num,
   observed as observedTrait,
   str,
   strings,
   winningLease,
 } from "../lib/traits";
+import { cx } from "../ui/cx";
 import { Slider } from "../ui/slider";
 import { Toggle } from "../ui/toggle";
+import { Tip } from "../ui/tooltip";
 
 export type OverrideOptions = {
-  priority?: LeasePriority;
   ttlSeconds?: number | null;
   reason?: string;
 };
 
+export const READ_ONLY_HINT =
+  "Read-only shadow mode: domusd watches this device but won't switch it.";
+
 /**
- * Power state for an entity: the switch follows the winning lease (what was
- * commanded); `reported` is what the device says.
+ * Power state for an entity: `on` is what the device reports, and `pending`
+ * a newer command it hasn't confirmed yet.
  */
 export function usePower(entity: EntityView | undefined) {
-  return {
-    ...powerState(entity),
-    lease: winningLease(entity, "switchable"),
-  };
+  return powerState(entity);
+}
+
+/**
+ * Wraps a control on a read-only device so its tip still opens while the
+ * control itself is disabled.
+ */
+export function ReadOnlyTip({
+  entity,
+  children,
+  className,
+}: {
+  entity: EntityView;
+  children: ReactNode;
+  className?: string;
+}) {
+  if (!entity.read_only) {
+    return children;
+  }
+  return (
+    <Tip content={READ_ONLY_HINT}>
+      <span className={cx("inline-flex cursor-not-allowed", className)}>
+        {children}
+      </span>
+    </Tip>
+  );
 }
 
 export function PowerToggle({
@@ -42,36 +67,39 @@ export function PowerToggle({
 }) {
   const acquire = useAcquireLease();
   const power = usePower(entity);
-  const pending = acquire.isPending;
-  const target =
-    pending && acquire.variables
-      ? (bool(acquire.variables.desired, "on") ?? power.target)
-      : power.target;
+  const sending = acquire.isPending;
+  // The switch shows what the device reports. While a command is on its way
+  // it pulses rather than pretending the device has already switched.
+  const converging = sending || power.pending !== null;
   const name = label ?? entity.name;
   return (
-    <Toggle
-      checked={target}
-      disabled={pending}
-      pending={pending}
-      label={`${name} power`}
-      onCheckedChange={(on) =>
-        acquire.mutate({
-          entityId: entity.id,
-          label: name,
-          desired: { kind: "switchable", on },
-          reason:
-            options?.reason ??
-            `Turned ${on ? "on" : "off"} from the web console`,
-          priority: options?.priority,
-          ttlSeconds: options?.ttlSeconds,
-          quiet: true,
-        })
-      }
-    />
+    <ReadOnlyTip entity={entity}>
+      <Toggle
+        checked={power.on}
+        disabled={sending || entity.read_only}
+        pending={converging && !entity.read_only}
+        label={`${name} power`}
+        onCheckedChange={(on) =>
+          acquire.mutate({
+            entityId: entity.id,
+            label: name,
+            desired: { kind: "switchable", on },
+            reason:
+              options?.reason ??
+              `Turned ${on ? "on" : "off"} from the web console`,
+            ttlSeconds: options?.ttlSeconds,
+            quiet: true,
+          })
+        }
+      />
+    </ReadOnlyTip>
   );
 }
 
-/** The brightness the console should show: a drag, the lease, or the device. */
+/**
+ * Where a slider's thumb sits: a drag in progress, then a command still on
+ * its way, then what the device reports.
+ */
 function useLevel(
   reported: number | null,
   commanded: number | null,
@@ -104,41 +132,41 @@ export function BrightnessSlider({
     observedTrait(entity, "dimmable")?.value,
     "brightness_pct",
   );
-  const commanded = num(
-    winningLease(entity, "dimmable")?.desired,
-    "brightness_pct",
-  );
+  const commanded = entity.read_only
+    ? null
+    : num(winningLease(entity, "dimmable")?.desired, "brightness_pct");
   const level = useLevel(reported, commanded, 0);
   const name = label ?? entity.name;
   return (
-    <div className="flex items-center gap-2.5">
-      <Slider
-        label={`${name} brightness`}
-        value={level.value}
-        dim={dim}
-        disabled={acquire.isPending}
-        onChange={level.setDraft}
-        onCommit={(next) => {
-          acquire.mutate(
-            {
-              entityId: entity.id,
-              label: name,
-              desired: { kind: "dimmable", brightness_pct: next },
-              reason: options?.reason ?? "Dimmed from the web console",
-              priority: options?.priority,
-              ttlSeconds: options?.ttlSeconds,
-              quiet: true,
-            },
-            { onSettled: level.clear },
-          );
-        }}
-      />
-      {showValue && (
-        <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
-          {Math.round(level.value)}%
-        </span>
-      )}
-    </div>
+    <ReadOnlyTip entity={entity} className="w-full">
+      <div className="flex w-full items-center gap-2.5">
+        <Slider
+          label={`${name} brightness`}
+          value={level.value}
+          dim={dim}
+          disabled={acquire.isPending || entity.read_only}
+          onChange={level.setDraft}
+          onCommit={(next) => {
+            acquire.mutate(
+              {
+                entityId: entity.id,
+                label: name,
+                desired: { kind: "dimmable", brightness_pct: next },
+                reason: options?.reason ?? "Dimmed from the web console",
+                ttlSeconds: options?.ttlSeconds,
+                quiet: true,
+              },
+              { onSettled: level.clear },
+            );
+          }}
+        />
+        {showValue && (
+          <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+            {Math.round(level.value)}%
+          </span>
+        )}
+      </div>
+    </ReadOnlyTip>
   );
 }
 
@@ -151,39 +179,43 @@ export function ColorTempSlider({
 }) {
   const acquire = useAcquireLease();
   const reported = num(observedTrait(entity, "color_temp")?.value, "kelvin");
-  const commanded = num(winningLease(entity, "color_temp")?.desired, "kelvin");
+  const commanded = entity.read_only
+    ? null
+    : num(winningLease(entity, "color_temp")?.desired, "kelvin");
   const level = useLevel(reported, commanded, 2700);
   return (
-    <div className="flex items-center gap-2.5">
-      <Slider
-        label={`${entity.name} color temperature`}
-        value={level.value}
-        min={2000}
-        max={6500}
-        step={50}
-        tone="ink"
-        disabled={acquire.isPending}
-        onChange={level.setDraft}
-        onCommit={(kelvin) => {
-          acquire.mutate(
-            {
-              entityId: entity.id,
-              label: entity.name,
-              desired: { kind: "color_temp", kelvin: Math.round(kelvin) },
-              reason:
-                options?.reason ?? "Color temperature set from the web console",
-              priority: options?.priority,
-              ttlSeconds: options?.ttlSeconds,
-              quiet: true,
-            },
-            { onSettled: level.clear },
-          );
-        }}
-      />
-      <span className="w-12 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
-        {Math.round(level.value)} K
-      </span>
-    </div>
+    <ReadOnlyTip entity={entity} className="w-full">
+      <div className="flex w-full items-center gap-2.5">
+        <Slider
+          label={`${entity.name} color temperature`}
+          value={level.value}
+          min={2000}
+          max={6500}
+          step={50}
+          tone="ink"
+          disabled={acquire.isPending || entity.read_only}
+          onChange={level.setDraft}
+          onCommit={(kelvin) => {
+            acquire.mutate(
+              {
+                entityId: entity.id,
+                label: entity.name,
+                desired: { kind: "color_temp", kelvin: Math.round(kelvin) },
+                reason:
+                  options?.reason ??
+                  "Color temperature set from the web console",
+                ttlSeconds: options?.ttlSeconds,
+                quiet: true,
+              },
+              { onSettled: level.clear },
+            );
+          }}
+        />
+        <span className="w-12 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+          {Math.round(level.value)} K
+        </span>
+      </div>
+    </ReadOnlyTip>
   );
 }
 
@@ -213,41 +245,41 @@ export function VolumeSlider({
 }) {
   const acquire = useAcquireLease();
   const reported = num(observedTrait(entity, "media_player")?.value, "volume");
-  const commanded = num(
-    winningLease(entity, "media_player")?.desired,
-    "volume",
-  );
+  const commanded = entity.read_only
+    ? null
+    : num(winningLease(entity, "media_player")?.desired, "volume");
   const level = useLevel(
     reported === null ? null : Math.round(reported * 100),
     commanded === null ? null : Math.round(commanded * 100),
     0,
   );
   return (
-    <div className="flex items-center gap-2.5">
-      <Slider
-        label={`${entity.name} volume`}
-        value={level.value}
-        tone="ink"
-        disabled={acquire.isPending}
-        onChange={level.setDraft}
-        onCommit={(next) => {
-          acquire.mutate(
-            {
-              entityId: entity.id,
-              label: entity.name,
-              desired: mediaDesired(entity, { volume: next / 100 }),
-              reason: options?.reason ?? "Volume set from the web console",
-              priority: options?.priority,
-              ttlSeconds: options?.ttlSeconds,
-              quiet: true,
-            },
-            { onSettled: level.clear },
-          );
-        }}
-      />
-      <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
-        {Math.round(level.value)}%
-      </span>
-    </div>
+    <ReadOnlyTip entity={entity} className="w-full">
+      <div className="flex w-full items-center gap-2.5">
+        <Slider
+          label={`${entity.name} volume`}
+          value={level.value}
+          tone="ink"
+          disabled={acquire.isPending || entity.read_only}
+          onChange={level.setDraft}
+          onCommit={(next) => {
+            acquire.mutate(
+              {
+                entityId: entity.id,
+                label: entity.name,
+                desired: mediaDesired(entity, { volume: next / 100 }),
+                reason: options?.reason ?? "Volume set from the web console",
+                ttlSeconds: options?.ttlSeconds,
+                quiet: true,
+              },
+              { onSettled: level.clear },
+            );
+          }}
+        />
+        <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+          {Math.round(level.value)}%
+        </span>
+      </div>
+    </ReadOnlyTip>
   );
 }

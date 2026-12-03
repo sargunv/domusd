@@ -10,17 +10,20 @@ import {
   errorMessage,
   unwrap,
   type AcquireLeaseRequest,
+  type AgentAttachment,
   type AgentRunAcceptedResponse,
   type AgentSessionDetail,
+  type AgentSessionsResponse,
   type CreateUserRequest,
   type LeasePriority,
   type MutationResponse,
+  type SendAgentMessageRequest,
   type UpdateUserRequest,
 } from "./api";
 import { keys } from "./queries";
 import { toast } from "./toast";
 
-/** The lease owner this console acquires and releases leases as. */
+/** The owner this console sets and clears its overrides as. */
 export const WEB_OWNER = "web";
 
 /** How long a dashboard control holds its override, in seconds. */
@@ -65,7 +68,7 @@ export function useAcquireLease() {
             : input.ttlSeconds,
       };
       return unwrap(
-        api.POST("/api/v1/entities/{id}/leases", {
+        api.POST("/api/v1/entities/{id}/overrides", {
           params: { path: { id: input.entityId } },
           body,
         }),
@@ -83,7 +86,7 @@ export function useAcquireLease() {
     onError: (error, input) => {
       toast({
         tone: "fault",
-        title: `Couldn't override ${input.label ?? input.entityId}`,
+        title: `Couldn't change ${input.label ?? input.entityId}`,
         body: errorMessage(error),
       });
     },
@@ -96,7 +99,7 @@ export function useReleaseLease() {
   return useMutation({
     mutationFn: (input: { entityId: string; owner?: string; label?: string }) =>
       unwrap(
-        api.DELETE("/api/v1/entities/{id}/leases/{owner}", {
+        api.DELETE("/api/v1/entities/{id}/overrides/{owner}", {
           params: {
             path: { id: input.entityId, owner: input.owner ?? WEB_OWNER },
           },
@@ -105,14 +108,14 @@ export function useReleaseLease() {
     onSuccess: (result, input) => {
       toast({
         tone: "ok",
-        title: `Released ${input.label ?? input.entityId}`,
+        title: `${input.label ?? input.entityId} is back on auto`,
         body: summarize(result),
       });
     },
     onError: (error, input) => {
       toast({
         tone: "fault",
-        title: `Couldn't release ${input.label ?? input.entityId}`,
+        title: `Couldn't resume auto on ${input.label ?? input.entityId}`,
         body: errorMessage(error),
       });
     },
@@ -202,12 +205,6 @@ export function useRollbackConfig() {
   });
 }
 
-/** A short session title taken from the first prompt. */
-function titleFrom(prompt: string): string {
-  const line = prompt.trim().split("\n")[0] ?? "";
-  return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
-}
-
 /** Marks a cached session as running with the prompt that started it. */
 function markRunning(
   queryClient: QueryClient,
@@ -228,9 +225,49 @@ function markRunning(
   void queryClient.invalidateQueries({ queryKey: keys.agentSessions });
 }
 
+/** Whether a session still has the kernel's placeholder title. */
+export function isDefaultSessionTitle(title: string): boolean {
+  const text = title.trim().toLowerCase();
+  return (
+    text === "" ||
+    text === "new session" ||
+    text === "new conversation" ||
+    text === "new thread" ||
+    text === "untitled"
+  );
+}
+
+/** How long after the first prompt the kernel usually has a title ready. */
+const TITLE_REFETCH_MS = [2_500, 7_000] as const;
+
+/**
+ * Refetches a new session and the session list a little after its first
+ * prompt, so the title the kernel writes for it shows up on its own.
+ */
+function watchForTitle(queryClient: QueryClient, sessionId: string) {
+  for (const delay of TITLE_REFETCH_MS) {
+    window.setTimeout(() => {
+      const cached = queryClient.getQueryData<AgentSessionDetail>(
+        keys.agentSession(sessionId),
+      );
+      if (cached !== undefined && !isDefaultSessionTitle(cached.title)) {
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: keys.agentSessions });
+      void queryClient.invalidateQueries({
+        queryKey: keys.agentSession(sessionId),
+      });
+    }, delay);
+  }
+}
+
 export type SendAgentMessageInput = {
   sessionId: string | null;
   content: string;
+  model?: string | null;
+  /** "low", "medium" or "high"; leave out to let the model decide. */
+  reasoningEffort?: string | null;
+  attachments?: AgentAttachment[];
   /** Called as soon as a new session exists, before the run starts. */
   onSession?: (sessionId: string) => void;
 };
@@ -246,10 +283,9 @@ export function useSendAgentMessage() {
     mutationFn: async (input: SendAgentMessageInput) => {
       let sessionId = input.sessionId;
       if (sessionId === null) {
+        // Leave the title to the kernel, which names it from the first prompt.
         const session = await unwrap(
-          api.POST("/api/v1/agent/sessions", {
-            body: { title: titleFrom(input.content) },
-          }),
+          api.POST("/api/v1/agent/sessions", { body: {} }),
         );
         sessionId = session.id;
         queryClient.setQueryData(keys.agentSession(session.id), session);
@@ -260,14 +296,32 @@ export function useSendAgentMessage() {
       await queryClient.cancelQueries({
         queryKey: keys.agentSession(sessionId),
       });
+      const body: SendAgentMessageRequest = { content: input.content };
+      if (input.model) {
+        body.model = input.model;
+      }
+      if (input.reasoningEffort) {
+        body.reasoning_effort = input.reasoningEffort;
+      }
+      if (input.attachments !== undefined && input.attachments.length > 0) {
+        body.attachments = input.attachments;
+      }
       return unwrap(
         api.POST("/api/v1/agent/sessions/{id}/messages", {
           params: { path: { id: sessionId } },
-          body: { content: input.content },
+          body,
         }),
       );
     },
-    onSuccess: (accepted) => markRunning(queryClient, accepted),
+    onSuccess: (accepted) => {
+      const cached = queryClient.getQueryData<AgentSessionDetail>(
+        keys.agentSession(accepted.session_id),
+      );
+      markRunning(queryClient, accepted);
+      if (cached === undefined || isDefaultSessionTitle(cached.title)) {
+        watchForTitle(queryClient, accepted.session_id);
+      }
+    },
     onError: (error) => {
       toast({
         tone: "fault",
@@ -319,6 +373,84 @@ export function useCancelAgentRun() {
         body: errorMessage(error),
       });
     },
+  });
+}
+
+/** Renames a session, updating the list straight away. */
+export function useRenameAgentSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { sessionId: string; title: string }) =>
+      unwrap(
+        api.PATCH("/api/v1/agent/sessions/{id}", {
+          params: { path: { id: input.sessionId } },
+          body: { title: input.title },
+        }),
+      ),
+    onMutate: ({ sessionId, title }) => {
+      queryClient.setQueryData<AgentSessionsResponse>(
+        keys.agentSessions,
+        (current) =>
+          current && {
+            ...current,
+            sessions: current.sessions.map((session) =>
+              session.id === sessionId ? { ...session, title } : session,
+            ),
+          },
+      );
+      queryClient.setQueryData<AgentSessionDetail>(
+        keys.agentSession(sessionId),
+        (current) => current && { ...current, title },
+      );
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Couldn't rename this chat",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: (_result, _error, { sessionId }) => {
+      void queryClient.invalidateQueries({ queryKey: keys.agentSessions });
+      void queryClient.invalidateQueries({
+        queryKey: keys.agentSession(sessionId),
+      });
+    },
+  });
+}
+
+/** Deletes a session and its messages. */
+export function useDeleteAgentSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionId: string) =>
+      unwrap(
+        api.DELETE("/api/v1/agent/sessions/{id}", {
+          params: { path: { id: sessionId } },
+        }),
+      ),
+    onSuccess: (_result, sessionId) => {
+      queryClient.setQueryData<AgentSessionsResponse>(
+        keys.agentSessions,
+        (current) =>
+          current && {
+            ...current,
+            sessions: current.sessions.filter(
+              (session) => session.id !== sessionId,
+            ),
+          },
+      );
+      queryClient.removeQueries({ queryKey: keys.agentSession(sessionId) });
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Couldn't delete this chat",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: () =>
+      void queryClient.invalidateQueries({ queryKey: keys.agentSessions }),
   });
 }
 

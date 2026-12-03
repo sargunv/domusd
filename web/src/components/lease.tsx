@@ -1,14 +1,20 @@
 import { Link } from "@tanstack/react-router";
 
-import type { Lease } from "../lib/api";
-import { useReleaseLease, WEB_OWNER } from "../lib/mutations";
-import { formatCountdown, formatRelative, useNow } from "../lib/time";
-import { summarizeValue, traitLabel } from "../lib/traits";
+import type { EntityView, Lease } from "../lib/api";
+import { useReleaseLease } from "../lib/mutations";
+import {
+  formatCountdown,
+  formatRelative,
+  formatRemaining,
+  useNow,
+} from "../lib/time";
+import { priorityRank, summarizeValue, traitLabel } from "../lib/traits";
+import { useTemperatureUnit } from "../lib/units";
 import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
-import { PriorityBadge } from "../ui/priority";
+import { PriorityBadge, priorityLabel } from "../ui/priority";
 
-/** Time left on a lease, as a countdown with a thin draining bar. */
+/** Time left on an override, as a countdown with a thin draining bar. */
 export function TtlMeter({
   lease,
   className,
@@ -20,7 +26,7 @@ export function TtlMeter({
   if (!lease.expires_at) {
     return (
       <span className={cx("text-[12px] text-ink-3", className)}>
-        Until released
+        Until cleared
       </span>
     );
   }
@@ -58,6 +64,7 @@ export function TtlMeter({
   );
 }
 
+/** Clears an override so automations take the device back. */
 export function ReleaseButton({
   lease,
   label,
@@ -66,9 +73,6 @@ export function ReleaseButton({
   label?: string;
 }) {
   const release = useReleaseLease();
-  if (lease.priority === "safety" && lease.owner !== WEB_OWNER) {
-    return null;
-  }
   return (
     <Button
       size="xs"
@@ -82,12 +86,79 @@ export function ReleaseButton({
         })
       }
     >
-      {release.isPending ? "Releasing" : "Release"}
+      {release.isPending ? "Resuming" : "Resume auto"}
     </Button>
   );
 }
 
-/** One lease on one line: priority, what it asks for, who holds it, time left. */
+/**
+ * The strongest person-set override on an entity: manual first, then the
+ * steward's. Automations steering a device are normal and aren't shown.
+ */
+export function activeOverride(entity: EntityView): Lease | undefined {
+  let best: Lease | undefined;
+  for (const lease of entity.active_leases) {
+    if (lease.priority === "automation") {
+      continue;
+    }
+    if (
+      best === undefined ||
+      priorityRank(lease.priority) > priorityRank(best.priority) ||
+      (lease.priority === best.priority && lease.acquired_at > best.acquired_at)
+    ) {
+      best = lease;
+    }
+  }
+  return best;
+}
+
+/** "Manual override · auto resumes in 48m", or just "Manual override". */
+export function overrideSummary(lease: Lease, now: number): string {
+  const who = `${priorityLabel(lease.priority)} override`;
+  if (!lease.expires_at) {
+    return who;
+  }
+  const remaining = Date.parse(lease.expires_at) - now;
+  return remaining > 0
+    ? `${who} · auto resumes in ${formatRemaining(remaining)}`
+    : `${who} · auto resuming`;
+}
+
+/**
+ * A quiet line shown only while someone has overridden a device, with a way
+ * to hand it back to automations. Nothing renders otherwise.
+ */
+export function OverrideNote({
+  entity,
+  className,
+}: {
+  entity: EntityView;
+  className?: string;
+}) {
+  const now = useNow(15_000);
+  const lease = activeOverride(entity);
+  if (lease === undefined) {
+    return null;
+  }
+  return (
+    <div
+      className={cx(
+        "flex min-h-8 items-center gap-3 rounded-[6px] bg-bg px-2.5 py-1",
+        className,
+      )}
+    >
+      <p
+        className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2"
+        title={lease.reason || undefined}
+      >
+        {overrideSummary(lease, now)}
+      </p>
+      <ReleaseButton lease={lease} label={entity.name} />
+    </div>
+  );
+}
+
+/** One override on one line: who set it, what it asks for, time left. */
 export function LeaseLine({
   lease,
   state,
@@ -100,6 +171,7 @@ export function LeaseLine({
   showTrait?: boolean;
 }) {
   const suppressed = state === "suppressed";
+  const unit = useTemperatureUnit();
   return (
     <li className={cx("grid gap-0.5 py-2", suppressed && "opacity-60")}>
       <div className="flex min-w-0 items-center gap-2">
@@ -111,19 +183,21 @@ export function LeaseLine({
           )}
         >
           {showTrait ? `${traitLabel(lease.trait_kind)} ` : ""}
-          {summarizeValue(lease.desired)}
+          {summarizeValue(lease.desired, unit)}
         </span>
         <span className="min-w-0 shrink truncate text-[12.5px] text-ink-3">
           {lease.owner}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3">
           <TtlMeter lease={lease} />
-          {!suppressed && <ReleaseButton lease={lease} />}
+          {!suppressed && lease.priority !== "automation" && (
+            <ReleaseButton lease={lease} />
+          )}
         </span>
       </div>
       {(showEntity || lease.reason || suppressed) && (
         <p className="truncate pl-0.5 text-[12px] text-ink-3">
-          {suppressed && "Outranked. "}
+          {suppressed && "Waiting behind a stronger override. "}
           {showEntity && (
             <Link
               to="/entities/$id"

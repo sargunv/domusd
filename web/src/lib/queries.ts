@@ -18,6 +18,7 @@ export const keys = {
   configHistory: ["config", "history"] as const,
   agent: ["agent"] as const,
   agentStatus: ["agent", "status"] as const,
+  agentModels: ["agent", "models"] as const,
   agentSessions: ["agent", "sessions"] as const,
   agentSession: (id: string) => ["agent", "sessions", id] as const,
   authMe: ["auth", "me"] as const,
@@ -119,6 +120,12 @@ export const agentStatusQuery = queryOptions({
   queryKey: keys.agentStatus,
   queryFn: ({ signal }) => unwrap(api.GET("/api/v1/agent/status", { signal })),
   staleTime: 60_000,
+});
+
+export const agentModelsQuery = queryOptions({
+  queryKey: keys.agentModels,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/agent/models", { signal })),
+  staleTime: 5 * 60_000,
 });
 
 /** How often to recheck agent sessions while a run is in flight. */

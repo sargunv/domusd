@@ -1,12 +1,18 @@
-import type { EntityView, LeasePriority, ValueQuality } from "./api";
+import type {
+  EntityView,
+  TemperatureUnit,
+  TraitKind,
+  ValueQuality,
+} from "./api";
 import {
   bool,
   findMetric,
   formatNumber,
+  formatTemperature,
   metricInfo,
+  metricValue,
   num,
   observed,
-  priorityRank,
   str,
   summarizeValue,
   winningLease,
@@ -92,74 +98,141 @@ export function entityQuality(entity: EntityView): ValueQuality | "none" {
   return "ok";
 }
 
+/** Traits a person can change from the console. */
+const CONTROLLABLE: readonly TraitKind[] = [
+  "switchable",
+  "dimmable",
+  "color_temp",
+  "color_rgb",
+  "media_player",
+  "climate",
+];
+
+/** Whether an entity has anything the console can change. */
+export function isControllable(entity: EntityView): boolean {
+  return entity.declared_traits.some((kind) => CONTROLLABLE.includes(kind));
+}
+
 /**
- * A light or switch's power, as every view should show it: the winning lease
- * when there is one (what was commanded), otherwise what the device reports.
- * `converging` is true while the device hasn't confirmed the command yet.
+ * The override in effect for a trait, but only while it is still on its way
+ * to the device: newer than the device's last change, and asking for
+ * something the device doesn't report yet. Read-only entities never act on
+ * overrides, so they never have one in flight.
+ */
+function inFlight(entity: EntityView | undefined, kind: TraitKind) {
+  if (entity === undefined || entity.read_only) {
+    return undefined;
+  }
+  const lease = winningLease(entity, kind);
+  if (lease === undefined) {
+    return undefined;
+  }
+  const seen = observed(entity, kind);
+  if (
+    seen !== undefined &&
+    Date.parse(seen.last_changed) > Date.parse(lease.acquired_at)
+  ) {
+    // The device changed after the command and still disagrees; it isn't
+    // on its way any more, so the device's word stands.
+    return undefined;
+  }
+  return lease;
+}
+
+/**
+ * A light or switch's power. `on` is what the device reports, never what was
+ * asked for. `pending` is a newer command the device hasn't confirmed yet,
+ * or null when there's nothing in flight.
  */
 export function powerState(entity: EntityView | undefined): {
   reported: boolean | null;
-  commanded: boolean | null;
-  target: boolean;
-  converging: boolean;
+  on: boolean;
+  pending: boolean | null;
 } {
   const reported = bool(observed(entity, "switchable")?.value, "on");
-  const commanded = bool(winningLease(entity, "switchable")?.desired, "on");
+  const commanded = bool(inFlight(entity, "switchable")?.desired, "on");
   return {
     reported,
-    commanded,
-    target: commanded ?? reported ?? false,
-    converging: commanded !== null && commanded !== reported,
+    on: reported === true,
+    pending: commanded !== null && commanded !== reported ? commanded : null,
   };
 }
 
-/** Whether a light or switch is on, or has been told to turn on. */
+/** Whether a light or switch reports that it is on. */
 export function isLit(entity: EntityView): boolean {
   const kind = deviceKind(entity);
   if (kind !== "light" && kind !== "switch") {
     return false;
   }
-  return powerState(entity).target;
+  return powerState(entity).on;
+}
+
+/** A dimmer's brightness as the device reports it. */
+export function brightness(entity: EntityView): number | null {
+  return num(observed(entity, "dimmable")?.value, "brightness_pct");
+}
+
+/** A dimmer's commanded brightness while the device hasn't confirmed it. */
+export function pendingBrightness(entity: EntityView): number | null {
+  const commanded = num(
+    inFlight(entity, "dimmable")?.desired,
+    "brightness_pct",
+  );
+  if (commanded === null) {
+    return null;
+  }
+  const reported = brightness(entity);
+  return reported !== null && Math.round(reported) === Math.round(commanded)
+    ? null
+    : commanded;
 }
 
 /**
- * A dimmer's brightness, from the winning lease when there is one, otherwise
- * from the device. The same rule as {@link powerState}, so a slider, its
- * readout and the room's count never disagree.
+ * Where a light or switch is heading while a command is on its way: "On",
+ * "Off" or "40%". Null when the device already matches, when nothing was
+ * asked of it, or when it is read-only.
  */
-export function brightness(entity: EntityView): number | null {
-  return (
-    num(winningLease(entity, "dimmable")?.desired, "brightness_pct") ??
-    num(observed(entity, "dimmable")?.value, "brightness_pct")
-  );
-}
-
-export function topPriority(entity: EntityView): LeasePriority | undefined {
-  let top: LeasePriority | undefined;
-  for (const lease of entity.active_leases) {
-    if (top === undefined || priorityRank(lease.priority) > priorityRank(top)) {
-      top = lease.priority;
-    }
+export function pendingTarget(entity: EntityView): string | null {
+  const kind = deviceKind(entity);
+  if (kind !== "light" && kind !== "switch") {
+    return null;
   }
-  return top;
+  const power = powerState(entity);
+  const level = pendingBrightness(entity);
+  if (power.pending === false) {
+    return "Off";
+  }
+  if (power.pending === true) {
+    return level === null ? "On" : `${Math.round(level)}%`;
+  }
+  return power.on && level !== null ? `${Math.round(level)}%` : null;
 }
 
-function reading(entity: EntityView, metric: string): string | null {
+function reading(
+  entity: EntityView,
+  metric: string,
+  unit: TemperatureUnit,
+): string | null {
   const found = findMetric(entity, metric);
   if (found === null) {
     return null;
   }
-  const info = metricInfo(metric);
-  return `${formatNumber(found.value, info.digits)} ${info.unit}`.trim();
+  const info = metricInfo(metric, unit);
+  return `${formatNumber(metricValue(metric, found.value, unit), info.digits)} ${info.unit}`.trim();
 }
 
 /**
  * A short readout for a row: "64%", "612 ppm, 21.4 °C", "Playing", or null
  * when there's nothing to say yet. Readings are joined with commas, never
- * with dots. Lights and switches follow {@link powerState} and
- * {@link brightness}, so the readout always matches the switch and slider.
+ * with dots. Lights and switches say what the device reports, as
+ * {@link powerState} and {@link brightness} do; a command still on its way
+ * shows separately through {@link pendingTarget}. Temperatures show in
+ * `unit`.
  */
-export function readout(entity: EntityView): string | null {
+export function readout(
+  entity: EntityView,
+  unit: TemperatureUnit = "C",
+): string | null {
   if (entityQuality(entity) === "unavailable") {
     return "Unavailable";
   }
@@ -168,10 +241,10 @@ export function readout(entity: EntityView): string | null {
     case "light":
     case "switch": {
       const power = powerState(entity);
-      if (power.commanded === null && power.reported === null) {
+      if (power.reported === null) {
         return null;
       }
-      if (!power.target) {
+      if (!power.on) {
         return "Off";
       }
       const pct = brightness(entity);
@@ -179,7 +252,7 @@ export function readout(entity: EntityView): string | null {
     }
     case "air": {
       const parts = ["co2_ppm", "temp_c", "pm25_ugm3", "humidity_pct"]
-        .map((metric) => reading(entity, metric))
+        .map((metric) => reading(entity, metric, unit))
         .filter((value): value is string => value !== null)
         .slice(0, 2);
       return parts.length > 0 ? parts.join(", ") : null;
@@ -192,11 +265,11 @@ export function readout(entity: EntityView): string | null {
       const current = num(value, "current_temp_c");
       const target = num(value, "target_temp_c");
       if (current === null) {
-        return summarizeValue(value);
+        return summarizeValue(value, unit);
       }
       return target === null
-        ? `${formatNumber(current, 1)} °C`
-        : `${formatNumber(current, 1)} °C, set ${formatNumber(target, 1)} °C`;
+        ? formatTemperature(current, unit)
+        : `${formatTemperature(current, unit)}, set ${formatTemperature(target, unit)}`;
     }
     case "media": {
       const value = observed(entity, "media_player")?.value;
@@ -210,7 +283,7 @@ export function readout(entity: EntityView): string | null {
     }
     default: {
       const first = Object.values(entity.observed)[0];
-      return first === undefined ? null : summarizeValue(first.value);
+      return first === undefined ? null : summarizeValue(first.value, unit);
     }
   }
 }

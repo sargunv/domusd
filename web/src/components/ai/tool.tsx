@@ -76,9 +76,14 @@ const TOOLS: Record<string, ToolInfo> = {
     done: "Wrote a config file",
     icon: FilePen,
   },
+  control_device: {
+    running: "Controlling a device",
+    done: "Controlled a device",
+    icon: Hand,
+  },
   acquire_lease: {
-    running: "Overriding a device",
-    done: "Overrode a device",
+    running: "Controlling a device",
+    done: "Controlled a device",
     icon: Hand,
   },
   rollback_config: {

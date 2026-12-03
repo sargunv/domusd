@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
-import type { KernelEvent } from "../lib/api";
+import type { KernelEvent, TemperatureUnit } from "../lib/api";
 import { eventsQuery } from "../lib/queries";
 import { formatClock, formatTimestamp } from "../lib/time";
-import { bool, str, summarizeValue } from "../lib/traits";
+import { bool, str, summarizeValue, traitLabel } from "../lib/traits";
+import { useTemperatureUnit } from "../lib/units";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
 import { Segmented } from "../ui/segmented";
@@ -13,7 +14,7 @@ import { ErrorState, Loading } from "../ui/state";
 
 /** What sort of event this is, for filtering the log. */
 export type EventCategory =
-  | "lease"
+  | "override"
   | "command"
   | "report"
   | "automation"
@@ -34,15 +35,18 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return Object.fromEntries(Object.entries(value));
 }
 
-function describeEvent(payload: Record<string, unknown>): Described {
+function describeEvent(
+  payload: Record<string, unknown>,
+  unit: TemperatureUnit,
+): Described {
   const type = str(payload, "type") ?? "event";
   const owner = str(payload, "owner") ?? "someone";
-  const desired = summarizeValue(record(payload.desired));
+  const desired = summarizeValue(record(payload.desired), unit);
   switch (type) {
     case "trait_observed":
       return {
         title: "Reported",
-        detail: `${summarizeValue(record(payload.value))} from ${str(payload, "driver") ?? "driver"}`,
+        detail: `${summarizeValue(record(payload.value), unit)} from ${str(payload, "driver") ?? "driver"}`,
         tone: str(payload, "quality") === "ok" ? "off" : "warn",
         category: "report",
       };
@@ -55,25 +59,25 @@ function describeEvent(payload: Record<string, unknown>): Described {
       };
     case "lease_acquired":
       return {
-        title: "Lease acquired",
+        title: "Override set",
         detail:
-          `${owner} (${str(payload, "priority") ?? "?"}) wants ${desired}. ${str(payload, "reason") ?? ""}`.trim(),
+          `${owner} set ${desired}. ${str(payload, "reason") ?? ""}`.trim(),
         tone: "accent",
-        category: "lease",
+        category: "override",
       };
     case "lease_released":
       return {
-        title: "Lease released",
-        detail: `${owner} released ${str(payload, "trait_kind") ?? "a trait"}`,
+        title: "Override cleared",
+        detail: `${owner} handed ${traitLabel(str(payload, "trait_kind") ?? "it").toLowerCase()} back to auto`,
         tone: "off",
-        category: "lease",
+        category: "override",
       };
     case "lease_expired":
       return {
-        title: "Lease expired",
-        detail: `${owner}'s hold on ${str(payload, "trait_kind") ?? "a trait"} ran out`,
+        title: "Override expired",
+        detail: `${owner}'s override on ${traitLabel(str(payload, "trait_kind") ?? "it").toLowerCase()} ran out`,
         tone: "off",
-        category: "lease",
+        category: "override",
       };
     case "command_emitted":
       return {
@@ -169,7 +173,7 @@ function EventRow({
 
 const FILTERS: readonly { value: EventCategory | "all"; label: string }[] = [
   { value: "all", label: "All" },
-  { value: "lease", label: "Leases" },
+  { value: "override", label: "Overrides" },
   { value: "command", label: "Commands" },
   { value: "report", label: "Reports" },
   { value: "automation", label: "Automations" },
@@ -192,6 +196,7 @@ export function EventLog({
   className?: string;
 }) {
   const events = useQuery(eventsQuery(entityId, limit));
+  const unit = useTemperatureUnit();
   const [filter, setFilter] = useState<EventCategory | "all">("all");
   if (events.isPending) {
     return <Loading rows={4} label="Loading events" />;
@@ -207,11 +212,11 @@ export function EventLog({
   }
   const list = [...events.data.events]
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
-    .map((event) => ({ event, described: describeEvent(event.payload) }));
+    .map((event) => ({ event, described: describeEvent(event.payload, unit) }));
   if (list.length === 0) {
     return (
       <p className="py-2 text-[12.5px] text-ink-3">
-        No events yet. They appear as drivers report state and leases change.
+        No events yet. They appear as drivers report state and overrides change.
       </p>
     );
   }

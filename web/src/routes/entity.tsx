@@ -11,16 +11,24 @@ import {
   VolumeSlider,
   type OverrideOptions,
 } from "../components/controls";
+import { Readout } from "../components/device-row";
 import { EventLog } from "../components/events";
 import { Arbitration } from "../components/explain";
-import { ReleaseButton } from "../components/lease";
+import { OverrideNote } from "../components/lease";
 import { TraceList } from "../components/traces";
-import { ApiError, type EntityView } from "../lib/api";
-import { entityQuality, humanize } from "../lib/devices";
-import { WEB_OWNER } from "../lib/mutations";
+import { ApiError, type EntityView, type TemperatureUnit } from "../lib/api";
+import {
+  deviceKind,
+  entityQuality,
+  humanize,
+  isLit,
+  pendingTarget,
+  readout,
+} from "../lib/devices";
 import { entitiesQuery, entityQuery, explainQuery } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import { summarizeValue, traitLabel } from "../lib/traits";
+import { useTemperatureUnit } from "../lib/units";
 import { Badge } from "../ui/badge";
 import { Dot } from "../ui/dot";
 import { Section } from "../ui/section";
@@ -48,7 +56,13 @@ function BackLink() {
   );
 }
 
-function Reported({ entity }: { entity: EntityView }) {
+function Reported({
+  entity,
+  unit,
+}: {
+  entity: EntityView;
+  unit: TemperatureUnit;
+}) {
   const now = useNow(15_000);
   const kinds = [
     ...new Set([...entity.declared_traits, ...Object.keys(entity.observed)]),
@@ -65,7 +79,7 @@ function Reported({ entity }: { entity: EntityView }) {
             >
               <dt className="text-[12.5px] text-ink-3">{traitLabel(kind)}</dt>
               <dd className="min-w-0 truncate text-[13px] font-medium text-ink tabular-nums">
-                {obs ? summarizeValue(obs.value) : "No reading yet"}
+                {obs ? summarizeValue(obs.value, unit) : "No reading yet"}
               </dd>
               {obs ? (
                 <dd
@@ -87,10 +101,10 @@ function Reported({ entity }: { entity: EntityView }) {
 }
 
 const TTLS = [
-  { value: "900", label: "15m" },
+  { value: "1800", label: "30m" },
   { value: "3600", label: "1h" },
-  { value: "14400", label: "4h" },
-  { value: "none", label: "Until released" },
+  { value: "7200", label: "2h" },
+  { value: "none", label: "Indefinite" },
 ] as const;
 
 type Ttl = (typeof TTLS)[number]["value"];
@@ -104,21 +118,41 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Controls({ entity }: { entity: EntityView }) {
-  const [priority, setPriority] = useState<"manual" | "safety">("manual");
+/** The device's own reading, with where it's heading while a change lands. */
+function Now({ entity, unit }: { entity: EntityView; unit: TemperatureUnit }) {
+  const kind = deviceKind(entity);
+  if (
+    (kind !== "light" && kind !== "switch") ||
+    pendingTarget(entity) === null
+  ) {
+    return null;
+  }
+  return (
+    <Field label="Device says">
+      <Readout
+        entity={entity}
+        text={readout(entity, unit)}
+        empty="No reading"
+        lit={isLit(entity)}
+        className="text-[13px]"
+      />
+    </Field>
+  );
+}
+
+function Controls({
+  entity,
+  unit,
+}: {
+  entity: EntityView;
+  unit: TemperatureUnit;
+}) {
   const [ttl, setTtl] = useState<Ttl>("3600");
   const options: OverrideOptions = {
-    priority,
     ttlSeconds: ttl === "none" ? null : Number(ttl),
-    reason:
-      priority === "safety"
-        ? "Safety hold from the web console"
-        : "Manual override from the web console",
+    reason: "Changed from the web console",
   };
   const traits = entity.declared_traits;
-  const mine = entity.active_leases.filter(
-    (lease) => lease.owner === WEB_OWNER,
-  );
   const controllable =
     traits.includes("switchable") ||
     traits.includes("dimmable") ||
@@ -128,16 +162,14 @@ function Controls({ entity }: { entity: EntityView }) {
     return null;
   }
   return (
-    <Section
-      title="Controls"
-      aside={mine[0] && <ReleaseButton lease={mine[0]} label={entity.name} />}
-    >
+    <Section title="Controls">
       <div className="grid gap-0.5">
         {traits.includes("switchable") && (
           <Field label="Power">
             <PowerToggle entity={entity} options={options} />
           </Field>
         )}
+        <Now entity={entity} unit={unit} />
         {traits.includes("dimmable") && (
           <Field label="Brightness">
             <BrightnessSlider entity={entity} options={options} />
@@ -154,58 +186,51 @@ function Controls({ entity }: { entity: EntityView }) {
           </Field>
         )}
       </div>
-      <Collapsible.Root className="group/hold mt-2">
-        <Collapsible.Trigger className="-mx-1.5 inline-flex h-7 items-center gap-1.5 rounded-[5px] px-1.5 text-[12.5px] text-ink-2 hover:bg-subtle hover:text-ink">
-          <span className="text-ink-3">Hold as</span>
-          <span className="font-medium text-ink">
-            {priority === "safety" ? "Safety" : "Manual"}
-            {" · "}
-            {TTLS.find((item) => item.value === ttl)?.label}
-          </span>
-          <ChevronDown className="size-3.5 text-ink-3 transition-transform group-data-[state=open]/hold:rotate-180 motion-reduce:transition-none" />
-        </Collapsible.Trigger>
-        <Collapsible.Content className="disclose">
-          <div className="mt-1.5 grid gap-1.5 rounded-[6px] bg-bg p-2.5">
-            <Field label="Priority">
-              <Segmented
-                label="Override priority"
-                value={priority}
-                onValueChange={setPriority}
-                options={[
-                  { value: "manual", label: "Manual" },
-                  { value: "safety", label: "Safety" },
-                ]}
-              />
-            </Field>
-            <Field label="For">
+      <OverrideNote entity={entity} className="mt-2" />
+      {entity.read_only ? (
+        <p className="mt-2 text-[12px] leading-relaxed text-ink-3">
+          This device is in read-only shadow mode. domusd shows what it reports,
+          but won't switch it until its driver's{" "}
+          <code className="font-mono text-[11.5px] text-ink-2">read_only</code>{" "}
+          setting is turned off.
+        </p>
+      ) : (
+        <Collapsible.Root className="group/duration mt-2">
+          <Collapsible.Trigger className="-mx-1.5 inline-flex h-7 items-center gap-1.5 rounded-[5px] px-1.5 text-[12.5px] text-ink-2 hover:bg-subtle hover:text-ink">
+            <span className="text-ink-3">Override duration</span>
+            <span className="font-medium text-ink">
+              {TTLS.find((item) => item.value === ttl)?.label}
+            </span>
+            <ChevronDown className="size-3.5 text-ink-3 transition-transform group-data-[state=open]/duration:rotate-180 motion-reduce:transition-none" />
+          </Collapsible.Trigger>
+          <Collapsible.Content className="disclose">
+            <div className="mt-1.5 grid gap-1.5 rounded-[6px] bg-bg p-2.5">
               <Segmented
                 label="Override duration"
                 value={ttl}
                 onValueChange={setTtl}
                 options={TTLS}
               />
-            </Field>
-            <p className="text-[12px] leading-relaxed text-ink-3">
-              {priority === "safety"
-                ? "A safety hold outranks every automation, steward and manual lease."
-                : "A manual override outranks automations and the steward, but not safety holds."}{" "}
-              Guardrails may shorten it.
-            </p>
-          </div>
-        </Collapsible.Content>
-      </Collapsible.Root>
+              <p className="text-[12px] leading-relaxed text-ink-3">
+                Changes you make here stay put for this long, then your
+                automations take over again.
+              </p>
+            </div>
+          </Collapsible.Content>
+        </Collapsible.Root>
+      )}
     </Section>
   );
 }
 
-function Leases({ id, count }: { id: string; count: number }) {
+function WhyThisState({ id, count }: { id: string; count: number }) {
   const explain = useQuery(explainQuery(id));
   return (
     <Section
-      title="Leases and arbitration"
+      title="Who's in control"
       aside={
         <span className="tabular-nums">
-          {count === 1 ? "1 active" : `${count} active`}
+          {count === 1 ? "1 override" : `${count} overrides`}
         </span>
       }
     >
@@ -225,6 +250,7 @@ function Leases({ id, count }: { id: string; count: number }) {
 export function EntityRoute() {
   const { id } = route.useParams();
   const entity = useQuery(entityQuery(id));
+  const unit = useTemperatureUnit();
   const rooms = useQuery({
     ...entitiesQuery,
     select: (data) => data.rooms,
@@ -294,13 +320,21 @@ export function EntityRoute() {
               Matter
             </Badge>
           )}
+          {e.read_only && (
+            <Badge
+              tone="steel"
+              title="domusd watches this device but won't switch it"
+            >
+              Shadow (read-only)
+            </Badge>
+          )}
           {quality === "stale" && <Badge tone="warn">Stale</Badge>}
           {quality === "unavailable" && <Badge tone="fault">Unavailable</Badge>}
         </p>
       </header>
-      <Controls entity={e} />
-      <Reported entity={e} />
-      <Leases id={id} count={e.active_leases.length} />
+      <Controls entity={e} unit={unit} />
+      <Reported entity={e} unit={unit} />
+      <WhyThisState id={id} count={e.active_leases.length} />
       <Section title="Recent events">
         <EventLog entityId={id} limit={20} />
       </Section>

@@ -4,20 +4,16 @@ import { MousePointerClick, Search, X } from "lucide-react";
 import { useMemo } from "react";
 
 import { PowerToggle, usePower } from "../components/controls";
-import { DeviceIcon, useNoDrivers } from "../components/device-row";
+import { DeviceIcon, Readout, useNoDrivers } from "../components/device-row";
+import { activeOverride } from "../components/lease";
 import type { EntityView } from "../lib/api";
-import {
-  deviceKind,
-  entityQuality,
-  humanize,
-  readout,
-  topPriority,
-} from "../lib/devices";
+import { deviceKind, entityQuality, humanize, readout } from "../lib/devices";
 import { entitiesQuery } from "../lib/queries";
+import { useTemperatureUnit } from "../lib/units";
 import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
-import { PriorityBadge } from "../ui/priority";
+import { PriorityBadge, priorityLabel } from "../ui/priority";
 import { Segmented } from "../ui/segmented";
 import { Empty, ErrorState, Loading } from "../ui/state";
 
@@ -54,7 +50,7 @@ const route = getRouteApi("/entities");
 
 function matches(entity: EntityView, status: EntityStatus): boolean {
   if (status === "overridden") {
-    return entity.active_leases.length > 0;
+    return entity.active_leases.some((lease) => lease.priority === "manual");
   }
   return entityQuality(entity) === status;
 }
@@ -81,11 +77,11 @@ function EntityRow({
   const switchable = entity.declared_traits.includes("switchable");
   const power = usePower(entity);
   const kind = deviceKind(entity);
-  const lit = (kind === "light" || kind === "switch") && power.target;
+  const lit = (kind === "light" || kind === "switch") && power.on;
   const quality = entityQuality(entity);
   const dot = QUALITY_DOT[quality];
-  const top = topPriority(entity);
-  const text = readout(entity);
+  const override = activeOverride(entity);
+  const text = readout(entity, useTemperatureUnit());
   return (
     <li
       className={cx(
@@ -110,21 +106,16 @@ function EntityRow({
         >
           {entity.name}
         </Link>
-        <span
-          className={cx(
-            "max-w-40 shrink-0 truncate text-[12.5px] tabular-nums",
-            text === null && "text-ink-3",
-            text !== null && quality === "unavailable" && "text-fault",
-            text !== null &&
-              quality !== "unavailable" &&
-              (lit ? "font-medium text-ink" : "text-ink-2"),
-          )}
-        >
-          {text ?? (noDrivers ? "—" : "No reading")}
-        </span>
+        <Readout
+          entity={entity}
+          text={text}
+          empty={noDrivers ? "—" : "No reading"}
+          lit={lit}
+          className="max-w-48 shrink-0 text-[12.5px]"
+        />
       </span>
       <span className="flex min-w-0 items-center gap-2.5">
-        {top && <PriorityBadge priority={top} />}
+        {override && <PriorityBadge priority={override.priority} />}
         {dot && <Dot tone={dot.tone} size="sm" label={dot.label} />}
         {switchable && quality !== "unavailable" ? (
           <span className="relative z-10 flex">
@@ -252,7 +243,7 @@ export function DevicesLayout() {
                 { value: "all", label: "All", count: all.length },
                 {
                   value: "overridden",
-                  label: "Held",
+                  label: "Manual",
                   count: count("overridden"),
                 },
                 { value: "stale", label: "Stale", count: count("stale") },
@@ -385,10 +376,14 @@ export function DevicesIndex() {
       if (quality === "stale") {
         return { entity, tone: "warn" as const, note: "Stale reading" };
       }
-      const top = topPriority(entity);
-      return top === undefined
+      const override = activeOverride(entity);
+      return override === undefined
         ? null
-        : { entity, tone: "focus" as const, note: `Held by a ${top} lease` };
+        : {
+            entity,
+            tone: "focus" as const,
+            note: `${priorityLabel(override.priority)} override`,
+          };
     })
     .filter((item) => item !== null)
     .slice(0, 12);
@@ -397,8 +392,8 @@ export function DevicesIndex() {
       <div className="flex items-start gap-3 text-[13px] text-ink-2">
         <MousePointerClick className="mt-0.5 size-4 shrink-0 text-ink-3" />
         <p>
-          Pick a device to control it, see which lease is holding it and why,
-          and read its recent events.
+          Pick a device to control it, see who's in control and why, and read
+          its recent events.
         </p>
       </div>
       {attention.length > 0 && (

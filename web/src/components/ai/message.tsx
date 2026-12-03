@@ -66,26 +66,64 @@ export function MessageTime({ iso }: { iso: string }) {
   );
 }
 
-/** A prompt the person sent. */
+/** Images sent with a prompt, as small rounded thumbnails. */
+function BubbleImages({
+  images,
+  pending,
+}: {
+  images: readonly { name?: string | null; url: string }[];
+  pending: boolean;
+}) {
+  return (
+    <ul
+      aria-label="Attached images"
+      className={cx(
+        "flex max-w-[min(38rem,88%)] flex-wrap justify-end gap-1.5",
+        pending && "opacity-70",
+      )}
+    >
+      {images.map((image, index) => (
+        <li
+          key={`${index}:${image.name ?? ""}`}
+          title={image.name ?? undefined}
+          className="overflow-hidden rounded-[8px] border border-line bg-subtle"
+        >
+          <img
+            src={image.url}
+            alt={image.name ?? "Attached image"}
+            className="block size-24 object-cover sm:size-28"
+          />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A prompt the person sent, with any images that went with it. */
 export function UserBubble({
   children,
+  images = [],
   at,
   pending = false,
 }: {
   children: string;
+  images?: readonly { name?: string | null; url: string }[];
   at?: string;
   pending?: boolean;
 }) {
   return (
     <>
-      <div
-        className={cx(
-          "max-w-[min(38rem,88%)] rounded-[10px] rounded-br-[3px] bg-subtle px-3.5 py-2 text-[15px] leading-relaxed break-words whitespace-pre-wrap text-ink",
-          pending && "opacity-70",
-        )}
-      >
-        {children}
-      </div>
+      {images.length > 0 && <BubbleImages images={images} pending={pending} />}
+      {children.trim() !== "" && (
+        <div
+          className={cx(
+            "max-w-[min(38rem,88%)] rounded-[10px] rounded-br-[3px] bg-subtle px-3.5 py-2 text-[15px] leading-relaxed break-words whitespace-pre-wrap text-ink",
+            pending && "opacity-70",
+          )}
+        >
+          {children}
+        </div>
+      )}
       {pending ? (
         <span className="text-[11.5px] text-ink-3">Sending…</span>
       ) : (

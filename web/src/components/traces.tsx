@@ -192,7 +192,7 @@ export function TraceList({
   if (grouped.length === 0) {
     return (
       <p className="py-2 text-[12.5px] text-ink-3">
-        No traces yet. Each command, lease and automation run leaves one.
+        No traces yet. Each command, override and automation run leaves one.
       </p>
     );
   }

@@ -13,6 +13,7 @@ export function Select({
   label,
   showLabel = true,
   disabled,
+  variant = "default",
   className,
 }: {
   value: string;
@@ -21,6 +22,8 @@ export function Select({
   label: string;
   showLabel?: boolean;
   disabled?: boolean;
+  /** `quiet` drops the border, for toolbars such as a composer's footer. */
+  variant?: "default" | "quiet";
   className?: string;
 }) {
   return (
@@ -32,13 +35,20 @@ export function Select({
       <Primitive.Trigger
         aria-label={label}
         className={cx(
-          "inline-flex h-7 min-w-0 items-center justify-between gap-1.5 rounded-[5px] border border-line bg-surface px-2 text-[13px]",
-          "hover:border-line-strong disabled:opacity-50",
+          "inline-flex min-w-0 items-center justify-between rounded-[5px] disabled:opacity-50",
+          variant === "quiet"
+            ? "h-6 gap-1 px-1.5 text-[12px] text-ink-2 hover:bg-subtle hover:text-ink data-[state=open]:bg-subtle pointer-coarse:h-9"
+            : "h-7 gap-1.5 border border-line bg-surface px-2 text-[13px] hover:border-line-strong",
           className,
         )}
       >
         {showLabel && <span className="text-ink-3">{label}</span>}
-        <span className="flex-1 truncate text-left font-medium text-ink">
+        <span
+          className={cx(
+            "flex-1 truncate text-left font-medium",
+            variant === "default" && "text-ink",
+          )}
+        >
           <Primitive.Value />
         </span>
         <Primitive.Icon>

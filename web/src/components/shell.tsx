@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 import type { UserRole } from "../lib/api";
-import { useLiveStatus, type LiveStatus } from "../lib/live";
+import { getLastEventAt, useLiveStatus, type LiveStatus } from "../lib/live";
 import {
   agentSessionsQuery,
   agentStatusQuery,
@@ -20,9 +20,11 @@ import {
   entitiesQuery,
   healthQuery,
 } from "../lib/queries";
+import { formatRelative, useNow } from "../lib/time";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
 import { Toaster } from "../ui/toaster";
+import { Tip, TipProvider } from "../ui/tooltip";
 
 type NavItem = {
   to: "/" | "/entities" | "/agent" | "/system";
@@ -33,29 +35,29 @@ type NavItem = {
 
 const NAV: readonly NavItem[] = [
   { to: "/", label: "Home", icon: House, exact: true },
-  { to: "/entities", label: "Devices", icon: Boxes, exact: false },
   { to: "/agent", label: "Steward", icon: Bot, exact: false },
+  { to: "/entities", label: "Devices", icon: Boxes, exact: false },
   { to: "/system", label: "System", icon: Settings2, exact: false },
 ];
 
-const LIVE: Record<LiveStatus, { tone: DotTone; text: string; hint: string }> =
-  {
-    open: {
-      tone: "ok",
-      text: "Live",
-      hint: "Receiving changes from the kernel as they happen",
-    },
-    connecting: {
-      tone: "accent",
-      text: "Connecting",
-      hint: "Connecting to the kernel's event stream",
-    },
-    closed: {
-      tone: "fault",
-      text: "Offline, retrying",
-      hint: "Not connected to the kernel's event stream; refreshing every 15 seconds",
-    },
-  };
+/** Only shown while the live connection is down; a healthy one stays quiet. */
+const LIVE: Record<
+  Exclude<LiveStatus, "open">,
+  { tone: DotTone; text: string; short: string; hint: string }
+> = {
+  connecting: {
+    tone: "accent",
+    text: "Connecting",
+    short: "Connecting",
+    hint: "Connecting to the kernel's live updates over WebSocket.",
+  },
+  closed: {
+    tone: "fault",
+    text: "Offline, retrying",
+    short: "Offline",
+    hint: "The kernel's live updates (WebSocket) are disconnected. Retrying, and refreshing every 15 seconds meanwhile.",
+  },
+};
 
 export const ROLE_LABEL: Record<UserRole, string> = {
   admin: "Admin",
@@ -139,6 +141,10 @@ function Avatar({ name, className }: { name: string; className?: string }) {
   );
 }
 
+/**
+ * The Steward's nav dot: a pulsing slate dot while it works, a fault dot
+ * when it can't be reached, and nothing at all when it's simply idle.
+ */
 function useStewardDot(): {
   tone: DotTone;
   pulse: boolean;
@@ -150,11 +156,49 @@ function useStewardDot(): {
   if (!enabled) {
     return null;
   }
+  if (sessions.isError) {
+    return {
+      tone: "fault",
+      pulse: false,
+      label: "Steward can't be reached. Open it to see what went wrong.",
+    };
+  }
   const running =
     sessions.data?.sessions.some((session) => session.running) === true;
   return running
-    ? { tone: "accent", pulse: true, label: "The steward is working" }
-    : { tone: "ok", pulse: false, label: "The steward is ready" };
+    ? {
+        tone: "steel",
+        pulse: true,
+        label: "Steward is working… It keeps going if you leave this page.",
+      }
+    : null;
+}
+
+function StewardDot({
+  dot,
+  className,
+}: {
+  dot: NonNullable<ReturnType<typeof useStewardDot>>;
+  className?: string;
+}) {
+  return (
+    <Tip content={dot.label} side="right">
+      <span
+        role="img"
+        aria-label={dot.label}
+        className={cx("inline-flex p-1", className)}
+      >
+        <Dot tone={dot.tone} size="sm" pulse={dot.pulse} />
+      </span>
+    </Tip>
+  );
+}
+
+function lastEventText(now: number): string {
+  const last = getLastEventAt();
+  return last === null
+    ? "No updates received yet."
+    : `Last update ${formatRelative(new Date(last).toISOString(), now)}.`;
 }
 
 function Account() {
@@ -210,17 +254,38 @@ function Account() {
   );
 }
 
-function LiveLine() {
+/** The connection, only while it's down. Its tip says why and since when. */
+function LivePill({ compact = false }: { compact?: boolean }) {
   const status = useLiveStatus();
+  const now = useNow(10_000);
+  if (status === "open") {
+    return null;
+  }
   const live = LIVE[status];
   return (
-    <p
-      className="flex h-7 items-center gap-2 px-2 text-[12px] text-ink-2"
-      title={live.hint}
+    <Tip
+      content={
+        <>
+          {live.hint} {lastEventText(now)}
+        </>
+      }
+      side={compact ? "bottom" : "right"}
     >
-      <Dot tone={live.tone} size="sm" pulse={status !== "open"} />
-      {live.text}
-    </p>
+      <span
+        role="status"
+        tabIndex={0}
+        className={cx(
+          "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11.5px] font-medium",
+          status === "closed"
+            ? "border-fault/35 text-fault"
+            : "border-line text-ink-2",
+          !compact && "mx-2 justify-self-start",
+        )}
+      >
+        <Dot tone={live.tone} size="sm" pulse />
+        {compact ? live.short : live.text}
+      </span>
+    </Tip>
   );
 }
 
@@ -255,18 +320,13 @@ function Sidebar() {
               </span>
             )}
             {to === "/agent" && steward && (
-              <Dot
-                tone={steward.tone}
-                size="sm"
-                pulse={steward.pulse}
-                label={steward.label}
-              />
+              <StewardDot dot={steward} className="-mr-1" />
             )}
           </Link>
         ))}
       </nav>
       <div className="mt-auto grid gap-1 border-t border-line p-2">
-        <LiveLine />
+        <LivePill />
         <Account />
       </div>
     </aside>
@@ -274,28 +334,12 @@ function Sidebar() {
 }
 
 function MobileHeader() {
-  const status = useLiveStatus();
-  const live = LIVE[status];
   const me = useQuery(authMeQuery);
   return (
     <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-line bg-surface px-3 md:hidden">
       <Mark />
       <HomeName className="flex-1" />
-      {status !== "open" && (
-        <span
-          role="status"
-          title={live.hint}
-          className={cx(
-            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11.5px] font-medium",
-            status === "closed"
-              ? "border-fault/35 text-fault"
-              : "border-line text-ink-2",
-          )}
-        >
-          <Dot tone={live.tone} size="sm" pulse />
-          {status === "closed" ? "Offline" : "Connecting"}
-        </span>
-      )}
+      <LivePill compact />
       {me.data && (
         <Link
           to="/system"
@@ -331,6 +375,7 @@ function MobileTabs() {
                 tone={steward.tone}
                 size="sm"
                 pulse={steward.pulse}
+                label={steward.label}
                 className="absolute -top-0.5 -right-1"
               />
             )}
@@ -348,23 +393,25 @@ function MobileTabs() {
  */
 export function Shell() {
   return (
-    <div className="flex h-dvh flex-col bg-bg text-ink md:flex-row">
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[5px] focus:bg-surface focus:px-3 focus:py-2"
-      >
-        Skip to content
-      </a>
-      <Sidebar />
-      <MobileHeader />
-      <main
-        id="main"
-        className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
-      >
-        <Outlet />
-      </main>
-      <MobileTabs />
-      <Toaster />
-    </div>
+    <TipProvider>
+      <div className="flex h-dvh flex-col bg-bg text-ink md:flex-row">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[5px] focus:bg-surface focus:px-3 focus:py-2"
+        >
+          Skip to content
+        </a>
+        <Sidebar />
+        <MobileHeader />
+        <main
+          id="main"
+          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
+        >
+          <Outlet />
+        </main>
+        <MobileTabs />
+        <Toaster />
+      </div>
+    </TipProvider>
   );
 }

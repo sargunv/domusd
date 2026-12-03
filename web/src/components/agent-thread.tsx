@@ -5,6 +5,7 @@ import {
   type LiveRun,
 } from "../lib/agent-stream";
 import type { AgentMessage } from "../lib/api";
+import { attachmentUrl } from "../lib/attachments";
 import { useSmoothedText } from "../lib/smooth-text";
 import { useNow } from "../lib/time";
 import {
@@ -148,7 +149,15 @@ export function MessageItem({ message }: { message: AgentMessage }) {
   if (message.role === "user") {
     return (
       <Message from="user">
-        <UserBubble at={message.created_at}>{message.content}</UserBubble>
+        <UserBubble
+          at={message.created_at}
+          images={(message.attachments ?? []).map((attachment) => ({
+            name: attachment.name,
+            url: attachmentUrl(attachment),
+          }))}
+        >
+          {message.content}
+        </UserBubble>
       </Message>
     );
   }
@@ -215,10 +224,18 @@ export function LiveTurn({ run }: { run: LiveRun | null }) {
 }
 
 /** A prompt on its way to the kernel. */
-export function PendingPrompt({ content }: { content: string }) {
+export function PendingPrompt({
+  content,
+  images = [],
+}: {
+  content: string;
+  images?: readonly { name?: string | null; url: string }[];
+}) {
   return (
     <Message from="user">
-      <UserBubble pending>{content}</UserBubble>
+      <UserBubble pending images={images}>
+        {content}
+      </UserBubble>
     </Message>
   );
 }

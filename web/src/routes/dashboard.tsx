@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Lightbulb, Sparkles, Unplug } from "lucide-react";
+import { ArrowRight, Eye, Lightbulb, Sparkles, Unplug } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PowerToggle } from "../components/controls";
@@ -9,199 +9,30 @@ import {
   DeviceRow,
   MediaKey,
   MissingRow,
-  readoutTone,
+  Readout,
 } from "../components/device-row";
-import type { DashboardPage, EntityView } from "../lib/api";
+import type { EntityView, TemperatureUnit } from "../lib/api";
 import {
   deviceKind,
   entityQuality,
-  humanize,
+  isControllable,
   isLit,
   readout,
 } from "../lib/devices";
-import { DASHBOARD_TTL_SECONDS, useActivateScene } from "../lib/mutations";
+import {
+  fromPage,
+  fromTopology,
+  type Chip,
+  type Panel,
+  type Scene,
+  type Strip,
+} from "../lib/home";
+import { useActivateScene } from "../lib/mutations";
 import { dashboardsQuery, driversQuery, entitiesQuery } from "../lib/queries";
-import { findMetric, formatNumber, metricInfo } from "../lib/traits";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
 import { Segmented } from "../ui/segmented";
 import { Empty, ErrorState } from "../ui/state";
-
-type Row =
-  | { kind: "entity"; key: string; entity: EntityView; label?: string | null }
-  | { kind: "missing"; key: string; label: string; target?: string | null };
-
-type Panel = { key: string; title: string; rows: Row[] };
-/** A non-room section's widgets, drawn as a strip of compact tiles. */
-type Strip = { key: string; title: string; rows: Row[] };
-type Scene = { id: string; label: string };
-type Chip = {
-  key: string;
-  label: string;
-  value: string;
-  unit: string;
-  entityId: string;
-  stale: boolean;
-};
-
-type Home = {
-  scenes: Scene[];
-  chips: Chip[];
-  strips: Strip[];
-  panels: Panel[];
-};
-
-const ENTITY_WIDGETS = new Set([
-  "toggle",
-  "dimmer",
-  "media_card",
-  "status_badge",
-]);
-
-function chipsFor(entity: EntityView, metrics: readonly string[]): Chip[] {
-  const chips: Chip[] = [];
-  for (const metric of metrics) {
-    const found = findMetric(entity, metric);
-    if (found === null) {
-      continue;
-    }
-    const info = metricInfo(metric);
-    chips.push({
-      key: `${entity.id}:${metric}`,
-      label: info.label,
-      value: formatNumber(found.value, info.digits),
-      unit: info.unit,
-      entityId: entity.id,
-      stale: found.observed.quality !== "ok",
-    });
-  }
-  return chips;
-}
-
-function entityRows(
-  ids: readonly string[],
-  entities: ReadonlyMap<string, EntityView>,
-): Row[] {
-  return ids.map((id) => {
-    const entity = entities.get(id);
-    return entity === undefined
-      ? { kind: "missing", key: id, label: id, target: id }
-      : { kind: "entity", key: id, entity };
-  });
-}
-
-/** Reads a Starlark dashboard page into scenes, readings and panels of rows. */
-function fromPage(
-  page: DashboardPage,
-  entities: ReadonlyMap<string, EntityView>,
-  rooms: Record<string, string>,
-): Home {
-  const scenes: Scene[] = [];
-  const chips: Chip[] = [];
-  const strips: Strip[] = [];
-  const panels: Panel[] = [];
-  page.sections.forEach((section, sectionIndex) => {
-    let loose: Strip | undefined;
-    section.widgets.forEach((widget, index) => {
-      const key = `${sectionIndex}:${index}`;
-      const entity = widget.entity_id
-        ? entities.get(widget.entity_id)
-        : undefined;
-      if (widget.type === "scene_button") {
-        if (widget.scene) {
-          scenes.push({
-            id: widget.scene,
-            label: widget.label ?? widget.scene,
-          });
-        }
-        return;
-      }
-      if (widget.type === "metric_card") {
-        if (entity !== undefined) {
-          chips.push(...chipsFor(entity, widget.metrics ?? []));
-        }
-        return;
-      }
-      if (widget.type === "room_card") {
-        panels.push({
-          key,
-          title:
-            widget.title ??
-            rooms[widget.room_id ?? ""] ??
-            (widget.room_id ? humanize(widget.room_id) : "Room"),
-          rows: entityRows(widget.entity_ids ?? [], entities),
-        });
-        return;
-      }
-      if (loose === undefined) {
-        loose = {
-          key: `section:${sectionIndex}`,
-          title: section.title,
-          rows: [],
-        };
-        strips.push(loose);
-      }
-      const label = widget.label ?? widget.title ?? null;
-      if (!ENTITY_WIDGETS.has(widget.type)) {
-        loose.rows.push({
-          kind: "missing",
-          key,
-          label: label ?? widget.type,
-          target: `A ${widget.type} widget`,
-        });
-      } else if (entity === undefined) {
-        loose.rows.push({
-          kind: "missing",
-          key,
-          label: label ?? widget.entity_id ?? widget.type,
-          target: widget.entity_id,
-        });
-      } else if (
-        !loose.rows.some(
-          (row) => row.kind === "entity" && row.entity.id === entity.id,
-        )
-      ) {
-        loose.rows.push({ kind: "entity", key, entity, label });
-      }
-    });
-  });
-  return {
-    scenes,
-    chips,
-    strips: strips.filter((strip) => strip.rows.length > 0),
-    panels: panels.filter((panel) => panel.rows.length > 0),
-  };
-}
-
-/** Without a dashboard: one panel per room, with air readings up top. */
-function fromTopology(
-  all: readonly EntityView[],
-  rooms: Record<string, string>,
-): Home {
-  const byRoom = new Map<string, EntityView[]>();
-  for (const entity of all) {
-    byRoom.set(entity.room, [...(byRoom.get(entity.room) ?? []), entity]);
-  }
-  const order = [...Object.keys(rooms), ...byRoom.keys()];
-  const panels: Panel[] = [...new Set(order)]
-    .filter((room) => byRoom.has(room))
-    .map((room) => ({
-      key: room,
-      title: rooms[room] ?? humanize(room),
-      rows: (byRoom.get(room) ?? []).map((entity) => ({
-        kind: "entity" as const,
-        key: entity.id,
-        entity,
-      })),
-    }));
-  const chips = all
-    .filter((entity) => deviceKind(entity) === "air")
-    .slice(0, 1)
-    .flatMap((entity) =>
-      chipsFor(entity, ["co2_ppm", "temp_c", "humidity_pct"]),
-    );
-  return { scenes: [], chips, strips: [], panels };
-}
 
 function ScenePill({ scene }: { scene: Scene }) {
   const activate = useActivateScene();
@@ -303,15 +134,17 @@ function PanelView({ panel, noDrivers }: { panel: Panel; noDrivers: boolean }) {
 }
 
 /**
- * Shortcuts from the dashboard's non-room sections, as one line of compact
- * chips, so they don't repeat the room panels below at full size.
+ * Sections marked `layout = "strip"`, as one line of compact chips above the
+ * cards.
  */
 function Shortcuts({
   strips,
   noDrivers,
+  unit,
 }: {
   strips: Strip[];
   noDrivers: boolean;
+  unit: TemperatureUnit;
 }) {
   return (
     <div className="no-scrollbar -mx-3 -my-1 flex items-center gap-2 overflow-x-auto px-3 py-1 md:mx-0 md:flex-wrap md:px-0">
@@ -327,6 +160,7 @@ function Shortcuts({
                 entity={row.entity}
                 label={row.label}
                 noDrivers={noDrivers}
+                unit={unit}
               />
             ) : (
               <span
@@ -351,14 +185,16 @@ function QuickChip({
   entity,
   label,
   noDrivers,
+  unit,
 }: {
   entity: EntityView;
   label?: string | null;
   noDrivers: boolean;
+  unit: TemperatureUnit;
 }) {
   const name = label ?? entity.name;
   const lit = isLit(entity);
-  const text = readout(entity);
+  const text = readout(entity, unit);
   const unavailable = entityQuality(entity) === "unavailable";
   return (
     <div
@@ -381,14 +217,13 @@ function QuickChip({
       >
         {name}
       </Link>
-      <span
-        className={cx(
-          "text-[12.5px] whitespace-nowrap tabular-nums",
-          readoutTone(entity, text === null, lit),
-        )}
-      >
-        {text ?? (noDrivers ? "—" : "No reading")}
-      </span>
+      <Readout
+        entity={entity}
+        text={text}
+        empty={noDrivers ? "—" : "No reading"}
+        lit={lit}
+        className="text-[12.5px] whitespace-nowrap"
+      />
       {!unavailable && entity.declared_traits.includes("switchable") && (
         <span className="relative z-10 ml-0.5 flex">
           <PowerToggle entity={entity} label={name} />
@@ -420,6 +255,35 @@ function NoDriversBanner() {
         className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong hover:bg-subtle pointer-coarse:h-10"
       >
         Open System
+        <ArrowRight className="size-3.5" />
+      </Link>
+    </div>
+  );
+}
+
+/**
+ * One calm line while every controllable device is read-only: the console
+ * mirrors the house but won't switch anything yet.
+ */
+function ShadowBanner() {
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[8px] border border-line bg-surface px-3.5 py-2.5"
+    >
+      <Eye className="size-4 shrink-0 text-steel" strokeWidth={1.75} />
+      <p className="min-w-0 flex-1 text-[13px] text-ink-2">
+        <span className="font-medium text-ink">Shadow mode (read-only).</span>{" "}
+        domusd is watching your devices but won't switch them until you turn off
+        a driver's{" "}
+        <code className="font-mono text-[12px] text-ink">read_only</code>{" "}
+        setting.
+      </p>
+      <Link
+        to="/system"
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong hover:bg-subtle pointer-coarse:h-10"
+      >
+        Drivers
         <ArrowRight className="size-3.5" />
       </Link>
     </div>
@@ -459,15 +323,16 @@ export function DashboardRoute() {
     [all],
   );
   const rooms = useMemo(() => entities.data?.rooms ?? {}, [entities.data]);
+  const unit = entities.data?.temperature_unit ?? "C";
   const pages = dashboards.data?.dashboards ?? [];
   const page = pages.find((item) => item.id === pageId) ?? pages[0];
 
   const home = useMemo(
     () =>
       page === undefined
-        ? fromTopology(all, rooms)
-        : fromPage(page, byId, rooms),
-    [page, all, byId, rooms],
+        ? fromTopology(all, rooms, unit)
+        : fromPage(page, byId, rooms, unit),
+    [page, all, byId, rooms, unit],
   );
 
   if (dashboards.isPending || entities.isPending) {
@@ -490,6 +355,12 @@ export function DashboardRoute() {
 
   const litCount = all.filter(isLit).length;
   const noDrivers = drivers.isSuccess && drivers.data.drivers.length === 0;
+  const controllable = all.filter(isControllable);
+  const shadow =
+    drivers.isSuccess &&
+    drivers.data.drivers.length > 0 &&
+    controllable.length > 0 &&
+    controllable.every((entity) => entity.read_only);
 
   return (
     <div className="min-h-full">
@@ -532,9 +403,10 @@ export function DashboardRoute() {
 
       <div className="grid gap-3 p-3 md:gap-4 md:p-4">
         {noDrivers && <NoDriversBanner />}
+        {shadow && <ShadowBanner />}
 
         {home.strips.length > 0 && (
-          <Shortcuts strips={home.strips} noDrivers={noDrivers} />
+          <Shortcuts strips={home.strips} noDrivers={noDrivers} unit={unit} />
         )}
 
         {home.panels.length === 0 && home.strips.length === 0 && (
@@ -555,12 +427,12 @@ export function DashboardRoute() {
           </div>
         )}
 
-        <p className="text-[12px] text-ink-3">
-          Controls here hold a manual override for {DASHBOARD_TTL_SECONDS / 60}{" "}
-          minutes, then hand back to your automations.
-          {page === undefined &&
-            " Add a Starlark dashboard to choose which rooms, scenes and readings appear."}
-        </p>
+        {page === undefined && home.panels.length > 0 && (
+          <p className="text-[12px] text-ink-3">
+            Add a Starlark dashboard to choose which rooms, scenes and readings
+            appear.
+          </p>
+        )}
       </div>
     </div>
   );

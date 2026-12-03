@@ -349,7 +349,19 @@ function Drivers() {
                 const status = DRIVER[driver.status];
                 return (
                   <tr key={driver.driver}>
-                    <Td className="font-medium text-ink">{driver.driver}</Td>
+                    <Td className="font-medium text-ink">
+                      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {driver.driver}
+                        {driver.read_only && (
+                          <Badge
+                            tone="steel"
+                            title="This driver reports state but won't switch devices. Turn off read_only in its configuration to let it act."
+                          >
+                            Shadow (read-only)
+                          </Badge>
+                        )}
+                      </span>
+                    </Td>
                     <Td>
                       <span
                         className={cx(

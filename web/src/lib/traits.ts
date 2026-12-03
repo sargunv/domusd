@@ -3,6 +3,7 @@ import type {
   Lease,
   LeasePriority,
   ObservedTrait,
+  TemperatureUnit,
   TraitKind,
 } from "./api";
 
@@ -61,12 +62,11 @@ function flag(value: boolean | null, yes: string, no: string): string {
   return value ? yes : no;
 }
 
-/** Lowest to highest: a higher priority lease always wins arbitration. */
+/** Weakest to strongest: a manual change beats the steward and automations. */
 export const PRIORITIES: readonly LeasePriority[] = [
   "automation",
   "agent",
   "manual",
-  "safety",
 ];
 
 export function priorityRank(priority: LeasePriority): number {
@@ -90,14 +90,55 @@ export const METRICS: Record<string, Metric> = {
   volume: { label: "Volume", unit: "%", digits: 0 },
 };
 
-export function metricInfo(name: string): Metric {
-  return (
-    METRICS[name] ?? {
-      label: name.replaceAll("_", " "),
-      unit: "",
-      digits: 1,
-    }
-  );
+/** Metrics the kernel always reports in degrees Celsius. */
+const CELSIUS_METRICS = new Set(["temp_c", "current_temp_c", "target_temp_c"]);
+
+/** Sensor units that mean degrees Celsius. */
+const CELSIUS_UNITS = new Set(["°C", "C", "℃", "celsius"]);
+
+/** Converts a Celsius reading into the household's unit. */
+export function toTemperatureUnit(
+  celsius: number,
+  unit: TemperatureUnit,
+): number {
+  return unit === "F" ? (celsius * 9) / 5 + 32 : celsius;
+}
+
+export function temperatureSymbol(unit: TemperatureUnit): string {
+  return unit === "F" ? "°F" : "°C";
+}
+
+/** A Celsius reading in the household's unit, e.g. "70.7 °F". */
+export function formatTemperature(
+  celsius: number,
+  unit: TemperatureUnit,
+  digits = 1,
+): string {
+  return `${formatNumber(toTemperatureUnit(celsius, unit), digits)} ${temperatureSymbol(unit)}`;
+}
+
+/**
+ * A metric's label, unit and precision. Temperatures take the household's
+ * unit; use {@link metricValue} to convert the reading to match.
+ */
+export function metricInfo(name: string, unit: TemperatureUnit = "C"): Metric {
+  const info = METRICS[name] ?? {
+    label: name.replaceAll("_", " "),
+    unit: "",
+    digits: 1,
+  };
+  return CELSIUS_METRICS.has(name)
+    ? { ...info, unit: temperatureSymbol(unit) }
+    : info;
+}
+
+/** A metric's reading in the unit {@link metricInfo} reports. */
+export function metricValue(
+  name: string,
+  value: number,
+  unit: TemperatureUnit = "C",
+): number {
+  return CELSIUS_METRICS.has(name) ? toTemperatureUnit(value, unit) : value;
 }
 
 export function formatNumber(value: number, digits: number): string {
@@ -131,7 +172,7 @@ export function observed(
   return entity?.observed[kind];
 }
 
-/** The lease currently winning arbitration for one trait, if any. */
+/** The override currently in effect for one trait, if any. */
 export function winningLease(
   entity: EntityView | undefined,
   kind: TraitKind,
@@ -161,8 +202,14 @@ const MEDIA_STATES: Record<string, string> = {
   unknown: "Unknown",
 };
 
-/** A short, human summary of a trait value, e.g. "On" or "812 ppm CO₂". */
-export function summarizeValue(value: Value | undefined): string {
+/**
+ * A short, human summary of a trait value, e.g. "On" or "812 ppm CO₂".
+ * Temperatures show in `unit`.
+ */
+export function summarizeValue(
+  value: Value | undefined,
+  unit: TemperatureUnit = "C",
+): string {
   if (!value) {
     return "No reading";
   }
@@ -209,19 +256,22 @@ export function summarizeValue(value: Value | undefined): string {
       const target = num(value, "target_temp_c");
       const parts = [mode.charAt(0).toUpperCase() + mode.slice(1)];
       if (current !== null) {
-        parts.push(`${formatNumber(current, 1)} °C`);
+        parts.push(formatTemperature(current, unit));
       }
       if (target !== null) {
-        parts.push(`target ${formatNumber(target, 1)} °C`);
+        parts.push(`target ${formatTemperature(target, unit)}`);
       }
       return parts.join(", ");
     }
     case "sensor": {
       const reading = num(value, "value");
-      const unit = str(value, "unit") ?? "";
-      return reading === null
-        ? "Unknown"
-        : `${formatNumber(reading, 1)} ${unit}`.trim();
+      const sensorUnit = str(value, "unit") ?? "";
+      if (reading === null) {
+        return "Unknown";
+      }
+      return CELSIUS_UNITS.has(sensorUnit.trim())
+        ? formatTemperature(reading, unit)
+        : `${formatNumber(reading, 1)} ${sensorUnit}`.trim();
     }
     case "trigger_only":
       return str(value, "action") ?? "Ready";
@@ -231,9 +281,9 @@ export function summarizeValue(value: Value | undefined): string {
         if (key === "kind" || typeof field !== "number") {
           continue;
         }
-        const info = metricInfo(key);
+        const info = metricInfo(key, unit);
         parts.push(
-          `${formatNumber(field, info.digits)} ${info.unit} ${info.label}`
+          `${formatNumber(metricValue(key, field, unit), info.digits)} ${info.unit} ${info.label}`
             .replace(/\s+/g, " ")
             .trim(),
         );

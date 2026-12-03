@@ -62,6 +62,20 @@ export function formatCountdown(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
+/** Time left in plain words: "48m", "1h 5m", "2h", or "under a minute". */
+export function formatRemaining(ms: number): string {
+  const minutes = Math.ceil(ms / 60_000);
+  if (ms < 60_000) {
+    return "under a minute";
+  }
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
 export function formatUptime(seconds: number): string {
   const d = Math.floor(seconds / 86_400);
   const h = Math.floor((seconds % 86_400) / 3600);

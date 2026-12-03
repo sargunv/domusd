@@ -23,22 +23,19 @@ function TraitArbitration({ trait }: { trait: TraitExplanation }) {
           (trait.converged ? (
             <Badge tone="ok">Device matches</Badge>
           ) : (
-            <Badge
-              tone="accent"
-              title="The device hasn't reported the winning value yet"
-            >
-              Converging
+            <Badge tone="accent" title="The device hasn't confirmed this yet">
+              Waiting for device
             </Badge>
           ))}
       </div>
       {leases.length === 0 ? (
         <p className="pb-1 text-[12.5px] text-ink-3">
-          Nobody holds this; the device keeps what it reports.
+          No overrides; the device keeps what it reports.
         </p>
       ) : (
         <ol
           className="divide-y divide-line"
-          aria-label={`${traitLabel(trait.trait_kind)} leases, highest priority first`}
+          aria-label={`${traitLabel(trait.trait_kind)} overrides, the one in effect first`}
         >
           {leases.map(({ lease, state }) => (
             <LeaseLine key={lease.id} lease={lease} state={state} />
@@ -49,12 +46,12 @@ function TraitArbitration({ trait }: { trait: TraitExplanation }) {
   );
 }
 
-/** Why an entity is in its state: each trait's leases, the winner first. */
+/** Why an entity is in its state: each trait's overrides, the one in effect first. */
 export function Arbitration({ report }: { report: ExplainReport }) {
   if (report.traits.length === 0) {
     return (
       <p className="text-[12.5px] text-ink-3">
-        This device declares no traits, so nothing arbitrates it.
+        This device has nothing to control, so nothing overrides it.
       </p>
     );
   }
