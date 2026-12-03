@@ -247,12 +247,33 @@ model AgentToolCallRecord {
   ok: boolean;
 }
 
+@discriminated(#{ envelope: "none", discriminatorPropertyName: "type" })
+union AgentMessagePart {
+  reasoning: {
+    type: "reasoning",
+    text: string,
+  },
+  tool_call: {
+    type: "tool_call",
+    id: string,
+    tool: string,
+    arguments: Record<unknown>,
+    status: ActiveToolStatus,
+    result?: string | null,
+  },
+  text: {
+    type: "text",
+    text: string,
+  },
+}
+
 model AgentMessage {
   id: string;
   role: string;
   content: string;
   thinking: string;
   tool_calls: AgentToolCallRecord[];
+  parts: AgentMessagePart[];
   created_at: utcDateTime;
 }
 
@@ -276,6 +297,7 @@ model ActiveAgentRun {
   thinking: string;
   text: string;
   tool_calls: ActiveToolCall[];
+  parts: AgentMessagePart[];
 }
 
 model AgentSessionSummary {
@@ -352,6 +374,54 @@ model AuthUser {
   email?: string | null;
   name?: string | null;
   exp: int64;
+}
+
+enum UserRole {
+  admin,
+  member,
+  guest,
+}
+
+model AuthPrincipal {
+  username: string;
+  display_name: string;
+  email?: string | null;
+  role: UserRole;
+  auth_method: string;
+}
+
+model UserRecord {
+  id: string;
+  username: string;
+  email?: string | null;
+  display_name: string;
+  role: UserRole;
+  oidc_sub?: string | null;
+  disabled: boolean;
+  created_at: utcDateTime;
+  last_seen_at?: utcDateTime | null;
+}
+
+model UsersResponse {
+  users: UserRecord[];
+}
+
+model CreateUserRequest {
+  username: string;
+  email?: string | null;
+  display_name?: string | null;
+  role: UserRole;
+}
+
+model UpdateUserRequest {
+  display_name?: string | null;
+  email?: string | null;
+  role?: UserRole;
+  disabled?: boolean;
+}
+
+model DeleteUserResponse {
+  deleted: boolean;
 }
 
 model AuthStatusResponse {
@@ -439,4 +509,17 @@ interface KernelApi {
   };
   @get @route("/matter/status") getMatterStatus(): MatterBridgeStatus;
   @get @route("/auth/status") getAuthStatus(): AuthStatusResponse;
+  @get @route("/auth/me") getAuthMe(): AuthPrincipal;
+  @get @route("/users") listUsers(): UsersResponse;
+  @post @route("/users") createUser(@body body: CreateUserRequest): {
+    @statusCode statusCode: 201;
+    @body body: UserRecord;
+  };
+  @patch @route("/users/{id}") updateUser(
+    @path id: string,
+    @body body: UpdateUserRequest,
+  ): UserRecord;
+  @delete @route("/users/{id}") deleteUser(
+    @path id: string,
+  ): DeleteUserResponse;
 }

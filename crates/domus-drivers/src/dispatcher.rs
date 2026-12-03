@@ -1,0 +1,213 @@
+//! Unified local hardware command dispatcher across all native LAN drivers.
+//!
+//! Enforces per-driver `read_only` safety so Strangler-Fig migration off Home
+//! Assistant can proceed one native protocol at a time.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use domus_core::TraitValue;
+use tokio::sync::RwLock;
+
+use crate::esphome::esphome_press_button;
+use crate::leap::{LeapCommandHandle, parse_zone_id};
+use crate::sonos::sonos_apply_media_player;
+use crate::zigbee2mqtt::Z2mCommandHandle;
+use crate::{LifxBulbState, lifx_set_color_temp, lifx_set_power, parse_mac_bytes};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchOutcome {
+    /// Command was dispatched to live hardware.
+    Executed,
+    /// Driver is configured `read_only = true` or has no native write backend;
+    /// command logged as dry-run only.
+    DryRun,
+}
+
+#[derive(Default)]
+struct DispatcherState {
+    lifx_read_only: bool,
+    lifx_bulbs: Arc<RwLock<HashMap<String, LifxBulbState>>>,
+    z2m_read_only: bool,
+    z2m: Option<Z2mCommandHandle>,
+    leap_read_only: bool,
+    leap: Option<LeapCommandHandle>,
+    sonos_targets: HashMap<String, (String, bool)>,
+    esphome_targets: HashMap<String, (String, bool)>,
+}
+
+#[derive(Clone, Default)]
+pub struct DriverDispatcher {
+    state: Arc<RwLock<DispatcherState>>,
+}
+
+impl DriverDispatcher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn reset(&self) {
+        let mut st = self.state.write().await;
+        *st = DispatcherState::default();
+    }
+
+    pub async fn register_lifx(
+        &self,
+        read_only: bool,
+        bulbs: Arc<RwLock<HashMap<String, LifxBulbState>>>,
+    ) {
+        let mut st = self.state.write().await;
+        st.lifx_read_only = read_only;
+        st.lifx_bulbs = bulbs;
+    }
+
+    pub async fn register_z2m(&self, read_only: bool, handle: Z2mCommandHandle) {
+        let mut st = self.state.write().await;
+        st.z2m_read_only = read_only;
+        st.z2m = Some(handle);
+    }
+
+    pub async fn register_leap(&self, read_only: bool, handle: LeapCommandHandle) {
+        let mut st = self.state.write().await;
+        st.leap_read_only = read_only;
+        st.leap = Some(handle);
+    }
+
+    pub async fn register_sonos(&self, id: String, host: String, read_only: bool) {
+        let mut st = self.state.write().await;
+        st.sonos_targets.insert(id, (host, read_only));
+    }
+
+    pub async fn register_esphome(&self, id: String, host: String, read_only: bool) {
+        let mut st = self.state.write().await;
+        st.esphome_targets.insert(id, (host, read_only));
+    }
+
+    pub async fn dispatch(
+        &self,
+        driver: &str,
+        external_device: &str,
+        desired: &TraitValue,
+    ) -> anyhow::Result<DispatchOutcome> {
+        match driver {
+            "lifx" => {
+                let (read_only, bulbs) = {
+                    let st = self.state.read().await;
+                    (st.lifx_read_only, st.lifx_bulbs.clone())
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                let mac_norm = external_device.trim().to_ascii_lowercase();
+                let bulb = {
+                    let map = bulbs.read().await;
+                    map.get(&mac_norm).copied()
+                }
+                .ok_or_else(|| anyhow::anyhow!("LIFX bulb {mac_norm} IP not discovered yet"))?;
+                let mac_bytes = parse_mac_bytes(&mac_norm)
+                    .ok_or_else(|| anyhow::anyhow!("invalid LIFX MAC {mac_norm}"))?;
+                match desired {
+                    TraitValue::Switchable { on } => {
+                        lifx_set_power(bulb.ip, mac_bytes, *on, 250).await?;
+                    }
+                    TraitValue::Dimmable { brightness_pct } => {
+                        lifx_set_color_temp(bulb.ip, mac_bytes, *brightness_pct, bulb.kelvin, 250)
+                            .await?;
+                        if let Some(entry) = bulbs.write().await.get_mut(&mac_norm) {
+                            entry.brightness_pct = brightness_pct.clamp(0.0, 100.0);
+                        }
+                    }
+                    TraitValue::ColorTemp { kelvin } => {
+                        lifx_set_color_temp(bulb.ip, mac_bytes, bulb.brightness_pct, *kelvin, 250)
+                            .await?;
+                        if let Some(entry) = bulbs.write().await.get_mut(&mac_norm) {
+                            entry.kelvin = (*kelvin).clamp(1500, 9000);
+                        }
+                    }
+                    _ => anyhow::bail!("LIFX driver cannot actuate {desired:?}"),
+                }
+                Ok(DispatchOutcome::Executed)
+            }
+            "zigbee2mqtt" => {
+                let (read_only, handle) = {
+                    let st = self.state.read().await;
+                    (st.z2m_read_only, st.z2m.clone())
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                let handle = handle.ok_or_else(|| anyhow::anyhow!("zigbee2mqtt not connected"))?;
+                handle.apply_trait(external_device, desired).await?;
+                Ok(DispatchOutcome::Executed)
+            }
+            "lutron_leap" => {
+                let (read_only, leap) = {
+                    let st = self.state.read().await;
+                    (st.leap_read_only, st.leap.clone())
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                let leap = leap.ok_or_else(|| anyhow::anyhow!("lutron_leap not connected"))?;
+                let zone_id = parse_zone_id(external_device)
+                    .ok_or_else(|| anyhow::anyhow!("invalid Lutron zone '{external_device}'"))?;
+                let level_pct: u8 = match desired {
+                    TraitValue::Switchable { on } => {
+                        if *on {
+                            100
+                        } else {
+                            0
+                        }
+                    }
+                    TraitValue::Dimmable { brightness_pct } => {
+                        brightness_pct.clamp(0.0, 100.0).round() as u8
+                    }
+                    _ => anyhow::bail!("lutron_leap cannot actuate {desired:?}"),
+                };
+                leap.send_zone_level(zone_id, level_pct)?;
+                Ok(DispatchOutcome::Executed)
+            }
+            "sonos" => {
+                let target = {
+                    let st = self.state.read().await;
+                    st.sonos_targets.get(external_device).cloned()
+                };
+                let Some((host, read_only)) = target else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                if let TraitValue::MediaPlayer { state, volume, .. } = desired {
+                    sonos_apply_media_player(&host, *state, *volume).await?;
+                    Ok(DispatchOutcome::Executed)
+                } else {
+                    anyhow::bail!("sonos driver cannot actuate {desired:?}");
+                }
+            }
+            "esphome" => {
+                // external_device format: "<node_id>:button-<object_id>"
+                let Some((node_id, entity_part)) = external_device.split_once(':') else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                let target = {
+                    let st = self.state.read().await;
+                    st.esphome_targets.get(node_id).cloned()
+                };
+                let Some((host, read_only)) = target else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                if let Some(btn_id) = entity_part.strip_prefix("button-") {
+                    esphome_press_button(&host, btn_id).await?;
+                    Ok(DispatchOutcome::Executed)
+                } else {
+                    Ok(DispatchOutcome::DryRun)
+                }
+            }
+            _ => Ok(DispatchOutcome::DryRun),
+        }
+    }
+}

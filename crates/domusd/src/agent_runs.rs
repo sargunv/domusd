@@ -6,7 +6,7 @@ use domus_agent::{
     ActiveAgentRun, ActiveToolCall, ActiveToolStatus, AgentConfig, AgentStreamEvent, KernelBackend,
     run_agent_turn_stream,
 };
-use domus_store::AgentMessageRecord;
+use domus_store::{AgentMessagePart, AgentMessageRecord, ToolPartStatus};
 use tokio::sync::{Mutex, broadcast};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -133,6 +133,7 @@ impl AgentRunRegistry {
                 thinking: String::new(),
                 text: String::new(),
                 tool_calls: Vec::new(),
+                parts: Vec::new(),
             },
             tx,
         }));
@@ -185,6 +186,7 @@ impl AgentRunRegistry {
                             &turn.reply,
                             &turn.thinking,
                             &turn.tool_calls,
+                            &turn.parts,
                         )
                         .await
                     {
@@ -273,6 +275,15 @@ impl AgentRunRegistry {
                     ok: tc.status == ActiveToolStatus::Ok,
                 })
                 .collect();
+            let mut parts = snap.parts;
+            for part in &mut parts {
+                if let AgentMessagePart::ToolCall { status, result, .. } = part
+                    && *status == ToolPartStatus::Running
+                {
+                    *status = ToolPartStatus::Error;
+                    *result = Some("cancelled".to_string());
+                }
+            }
             rt.store
                 .append_agent_message(
                     session_id,
@@ -280,6 +291,7 @@ impl AgentRunRegistry {
                     &content,
                     &snap.thinking,
                     &tool_records,
+                    &parts,
                 )
                 .await?;
         }
@@ -295,9 +307,21 @@ fn apply_event_to_snapshot(snap: &mut ActiveAgentRun, ev: &AgentStreamEvent) {
     match ev {
         AgentStreamEvent::ThinkingDelta { text } => {
             snap.thinking.push_str(text);
+            if let Some(AgentMessagePart::Reasoning { text: buf }) = snap.parts.last_mut() {
+                buf.push_str(text);
+            } else {
+                snap.parts
+                    .push(AgentMessagePart::Reasoning { text: text.clone() });
+            }
         }
         AgentStreamEvent::TextDelta { text } => {
             snap.text.push_str(text);
+            if let Some(AgentMessagePart::Text { text: buf }) = snap.parts.last_mut() {
+                buf.push_str(text);
+            } else {
+                snap.parts
+                    .push(AgentMessagePart::Text { text: text.clone() });
+            }
         }
         AgentStreamEvent::ToolCallStarted {
             id,
@@ -309,6 +333,13 @@ fn apply_event_to_snapshot(snap: &mut ActiveAgentRun, ev: &AgentStreamEvent) {
                 tool: tool.clone(),
                 arguments: arguments.clone(),
                 status: ActiveToolStatus::Running,
+                result: None,
+            });
+            snap.parts.push(AgentMessagePart::ToolCall {
+                id: id.clone(),
+                tool: tool.clone(),
+                arguments: arguments.clone(),
+                status: ToolPartStatus::Running,
                 result: None,
             });
         }
@@ -334,6 +365,34 @@ fn apply_event_to_snapshot(snap: &mut ActiveAgentRun, ev: &AgentStreamEvent) {
                         ActiveToolStatus::Ok
                     } else {
                         ActiveToolStatus::Error
+                    },
+                    result: Some(result.clone()),
+                });
+            }
+            if let Some(AgentMessagePart::ToolCall {
+                status,
+                result: res,
+                ..
+            }) =
+                snap.parts.iter_mut().rev().find(
+                    |p| matches!(p, AgentMessagePart::ToolCall { id: pid, .. } if *pid == *id),
+                )
+            {
+                *status = if *ok {
+                    ToolPartStatus::Ok
+                } else {
+                    ToolPartStatus::Error
+                };
+                *res = Some(result.clone());
+            } else {
+                snap.parts.push(AgentMessagePart::ToolCall {
+                    id: id.clone(),
+                    tool: tool.clone(),
+                    arguments: serde_json::json!({}),
+                    status: if *ok {
+                        ToolPartStatus::Ok
+                    } else {
+                        ToolPartStatus::Error
                     },
                     result: Some(result.clone()),
                 });

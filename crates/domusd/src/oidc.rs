@@ -170,9 +170,14 @@ impl OidcAuth {
             .claims(&client.id_token_verifier(), &Nonce::new(tx.nonce))
             .context("verifying OIDC ID token")?;
 
+        let verified_email = if claims.email_verified().unwrap_or(false) {
+            claims.email().map(|e| e.to_string())
+        } else {
+            None
+        };
         let user = SessionUser {
             sub: claims.subject().to_string(),
-            email: claims.email().map(|e| e.to_string()),
+            email: verified_email,
             name: claims
                 .name()
                 .and_then(|n| n.get(None))

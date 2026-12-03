@@ -32,6 +32,33 @@ pub struct MetricPoint {
     pub value: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolPartStatus {
+    Running,
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentMessagePart {
+    Reasoning {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        tool: String,
+        arguments: serde_json::Value,
+        status: ToolPartStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+    },
+    Text {
+        text: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentToolCallRecord {
     pub tool: String,
@@ -48,7 +75,49 @@ pub struct AgentMessageRecord {
     #[serde(default)]
     pub thinking: String,
     pub tool_calls: Vec<AgentToolCallRecord>,
+    #[serde(default)]
+    pub parts: Vec<AgentMessagePart>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+    Admin,
+    Member,
+    Guest,
+}
+
+impl UserRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Member => "member",
+            Self::Guest => "guest",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, StoreError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "admin" => Ok(Self::Admin),
+            "member" => Ok(Self::Member),
+            "guest" => Ok(Self::Guest),
+            other => Err(StoreError::InvalidData(format!("invalid role '{other}'"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserRecord {
+    pub id: Uuid,
+    pub username: String,
+    pub email: Option<String>,
+    pub display_name: String,
+    pub role: UserRole,
+    pub oidc_sub: Option<String>,
+    pub disabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -548,7 +617,7 @@ impl Store {
         let c_s: String = row.get("created_at");
         let u_s: String = row.get("updated_at");
         let msg_rows = sqlx::query(
-            "SELECT id, role, content, thinking, tool_calls_json, created_at
+            "SELECT id, role, content, thinking, tool_calls_json, parts_json, created_at
              FROM agent_messages
              WHERE session_id = ?
              ORDER BY created_at ASC",
@@ -559,14 +628,48 @@ impl Store {
         let mut messages = Vec::with_capacity(msg_rows.len());
         for mr in msg_rows {
             let mid: String = mr.get("id");
+            let role: String = mr.get("role");
+            let content: String = mr.get("content");
+            let thinking: String = mr.get("thinking");
             let tc_s: String = mr.get("tool_calls_json");
+            let parts_s: String = mr.get("parts_json");
             let mc_s: String = mr.get("created_at");
+            let tool_calls: Vec<AgentToolCallRecord> = serde_json::from_str(&tc_s)?;
+            let mut parts: Vec<AgentMessagePart> =
+                serde_json::from_str(&parts_s).unwrap_or_default();
+            // Synthesize chronological fallback parts for legacy messages saved before migration 0004.
+            if parts.is_empty() && role == "assistant" {
+                if !thinking.trim().is_empty() {
+                    parts.push(AgentMessagePart::Reasoning {
+                        text: thinking.clone(),
+                    });
+                }
+                for (i, tc) in tool_calls.iter().enumerate() {
+                    parts.push(AgentMessagePart::ToolCall {
+                        id: format!("legacy-{mid}-{i}"),
+                        tool: tc.tool.clone(),
+                        arguments: tc.arguments.clone(),
+                        status: if tc.ok {
+                            ToolPartStatus::Ok
+                        } else {
+                            ToolPartStatus::Error
+                        },
+                        result: Some(tc.result.clone()),
+                    });
+                }
+                if !content.trim().is_empty() {
+                    parts.push(AgentMessagePart::Text {
+                        text: content.clone(),
+                    });
+                }
+            }
             messages.push(AgentMessageRecord {
                 id: parse_uuid(&mid)?,
-                role: mr.get("role"),
-                content: mr.get("content"),
-                thinking: mr.get("thinking"),
-                tool_calls: serde_json::from_str(&tc_s)?,
+                role,
+                content,
+                thinking,
+                tool_calls,
+                parts,
                 created_at: parse_dt(&mc_s)?,
             });
         }
@@ -586,16 +689,18 @@ impl Store {
         content: &str,
         thinking: &str,
         tool_calls: &[AgentToolCallRecord],
+        parts: &[AgentMessagePart],
     ) -> Result<AgentMessageRecord, StoreError> {
         let id = Uuid::now_v7();
         let now = Utc::now();
         let ts = now.to_rfc3339();
         let tc_json = serde_json::to_string(tool_calls)?;
+        let parts_json = serde_json::to_string(parts)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO agent_messages
-             (id, session_id, role, content, thinking, tool_calls_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (id, session_id, role, content, thinking, tool_calls_json, parts_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(session_id.to_string())
@@ -603,6 +708,7 @@ impl Store {
         .bind(content)
         .bind(thinking)
         .bind(tc_json)
+        .bind(parts_json)
         .bind(&ts)
         .execute(&mut *tx)
         .await?;
@@ -618,9 +724,380 @@ impl Store {
             content: content.to_string(),
             thinking: thinking.to_string(),
             tool_calls: tool_calls.to_vec(),
+            parts: parts.to_vec(),
             created_at: now,
         })
     }
+
+    // -----------------------------------------------------------------------
+    // Users & role management
+    // -----------------------------------------------------------------------
+
+    pub async fn list_users(&self) -> Result<Vec<UserRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+             FROM users ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(decode_user_row(&row)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn create_user(
+        &self,
+        username: &str,
+        email: Option<&str>,
+        display_name: &str,
+        role: UserRole,
+        oidc_sub: Option<&str>,
+    ) -> Result<UserRecord, StoreError> {
+        let uname = username.trim().to_ascii_lowercase();
+        if uname.is_empty() {
+            return Err(StoreError::InvalidData(
+                "username must not be empty".to_string(),
+            ));
+        }
+        let dname = if display_name.trim().is_empty() {
+            uname.clone()
+        } else {
+            display_name.trim().to_string()
+        };
+        let norm_email = email
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty());
+        let id = Uuid::now_v7();
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        sqlx::query(
+            "INSERT INTO users (id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL)",
+        )
+        .bind(id.to_string())
+        .bind(&uname)
+        .bind(&norm_email)
+        .bind(&dname)
+        .bind(role.as_str())
+        .bind(oidc_sub)
+        .bind(&ts)
+        .execute(&self.pool)
+        .await?;
+        Ok(UserRecord {
+            id,
+            username: uname,
+            email: norm_email,
+            display_name: dname,
+            role,
+            oidc_sub: oidc_sub.map(ToString::to_string),
+            disabled: false,
+            created_at: now,
+            last_seen_at: None,
+        })
+    }
+
+    pub async fn update_user(
+        &self,
+        user_id: Uuid,
+        display_name: Option<&str>,
+        email: Option<Option<&str>>,
+        role: Option<UserRole>,
+        disabled: Option<bool>,
+    ) -> Result<Option<UserRecord>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+
+        let res: Result<Option<UserRecord>, StoreError> = async {
+            let existing = sqlx::query(
+                "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+                 FROM users WHERE id = ?",
+            )
+            .bind(user_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+            let Some(row) = existing else {
+                return Ok(None);
+            };
+            let mut user = decode_user_row(&row)?;
+
+            let demoting_or_disabling_admin = user.role == UserRole::Admin
+                && !user.disabled
+                && (role.is_some_and(|r| r != UserRole::Admin) || disabled == Some(true));
+            if demoting_or_disabling_admin {
+                let active_admins: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                if active_admins <= 1 {
+                    return Err(StoreError::InvalidData(
+                        "cannot demote or disable the last active admin".to_string(),
+                    ));
+                }
+            }
+
+            if let Some(dn) = display_name.filter(|s| !s.trim().is_empty()) {
+                user.display_name = dn.trim().to_string();
+            }
+            if let Some(em) = email {
+                user.email = em
+                    .map(|e| e.trim().to_ascii_lowercase())
+                    .filter(|e| !e.is_empty());
+            }
+            if let Some(r) = role {
+                user.role = r;
+            }
+            if let Some(d) = disabled {
+                user.disabled = d;
+            }
+
+            sqlx::query(
+                "UPDATE users SET display_name = ?, email = ?, role = ?, disabled = ? WHERE id = ?",
+            )
+            .bind(&user.display_name)
+            .bind(&user.email)
+            .bind(user.role.as_str())
+            .bind(i64::from(user.disabled))
+            .bind(user_id.to_string())
+            .execute(&mut *conn)
+            .await?;
+            Ok(Some(user))
+        }
+        .await;
+
+        match res {
+            Ok(val) => {
+                sqlx::query("COMMIT").execute(&mut *conn).await?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn delete_user(&self, user_id: Uuid) -> Result<bool, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+
+        let res: Result<bool, StoreError> = async {
+            let existing = sqlx::query(
+                "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+                 FROM users WHERE id = ?",
+            )
+            .bind(user_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+            let Some(row) = existing else {
+                return Ok(false);
+            };
+            let user = decode_user_row(&row)?;
+            if user.role == UserRole::Admin && !user.disabled {
+                let active_admins: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                if active_admins <= 1 {
+                    return Err(StoreError::InvalidData(
+                        "cannot delete the last active admin".to_string(),
+                    ));
+                }
+            }
+            let r = sqlx::query("DELETE FROM users WHERE id = ?")
+                .bind(user_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            Ok(r.rows_affected() > 0)
+        }
+        .await;
+
+        match res {
+            Ok(val) => {
+                sqlx::query("COMMIT").execute(&mut *conn).await?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Resolves an externally authenticated identity (OIDC or trusted reverse
+    /// proxy header) against the `users` table inside an atomic `BEGIN IMMEDIATE`
+    /// transaction.
+    ///
+    /// Security invariants:
+    /// - OIDC logins (`oidc_sub.is_some()`) first match by exact `oidc_sub`. If
+    ///   unmatched, they may only link an **unbound** (`oidc_sub IS NULL`) row
+    ///   whose `email` matches the verified email claim — never stealing a row
+    ///   bound to a different subject and never guessing by email local part.
+    /// - First-user admin bootstrap is serialized via `BEGIN IMMEDIATE` so
+    ///   concurrent initial logins can never create multiple bootstrap admins.
+    pub async fn resolve_or_bootstrap_user(
+        &self,
+        username: &str,
+        email: Option<&str>,
+        display_name: Option<&str>,
+        oidc_sub: Option<&str>,
+        bootstrap_admins: &[String],
+    ) -> Result<Option<UserRecord>, StoreError> {
+        let uname = username.trim().to_ascii_lowercase();
+        let norm_email = email
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty());
+
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+
+        let res: Result<Option<UserRecord>, StoreError> = async {
+            let found = if let Some(sub) = oidc_sub {
+                let by_sub = sqlx::query(
+                    "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+                     FROM users WHERE oidc_sub = ?",
+                )
+                .bind(sub)
+                .fetch_optional(&mut *conn)
+                .await?;
+                match by_sub {
+                    Some(r) => Some(r),
+                    None if norm_email.is_some() => {
+                        sqlx::query(
+                            "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+                             FROM users WHERE oidc_sub IS NULL AND email = ?",
+                        )
+                        .bind(&norm_email)
+                        .fetch_optional(&mut *conn)
+                        .await?
+                    }
+                    None => None,
+                }
+            } else if norm_email.is_some() {
+                sqlx::query(
+                    "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+                     FROM users WHERE username = ? OR email = ?",
+                )
+                .bind(&uname)
+                .bind(&norm_email)
+                .fetch_optional(&mut *conn)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+                     FROM users WHERE username = ?",
+                )
+                .bind(&uname)
+                .fetch_optional(&mut *conn)
+                .await?
+            };
+
+            let now = Utc::now();
+            let ts = now.to_rfc3339();
+            if let Some(row) = found {
+                let mut user = decode_user_row(&row)?;
+                if user.disabled {
+                    return Ok(None);
+                }
+                if user.oidc_sub.is_none() && oidc_sub.is_some() {
+                    user.oidc_sub = oidc_sub.map(ToString::to_string);
+                    sqlx::query("UPDATE users SET oidc_sub = ?, last_seen_at = ? WHERE id = ?")
+                        .bind(&user.oidc_sub)
+                        .bind(&ts)
+                        .bind(user.id.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                } else {
+                    sqlx::query("UPDATE users SET last_seen_at = ? WHERE id = ?")
+                        .bind(&ts)
+                        .bind(user.id.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                user.last_seen_at = Some(now);
+                return Ok(Some(user));
+            }
+
+            let total_users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+                .fetch_one(&mut *conn)
+                .await?;
+            let is_bootstrap_admin = total_users == 0
+                || bootstrap_admins.iter().any(|a| {
+                    a.eq_ignore_ascii_case(&uname)
+                        || norm_email
+                            .as_deref()
+                            .is_some_and(|e| a.eq_ignore_ascii_case(e))
+                });
+            if is_bootstrap_admin {
+                let dname = display_name
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&uname)
+                    .to_string();
+                let id = Uuid::now_v7();
+                sqlx::query(
+                    "INSERT INTO users (id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at)
+                     VALUES (?, ?, ?, ?, 'admin', ?, 0, ?, ?)",
+                )
+                .bind(id.to_string())
+                .bind(&uname)
+                .bind(&norm_email)
+                .bind(&dname)
+                .bind(oidc_sub)
+                .bind(&ts)
+                .bind(&ts)
+                .execute(&mut *conn)
+                .await?;
+                return Ok(Some(UserRecord {
+                    id,
+                    username: uname,
+                    email: norm_email,
+                    display_name: dname,
+                    role: UserRole::Admin,
+                    oidc_sub: oidc_sub.map(ToString::to_string),
+                    disabled: false,
+                    created_at: now,
+                    last_seen_at: Some(now),
+                }));
+            }
+
+            Ok(None)
+        }
+        .await;
+
+        match res {
+            Ok(val) => {
+                sqlx::query("COMMIT").execute(&mut *conn).await?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(err)
+            }
+        }
+    }
+}
+
+fn decode_user_row(row: &sqlx::sqlite::SqliteRow) -> Result<UserRecord, StoreError> {
+    let id_s: String = row.get("id");
+    let role_s: String = row.get("role");
+    let created_s: String = row.get("created_at");
+    let last_seen_s: Option<String> = row.get("last_seen_at");
+    let disabled_i: i64 = row.get("disabled");
+    Ok(UserRecord {
+        id: parse_uuid(&id_s)?,
+        username: row.get("username"),
+        email: row.get("email"),
+        display_name: row.get("display_name"),
+        role: UserRole::parse(&role_s)?,
+        oidc_sub: row.get("oidc_sub"),
+        disabled: disabled_i != 0,
+        created_at: parse_dt(&created_s)?,
+        last_seen_at: last_seen_s.as_deref().map(parse_dt).transpose()?,
+    })
 }
 
 fn event_meta(payload: &EventPayload) -> (&'static str, Option<&str>) {
@@ -732,5 +1209,138 @@ mod tests {
             .unwrap();
         assert_eq!(pts.len(), 1);
         assert!((pts[0].value - 642.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn preserves_chronological_agent_parts_and_user_rbac() {
+        let store = Store::open_in_memory().await.unwrap();
+
+        // Interleaved reasoning -> tool -> reasoning -> text parts roundtrip.
+        let session = store.create_agent_session("Interleaved").await.unwrap();
+        let parts = vec![
+            AgentMessagePart::Reasoning {
+                text: "Checking drivers first.".into(),
+            },
+            AgentMessagePart::ToolCall {
+                id: "call_1".into(),
+                tool: "list_drivers".into(),
+                arguments: serde_json::json!({}),
+                status: ToolPartStatus::Ok,
+                result: Some("[]".into()),
+            },
+            AgentMessagePart::Reasoning {
+                text: "All healthy, writing answer.".into(),
+            },
+            AgentMessagePart::Text {
+                text: "Everything looks healthy.".into(),
+            },
+        ];
+        store
+            .append_agent_message(
+                session.id,
+                "assistant",
+                "Everything looks healthy.",
+                "",
+                &[],
+                &parts,
+            )
+            .await
+            .unwrap();
+        let loaded = store.get_agent_session(session.id).await.unwrap().unwrap();
+        assert_eq!(loaded.messages[0].parts, parts);
+
+        // First authenticated user bootstraps as Admin.
+        let admin = store
+            .resolve_or_bootstrap_user("alice", Some("alice@example.com"), Some("Alice"), None, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(admin.role, UserRole::Admin);
+
+        // Unprovisioned second user is denied until added by an admin.
+        assert!(
+            store
+                .resolve_or_bootstrap_user("bob", Some("bob@example.com"), Some("Bob"), None, &[])
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Admin cannot delete or demote the last active admin.
+        assert!(store.delete_user(admin.id).await.is_err());
+        assert!(
+            store
+                .update_user(admin.id, None, None, Some(UserRole::Member), None)
+                .await
+                .is_err()
+        );
+
+        // Provisioning Bob as member allows login and links his OIDC sub.
+        let bob = store
+            .create_user(
+                "bob",
+                Some("bob@example.com"),
+                "Bob",
+                UserRole::Member,
+                None,
+            )
+            .await
+            .unwrap();
+        let bob_login = store
+            .resolve_or_bootstrap_user(
+                "bob",
+                Some("bob@example.com"),
+                Some("Bob"),
+                Some("sub-bob"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bob_login.id, bob.id);
+        assert_eq!(bob_login.role, UserRole::Member);
+        assert_eq!(bob_login.oidc_sub.as_deref(), Some("sub-bob"));
+
+        // A different OIDC subject presenting Bob's email/username must NOT inherit Bob's account.
+        assert!(
+            store
+                .resolve_or_bootstrap_user(
+                    "bob",
+                    Some("bob@example.com"),
+                    Some("Impostor"),
+                    Some("sub-other"),
+                    &[],
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // An OIDC login without a verified email must NOT link an unbound account by username alone.
+        let _carol = store
+            .create_user(
+                "carol",
+                Some("carol@example.com"),
+                "Carol",
+                UserRole::Member,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .resolve_or_bootstrap_user("carol", None, Some("Carol"), Some("sub-carol"), &[])
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Double-option email update clears email when Some(None) and preserves it when None.
+        let cleared = store
+            .update_user(bob.id, None, Some(None), None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.email, None);
     }
 }

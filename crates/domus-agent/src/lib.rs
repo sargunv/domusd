@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use domus_core::{
     DiscoveredDevice, DriverHealth, EntityView, ExplainReport, KernelEvent, TraceSpan, TraitValue,
 };
-use domus_store::{AgentMessageRecord, AgentToolCallRecord};
+use domus_store::{AgentMessagePart, AgentMessageRecord, AgentToolCallRecord, ToolPartStatus};
 use futures_util::StreamExt;
 use rig_agent::AgentBuilder;
 use rig_agent::agent::MultiTurnStreamItem;
@@ -591,6 +591,7 @@ pub struct ActiveAgentRun {
     pub thinking: String,
     pub text: String,
     pub tool_calls: Vec<ActiveToolCall>,
+    pub parts: Vec<AgentMessagePart>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -638,6 +639,7 @@ pub struct AgentTurnOutput {
     pub reply: String,
     pub thinking: String,
     pub tool_calls: Vec<AgentToolCallRecord>,
+    pub parts: Vec<AgentMessagePart>,
 }
 
 const MAX_LLM_HISTORY_MESSAGES: usize = 24;
@@ -741,6 +743,7 @@ where
 
     let mut thinking = String::new();
     let mut reply = String::new();
+    let mut parts: Vec<AgentMessagePart> = Vec::new();
     let mut need_thinking_sep = false;
 
     while let Some(item) = stream.next().await {
@@ -752,12 +755,14 @@ where
                 if !text.is_empty() {
                     if need_thinking_sep && !thinking.is_empty() {
                         thinking.push_str("\n\n");
-                        on_event(AgentStreamEvent::ThinkingDelta {
-                            text: "\n\n".to_string(),
-                        });
                     }
                     need_thinking_sep = false;
                     thinking.push_str(&text);
+                    if let Some(AgentMessagePart::Reasoning { text: buf }) = parts.last_mut() {
+                        buf.push_str(&text);
+                    } else {
+                        parts.push(AgentMessagePart::Reasoning { text: text.clone() });
+                    }
                     on_event(AgentStreamEvent::ThinkingDelta { text });
                 }
             }
@@ -767,6 +772,11 @@ where
             })) => {
                 if !text.is_empty() {
                     reply.push_str(&text);
+                    if let Some(AgentMessagePart::Text { text: buf }) = parts.last_mut() {
+                        buf.push_str(&text);
+                    } else {
+                        parts.push(AgentMessagePart::Text { text: text.clone() });
+                    }
                     on_event(AgentStreamEvent::TextDelta { text });
                 }
             }
@@ -774,10 +784,20 @@ where
                 if !thinking.is_empty() {
                     need_thinking_sep = true;
                 }
+                let id = tool_call.id.to_string();
+                let tool = tool_call.function.name.to_string();
+                let arguments = Value::Object(tool_call.function.arguments.clone());
+                parts.push(AgentMessagePart::ToolCall {
+                    id: id.clone(),
+                    tool: tool.clone(),
+                    arguments: arguments.clone(),
+                    status: ToolPartStatus::Running,
+                    result: None,
+                });
                 on_event(AgentStreamEvent::ToolCallStarted {
-                    id: tool_call.id.to_string(),
-                    tool: tool_call.function.name.to_string(),
-                    arguments: Value::Object(tool_call.function.arguments.clone()),
+                    id,
+                    tool,
+                    arguments,
                 });
             }
             MultiTurnStreamItem::ToolResultItem { tool_result, .. } => {
@@ -788,10 +808,37 @@ where
                     .collect::<Vec<_>>()
                     .join("\n");
                 let preview = truncate_str(&text, 4000);
+                let id = tool_result.call.to_string();
+                let tool = tool_result.name.to_string();
+                let ok = !tool_result.is_error;
+                if let Some(AgentMessagePart::ToolCall { status, result, .. }) = parts
+                    .iter_mut()
+                    .rev()
+                    .find(|p| matches!(p, AgentMessagePart::ToolCall { id: pid, .. } if *pid == id))
+                {
+                    *status = if ok {
+                        ToolPartStatus::Ok
+                    } else {
+                        ToolPartStatus::Error
+                    };
+                    *result = Some(preview.clone());
+                } else {
+                    parts.push(AgentMessagePart::ToolCall {
+                        id: id.clone(),
+                        tool: tool.clone(),
+                        arguments: json!({}),
+                        status: if ok {
+                            ToolPartStatus::Ok
+                        } else {
+                            ToolPartStatus::Error
+                        },
+                        result: Some(preview.clone()),
+                    });
+                }
                 on_event(AgentStreamEvent::ToolCallFinished {
-                    id: tool_result.call.to_string(),
-                    tool: tool_result.name.to_string(),
-                    ok: !tool_result.is_error,
+                    id,
+                    tool,
+                    ok,
                     result: preview,
                 });
             }
@@ -799,13 +846,13 @@ where
                 let final_text = resp.output().to_string();
                 if !final_text.is_empty() {
                     if reply.is_empty() {
+                        parts.push(AgentMessagePart::Text {
+                            text: final_text.clone(),
+                        });
                         on_event(AgentStreamEvent::TextDelta {
                             text: final_text.clone(),
                         });
                     }
-                    // Use the final turn's authoritative output as the persisted
-                    // assistant reply rather than concatenating interim drafts
-                    // emitted before tool calls.
                     reply = final_text;
                 }
             }
@@ -818,6 +865,7 @@ where
         reply,
         thinking,
         tool_calls,
+        parts,
     })
 }
 

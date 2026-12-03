@@ -22,19 +22,58 @@ pub struct Zigbee2MqttOptions {
     pub password: Option<String>,
 }
 
+#[derive(Clone)]
+pub struct Z2mCommandHandle {
+    client: AsyncClient,
+    base_topic: String,
+}
+
+impl Z2mCommandHandle {
+    pub async fn apply_trait(
+        &self,
+        external_device: &str,
+        desired: &TraitValue,
+    ) -> anyhow::Result<()> {
+        let payload = match desired {
+            TraitValue::Switchable { on } => {
+                serde_json::json!({ "state": if *on { "ON" } else { "OFF" } })
+            }
+            TraitValue::Dimmable { brightness_pct } => {
+                let b = ((brightness_pct.clamp(0.0, 100.0) / 100.0) * 254.0).round() as u8;
+                serde_json::json!({ "state": if b > 0 { "ON" } else { "OFF" }, "brightness": b })
+            }
+            TraitValue::ColorTemp { kelvin } => {
+                let mired = (1_000_000u32 / u32::from((*kelvin).clamp(1500, 9000))) as u16;
+                serde_json::json!({ "color_temp": mired })
+            }
+            _ => anyhow::bail!("zigbee2mqtt does not support actuating {desired:?}"),
+        };
+        let topic = format!("{}/{}/set", self.base_topic, external_device);
+        self.client
+            .publish(topic, QoS::AtLeastOnce, false, payload.to_string())
+            .await?;
+        Ok(())
+    }
+}
+
 pub fn spawn_zigbee2mqtt_driver(
     opts: Zigbee2MqttOptions,
     tx: mpsc::Sender<DriverEvent>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut mqtt = MqttOptions::new("domusd-z2m", &opts.broker_host, opts.broker_port);
-        mqtt.set_keep_alive(Duration::from_secs(30));
-        if let Some(user) = &opts.username {
-            mqtt.set_credentials(user, opts.password.as_deref().unwrap_or(""));
-        }
+) -> (tokio::task::JoinHandle<()>, Z2mCommandHandle) {
+    let mut mqtt = MqttOptions::new("domusd-z2m", &opts.broker_host, opts.broker_port);
+    mqtt.set_keep_alive(Duration::from_secs(30));
+    if let Some(user) = &opts.username {
+        mqtt.set_credentials(user, opts.password.as_deref().unwrap_or(""));
+    }
 
-        let (client, mut eventloop) = AsyncClient::new(mqtt, 128);
-        let base = opts.base_topic.trim_end_matches('/').to_string();
+    let (client, mut eventloop) = AsyncClient::new(mqtt, 128);
+    let base = opts.base_topic.trim_end_matches('/').to_string();
+    let cmd_handle = Z2mCommandHandle {
+        client: client.clone(),
+        base_topic: base.clone(),
+    };
+
+    let handle = tokio::spawn(async move {
         let devices_topic = format!("{base}/bridge/devices");
         let state_filter = format!("{base}/+");
         let avail_filter = format!("{base}/+/availability");
@@ -122,7 +161,8 @@ pub fn spawn_zigbee2mqtt_driver(
                 }
             }
         }
-    })
+    });
+    (handle, cmd_handle)
 }
 
 pub fn parse_z2m_devices_payload(bytes: &[u8]) -> Vec<DiscoveredDevice> {

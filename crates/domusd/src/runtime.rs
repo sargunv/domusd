@@ -14,9 +14,10 @@ use domus_core::{
     KernelEvent, KernelState, LeasePriority, TraceSpan, TraitValue, ValueQuality,
 };
 use domus_drivers::{
-    AwairDeviceTarget, DriverEvent, EspHomeDeviceTarget, WebOsDeviceTarget, Zigbee2MqttOptions,
-    spawn_awair_pollers, spawn_esphome_drivers, spawn_lifx_poller, spawn_webos_drivers,
-    spawn_zigbee2mqtt_driver,
+    AwairDeviceTarget, DispatchOutcome, DriverDispatcher, DriverEvent, EspHomeDeviceTarget,
+    LutronLeapOptions, SonosDeviceTarget, WebOsDeviceTarget, Zigbee2MqttOptions,
+    spawn_awair_pollers, spawn_esphome_drivers, spawn_lifx_poller, spawn_lutron_leap_driver,
+    spawn_sonos_drivers, spawn_webos_drivers, spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -49,12 +50,15 @@ pub struct KernelRuntime {
     last_shadow_intents: Arc<Mutex<HashMap<(String, String), TraitValue>>>,
     /// Handles for native driver background tasks restarted on config reload.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// Dispatches live hardware commands across native LAN drivers.
+    pub dispatcher: DriverDispatcher,
     pub store: Store,
     pub events_tx: broadcast::Sender<KernelEvent>,
     pub prometheus: PrometheusHandle,
     pub started_at: Instant,
     pub api_token: Option<String>,
     pub trusted_proxies: Arc<HashSet<IpAddr>>,
+    pub admin_users: Arc<Vec<String>>,
     pub agent_config: Option<AgentConfig>,
     pub oidc: Option<OidcAuth>,
     pub matter: MatterBridge,
@@ -68,6 +72,7 @@ impl KernelRuntime {
         prometheus: PrometheusHandle,
         api_token: Option<String>,
         trusted_proxies: HashSet<IpAddr>,
+        admin_users: Vec<String>,
         agent_config: Option<AgentConfig>,
         oidc: Option<OidcAuth>,
         matter_config: MatterBridgeConfig,
@@ -101,12 +106,14 @@ impl KernelRuntime {
             agent_runs: AgentRunRegistry::new(),
             last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
+            dispatcher: DriverDispatcher::new(),
             store,
             events_tx,
             prometheus,
             started_at: Instant::now(),
             api_token,
             trusted_proxies: Arc::new(trusted_proxies),
+            admin_users: Arc::new(admin_users),
             agent_config,
             oidc,
             matter,
@@ -186,11 +193,14 @@ impl KernelRuntime {
         for h in handles.drain(..) {
             h.abort();
         }
+        self.dispatcher.reset().await;
         let has_any = !config.bridges.awair.is_empty()
             || config.bridges.lifx.is_some()
             || config.bridges.zigbee2mqtt.is_some()
             || !config.bridges.esphome.is_empty()
-            || !config.bridges.webos.is_empty();
+            || !config.bridges.webos.is_empty()
+            || config.bridges.lutron_leap.is_some()
+            || !config.bridges.sonos.is_empty();
         if !has_any {
             return;
         }
@@ -213,11 +223,9 @@ impl KernelRuntime {
                 .broadcast
                 .parse::<Ipv4Addr>()
                 .unwrap_or(Ipv4Addr::BROADCAST);
-            handles.push(spawn_lifx_poller(
-                bcast,
-                lifx_cfg.poll_interval_secs,
-                dtx.clone(),
-            ));
+            let (h, ips) = spawn_lifx_poller(bcast, lifx_cfg.poll_interval_secs, dtx.clone());
+            handles.push(h);
+            self.dispatcher.register_lifx(lifx_cfg.read_only, ips).await;
         }
         if let Some(z2m) = &config.bridges.zigbee2mqtt {
             let password = z2m
@@ -225,7 +233,7 @@ impl KernelRuntime {
                 .as_deref()
                 .and_then(|env| std::env::var(env).ok())
                 .filter(|v| !v.is_empty());
-            handles.push(spawn_zigbee2mqtt_driver(
+            let (h, cmd) = spawn_zigbee2mqtt_driver(
                 Zigbee2MqttOptions {
                     broker_host: z2m.broker_host.clone(),
                     broker_port: z2m.broker_port,
@@ -234,9 +242,48 @@ impl KernelRuntime {
                     password,
                 },
                 dtx.clone(),
-            ));
+            );
+            handles.push(h);
+            self.dispatcher.register_z2m(z2m.read_only, cmd).await;
+        }
+        if let Some(leap) = &config.bridges.lutron_leap {
+            let (h, cmd_tx) = spawn_lutron_leap_driver(
+                LutronLeapOptions {
+                    host: leap.host.clone(),
+                    port: leap.port,
+                    ca_cert_file: leap.ca_cert_file.clone(),
+                    client_cert_file: leap.client_cert_file.clone(),
+                    client_key_file: leap.client_key_file.clone(),
+                },
+                dtx.clone(),
+            );
+            handles.push(h);
+            self.dispatcher.register_leap(leap.read_only, cmd_tx).await;
+        }
+        if !config.bridges.sonos.is_empty() {
+            for t in &config.bridges.sonos {
+                self.dispatcher
+                    .register_sonos(t.id.clone(), t.host.clone(), t.read_only)
+                    .await;
+            }
+            let targets = config
+                .bridges
+                .sonos
+                .iter()
+                .map(|t| SonosDeviceTarget {
+                    id: t.id.clone(),
+                    host: t.host.clone(),
+                    poll_interval_secs: t.poll_interval_secs,
+                })
+                .collect();
+            handles.extend(spawn_sonos_drivers(targets, dtx.clone()));
         }
         if !config.bridges.esphome.is_empty() {
+            for t in &config.bridges.esphome {
+                self.dispatcher
+                    .register_esphome(t.id.clone(), t.host.clone(), t.read_only)
+                    .await;
+            }
             let targets = config
                 .bridges
                 .esphome
@@ -586,19 +633,10 @@ impl KernelRuntime {
                         };
                         leases_changed = true;
                         events.extend(m.events);
-                        for (eid, drv, val) in m.commands {
-                            events.push(KernelEvent {
-                                id: Uuid::now_v7(),
-                                trace_id,
-                                timestamp: now,
-                                payload: EventPayload::CommandEmitted {
-                                    entity_id: eid,
-                                    driver: drv,
-                                    desired: val,
-                                    dry_run: true,
-                                },
-                            });
-                        }
+                        events.extend(
+                            self.dispatch_commands_to_events(m.commands, now, trace_id)
+                                .await,
+                        );
                     }
                     self.record_span(TraceSpan {
                         trace_id,
@@ -747,22 +785,13 @@ impl KernelRuntime {
         };
         let cmds_count = mutation.commands.len();
         let mut all_events = mutation.events;
-        for (eid, drv, val) in mutation.commands {
-            all_events.push(KernelEvent {
-                id: Uuid::now_v7(),
-                trace_id,
-                timestamp: now,
-                payload: EventPayload::CommandEmitted {
-                    entity_id: eid,
-                    driver: drv,
-                    desired: val,
-                    dry_run: true,
-                },
-            });
-        }
-        let events_count = all_events.len();
         self.sync_leases_locked(now).await?;
         drop(_persist_guard);
+        all_events.extend(
+            self.dispatch_commands_to_events(mutation.commands, now, trace_id)
+                .await,
+        );
+        let events_count = all_events.len();
         for ev in all_events {
             self.publish_event(ev).await;
         }
@@ -795,22 +824,13 @@ impl KernelRuntime {
         };
         let cmds_count = mutation.commands.len();
         let mut all_events = mutation.events;
-        for (eid, drv, val) in mutation.commands {
-            all_events.push(KernelEvent {
-                id: Uuid::now_v7(),
-                trace_id,
-                timestamp: now,
-                payload: EventPayload::CommandEmitted {
-                    entity_id: eid,
-                    driver: drv,
-                    desired: val,
-                    dry_run: true,
-                },
-            });
-        }
-        let events_count = all_events.len();
         self.sync_leases_locked(now).await?;
         drop(_persist_guard);
+        all_events.extend(
+            self.dispatch_commands_to_events(mutation.commands, now, trace_id)
+                .await,
+        );
+        let events_count = all_events.len();
         for ev in all_events {
             self.publish_event(ev).await;
         }
@@ -823,6 +843,7 @@ impl KernelRuntime {
         let mut total_cmds = 0;
         let mut collected = Vec::new();
         let _persist_guard = self.lease_persist_lock.lock().await;
+        let mut pending_cmds = Vec::new();
         {
             let mut st = self.state.write().await;
             let scene = st
@@ -847,26 +868,18 @@ impl KernelRuntime {
                         );
                         total_cmds += m.commands.len();
                         collected.extend(m.events);
-                        for (ceid, drv, cval) in m.commands {
-                            collected.push(KernelEvent {
-                                id: Uuid::now_v7(),
-                                trace_id,
-                                timestamp: now,
-                                payload: EventPayload::CommandEmitted {
-                                    entity_id: ceid,
-                                    driver: drv,
-                                    desired: cval,
-                                    dry_run: true,
-                                },
-                            });
-                        }
+                        pending_cmds.extend(m.commands);
                     }
                 }
             }
         }
-        let total_events = collected.len();
         self.sync_leases_locked(now).await?;
         drop(_persist_guard);
+        collected.extend(
+            self.dispatch_commands_to_events(pending_cmds, now, trace_id)
+                .await,
+        );
+        let total_events = collected.len();
         for ev in collected {
             self.publish_event(ev).await;
         }
@@ -939,6 +952,49 @@ impl KernelRuntime {
         self.restart_native_drivers(&cfg).await;
         info!("reloaded declarative config");
         Ok(())
+    }
+
+    async fn dispatch_commands_to_events(
+        &self,
+        commands: Vec<(String, String, TraitValue)>,
+        now: chrono::DateTime<Utc>,
+        trace_id: Uuid,
+    ) -> Vec<KernelEvent> {
+        let mut out = Vec::with_capacity(commands.len());
+        for (eid, drv, val) in commands {
+            let ext_device = {
+                let st = self.state.read().await;
+                st.config
+                    .entities
+                    .get(&eid)
+                    .and_then(|e| e.traits.get(&val.kind()))
+                    .map(|b| b.device.clone())
+            };
+            let dry_run = if let Some(dev) = ext_device {
+                match self.dispatcher.dispatch(&drv, &dev, &val).await {
+                    Ok(DispatchOutcome::Executed) => false,
+                    Ok(DispatchOutcome::DryRun) => true,
+                    Err(err) => {
+                        warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
+                        true
+                    }
+                }
+            } else {
+                true
+            };
+            out.push(KernelEvent {
+                id: Uuid::now_v7(),
+                trace_id,
+                timestamp: now,
+                payload: EventPayload::CommandEmitted {
+                    entity_id: eid,
+                    driver: drv,
+                    desired: val,
+                    dry_run,
+                },
+            });
+        }
+        out
     }
 
     async fn sync_leases(&self, now: chrono::DateTime<Utc>) -> Result<()> {

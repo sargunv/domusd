@@ -6,19 +6,29 @@
 //! - **Zigbee2MQTT** MQTT broker client (`rumqttc`).
 //! - **ESPHome** local HTTP/SSE event stream (`GET http://<host>/events`).
 //! - **LG webOS** local SSAP WebSocket (`ws://<host>:3000`).
-//! - **Lutron Caseta LEAP** JSON-over-TLS protocol framing (port 8081).
+//! - **Lutron Caseta LEAP** mTLS client & protocol framing (port 8081).
+//! - **Sonos** local UPnP/SOAP LAN client (port 1400).
 
+pub mod dispatcher;
 pub mod esphome;
 pub mod leap;
+pub mod sonos;
 pub mod webos;
 pub mod zigbee2mqtt;
 
+pub use dispatcher::{DispatchOutcome, DriverDispatcher};
 pub use esphome::{EspHomeDeviceTarget, esphome_press_button, spawn_esphome_drivers};
-pub use leap::{LeapEvent, leap_read_zones, leap_set_zone_level, parse_leap_frame};
+pub use leap::{
+    LeapCommandHandle, LeapEvent, LeapZoneCommand, LutronLeapOptions, leap_read_zones,
+    leap_set_zone_level, parse_leap_frame, spawn_lutron_leap_driver,
+};
+pub use sonos::{SonosDeviceTarget, sonos_apply_media_player, spawn_sonos_drivers};
 pub use webos::{WebOsDeviceTarget, spawn_webos_drivers};
-pub use zigbee2mqtt::{Zigbee2MqttOptions, spawn_zigbee2mqtt_driver};
+pub use zigbee2mqtt::{Z2mCommandHandle, Zigbee2MqttOptions, spawn_zigbee2mqtt_driver};
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -27,7 +37,7 @@ use domus_core::{
 };
 use serde::Deserialize;
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{RwLock, mpsc};
 use tracing::{info, warn};
 
 /// Normalized event emitted by native LAN drivers into the kernel loop.
@@ -308,13 +318,38 @@ pub async fn lifx_set_color_temp(
     Ok(())
 }
 
-/// Poll LIFX bulbs on the LAN via UDP broadcast.
+/// Parse a colon-separated MAC address (`d0:73:d5:11:22:33`) into 6 bytes.
+pub fn parse_mac_bytes(mac: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = [0u8; 6];
+    for (i, p) in parts.iter().enumerate() {
+        out[i] = u8::from_str_radix(p, 16).ok()?;
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LifxBulbState {
+    pub ip: IpAddr,
+    pub brightness_pct: f32,
+    pub kelvin: u16,
+}
+
+/// Poll LIFX bulbs on the LAN via UDP broadcast and record discovered MAC -> state mappings.
 pub fn spawn_lifx_poller(
     broadcast_addr: Ipv4Addr,
     poll_interval_secs: u64,
     tx: mpsc::Sender<DriverEvent>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> (
+    tokio::task::JoinHandle<()>,
+    Arc<RwLock<HashMap<String, LifxBulbState>>>,
+) {
+    let bulbs = Arc::new(RwLock::new(HashMap::new()));
+    let bulbs_task = bulbs.clone();
+    let handle = tokio::spawn(async move {
         let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
             Ok(s) => s,
             Err(err) => {
@@ -356,6 +391,14 @@ pub fn spawn_lifx_poller(
             {
                 if let Some(st) = decode_lifx_light_state(&buf[..n], Some(LIFX_SOURCE_ID)) {
                     seen += 1;
+                    bulbs_task.write().await.insert(
+                        st.mac.clone(),
+                        LifxBulbState {
+                            ip: addr.ip(),
+                            brightness_pct: st.brightness_pct,
+                            kelvin: st.kelvin,
+                        },
+                    );
                     let now = Utc::now();
                     let _ = tx
                         .send(DriverEvent::Discovery(DiscoveredDevice {
@@ -403,7 +446,8 @@ pub fn spawn_lifx_poller(
                 }))
                 .await;
         }
-    })
+    });
+    (handle, bulbs)
 }
 
 #[cfg(test)]

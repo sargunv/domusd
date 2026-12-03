@@ -50,6 +50,10 @@ struct Args {
     #[arg(long, env = "DOMUSD_TRUSTED_PROXY_IPS", value_delimiter = ',')]
     trusted_proxy_ips: Vec<IpAddr>,
 
+    /// Comma-separated usernames automatically provisioned with the `admin` role.
+    #[arg(long, env = "DOMUSD_ADMIN_USERS", value_delimiter = ',')]
+    admin_users: Vec<String>,
+
     /// Log format: text or json.
     #[arg(long, env = "DOMUSD_LOG_FORMAT", default_value = "text")]
     log_format: String,
@@ -199,6 +203,7 @@ async fn main() -> Result<()> {
         prometheus,
         args.api_token.clone(),
         trusted,
+        args.admin_users,
         agent_config,
         oidc_auth,
         matter_config,

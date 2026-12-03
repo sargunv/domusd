@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use domus_agent::{AgentAutonomy, AgentStreamEvent, KernelBackend, TRIAGE_PROMPT};
 use domus_core::{LeasePriority, TraitValue};
+use domus_store::UserRole;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
@@ -85,6 +86,9 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/agent/sessions/{id}/stream", get(stream_agent_session))
         .route("/agent/triage", post(run_agent_triage))
         .route("/matter/status", get(get_matter_status))
+        .route("/auth/me", get(get_auth_me))
+        .route("/users", get(list_users).post(create_user))
+        .route("/users/{id}", patch(update_user).delete(delete_user))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(
             runtime.clone(),
@@ -117,44 +121,321 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
     app
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct AuthPrincipal {
+    username: String,
+    display_name: String,
+    email: Option<String>,
+    role: UserRole,
+    auth_method: &'static str,
+}
+
 async fn auth_middleware(
     State(rt): State<KernelRuntime>,
     headers: HeaderMap,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    if rt.api_token.is_some() || rt.oidc.is_some() || !rt.trusted_proxies.is_empty() {
-        let bearer_ok = rt.api_token.as_ref().is_some_and(|expected| {
-            headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .is_some_and(|tok| tok == expected)
-        });
+    let auth_required =
+        rt.api_token.is_some() || rt.oidc.is_some() || !rt.trusted_proxies.is_empty();
 
-        let proxy_ok = request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .is_some_and(|ci| rt.trusted_proxies.contains(&ci.0.ip()))
-            && headers
-                .get("remote-user")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|u| !u.trim().is_empty());
-
-        let oidc_ok = rt
-            .oidc
-            .as_ref()
-            .is_some_and(|o| o.verify_session_headers(&headers).is_some());
-
-        if !bearer_ok && !proxy_ok && !oidc_ok {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "unauthorized" })),
-            )
-                .into_response();
+    let principal = if !auth_required {
+        AuthPrincipal {
+            username: "local".to_string(),
+            display_name: "Local Admin".to_string(),
+            email: None,
+            role: UserRole::Admin,
+            auth_method: "local",
         }
+    } else if rt.api_token.as_ref().is_some_and(|expected| {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|tok| tok == expected)
+    }) {
+        AuthPrincipal {
+            username: "api-token".to_string(),
+            display_name: "API Token".to_string(),
+            email: None,
+            role: UserRole::Admin,
+            auth_method: "bearer",
+        }
+    } else if request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ci| rt.trusted_proxies.contains(&ci.0.ip()))
+        && let Some(remote_user) = headers
+            .get("remote-user")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+    {
+        let remote_email = headers
+            .get("remote-email")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let remote_name = headers
+            .get("remote-name")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match rt
+            .store
+            .resolve_or_bootstrap_user(
+                remote_user,
+                remote_email,
+                remote_name,
+                None,
+                &rt.admin_users,
+            )
+            .await
+        {
+            Ok(Some(user)) => AuthPrincipal {
+                username: user.username,
+                display_name: user.display_name,
+                email: user.email,
+                role: user.role,
+                auth_method: "proxy",
+            },
+            Ok(None) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "account is not enabled in domusd; ask a household admin to add your username"
+                    })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else if let Some(oidc_user) = rt
+        .oidc
+        .as_ref()
+        .and_then(|o| o.verify_session_headers(&headers))
+    {
+        let canonical_username = oidc_user.email.as_deref().unwrap_or(&oidc_user.sub);
+        match rt
+            .store
+            .resolve_or_bootstrap_user(
+                canonical_username,
+                oidc_user.email.as_deref(),
+                oidc_user.name.as_deref(),
+                Some(&oidc_user.sub),
+                &rt.admin_users,
+            )
+            .await
+        {
+            Ok(Some(user)) => AuthPrincipal {
+                username: user.username,
+                display_name: user.display_name,
+                email: user.email,
+                role: user.role,
+                auth_method: "oidc",
+            },
+            Ok(None) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "account is not enabled in domusd; ask a household admin to add your email or username"
+                    })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    };
+
+    // Enforce coarse role boundaries cleanly at the API perimeter.
+    // Note: Axum strips the nested `/api/v1` prefix before this middleware runs.
+    let path = request.uri().path();
+    if is_admin_only_path(path) && principal.role != UserRole::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "admin role required" })),
+        )
+            .into_response();
     }
+    if is_guest_blocked_path(path) && principal.role == UserRole::Guest {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "member or admin role required" })),
+        )
+            .into_response();
+    }
+
+    request.extensions_mut().insert(principal);
     next.run(request).await
+}
+
+fn normalize_api_path(path: &str) -> &str {
+    path.strip_prefix("/api/v1").unwrap_or(path)
+}
+
+fn is_admin_only_path(path: &str) -> bool {
+    let rel = normalize_api_path(path);
+    rel == "/users"
+        || rel.starts_with("/users/")
+        || rel == "/config/reload"
+        || rel == "/config/rollback"
+}
+
+fn is_guest_blocked_path(path: &str) -> bool {
+    let rel = normalize_api_path(path);
+    rel == "/agent"
+        || rel.starts_with("/agent/")
+        || rel == "/config"
+        || rel.starts_with("/config/")
+        || rel == "/drivers"
+        || rel.starts_with("/drivers/")
+        || rel == "/discovery"
+        || rel.starts_with("/discovery/")
+        || rel == "/matter"
+        || rel.starts_with("/matter/")
+}
+
+async fn get_auth_me(Extension(principal): Extension<AuthPrincipal>) -> impl IntoResponse {
+    Json(principal)
+}
+
+fn deserialize_optional_nullable<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[derive(Deserialize)]
+struct CreateUserRequest {
+    username: String,
+    email: Option<String>,
+    display_name: Option<String>,
+    role: UserRole,
+}
+
+#[derive(Deserialize)]
+struct UpdateUserRequest {
+    display_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    email: Option<Option<String>>,
+    role: Option<UserRole>,
+    disabled: Option<bool>,
+}
+
+async fn list_users(State(rt): State<KernelRuntime>) -> Response {
+    match rt.store.list_users().await {
+        Ok(users) => Json(serde_json::json!({ "users": users })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_user(
+    State(rt): State<KernelRuntime>,
+    Json(req): Json<CreateUserRequest>,
+) -> Response {
+    let dname = req
+        .display_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&req.username);
+    match rt
+        .store
+        .create_user(&req.username, req.email.as_deref(), dname, req.role, None)
+        .await
+    {
+        Ok(user) => (StatusCode::CREATED, Json(user)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn update_user(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateUserRequest>,
+) -> Response {
+    let Ok(uid) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid user id" })),
+        )
+            .into_response();
+    };
+    let email_opt = req.email.as_ref().map(|inner| inner.as_deref());
+    match rt
+        .store
+        .update_user(
+            uid,
+            req.display_name.as_deref(),
+            email_opt,
+            req.role,
+            req.disabled,
+        )
+        .await
+    {
+        Ok(Some(user)) => Json(user).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "user not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_user(State(rt): State<KernelRuntime>, Path(id): Path<String>) -> Response {
+    let Ok(uid) = Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid user id" })),
+        )
+            .into_response();
+    };
+    match rt.store.delete_user(uid).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "user not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -622,7 +903,7 @@ async fn send_agent_message(
 
     let user_msg = match rt
         .store
-        .append_agent_message(session_id, "user", &req.content, "", &[])
+        .append_agent_message(session_id, "user", &req.content, "", &[], &[])
         .await
     {
         Ok(m) => m,
@@ -781,7 +1062,7 @@ async fn run_agent_triage(State(rt): State<KernelRuntime>) -> Response {
     };
     let user_msg = match rt
         .store
-        .append_agent_message(session.id, "user", TRIAGE_PROMPT, "", &[])
+        .append_agent_message(session.id, "user", TRIAGE_PROMPT, "", &[], &[])
         .await
     {
         Ok(m) => m,
@@ -855,5 +1136,43 @@ async fn handle_ws(mut socket: WebSocket, rt: KernelRuntime) {
         {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rbac_path_guards_match_nested_and_prefixed_paths() {
+        assert!(is_admin_only_path("/users"));
+        assert!(is_admin_only_path("/api/v1/users"));
+        assert!(is_admin_only_path("/users/123"));
+        assert!(is_admin_only_path("/config/reload"));
+        assert!(is_admin_only_path("/api/v1/config/reload"));
+        assert!(is_admin_only_path("/config/rollback"));
+        assert!(!is_admin_only_path("/entities"));
+        assert!(!is_admin_only_path("/entities/light/lease"));
+
+        assert!(is_guest_blocked_path("/agent"));
+        assert!(is_guest_blocked_path("/api/v1/agent/sessions"));
+        assert!(is_guest_blocked_path("/config/history"));
+        assert!(is_guest_blocked_path("/drivers"));
+        assert!(is_guest_blocked_path("/matter"));
+        assert!(!is_guest_blocked_path("/entities"));
+        assert!(!is_guest_blocked_path("/scenes/evening/activate"));
+    }
+
+    #[test]
+    fn update_user_request_distinguishes_omitted_vs_null_email() {
+        let omitted: UpdateUserRequest = serde_json::from_str(r#"{"role":"member"}"#).unwrap();
+        assert_eq!(omitted.email, None);
+
+        let cleared: UpdateUserRequest = serde_json::from_str(r#"{"email":null}"#).unwrap();
+        assert_eq!(cleared.email, Some(None));
+
+        let set: UpdateUserRequest =
+            serde_json::from_str(r#"{"email":"user@example.com"}"#).unwrap();
+        assert_eq!(set.email, Some(Some("user@example.com".to_string())));
     }
 }

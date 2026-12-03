@@ -100,6 +100,8 @@ pub struct LifxBridgeConfig {
     pub broadcast: String,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
 }
 
 fn default_poll_secs() -> u64 {
@@ -121,6 +123,8 @@ pub struct Zigbee2MqttBridgeConfig {
     pub username: Option<String>,
     #[serde(default)]
     pub password_env: Option<String>,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -129,6 +133,8 @@ pub struct EspHomeTargetConfig {
     pub host: String,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -137,6 +143,8 @@ pub struct WebOsTargetConfig {
     pub host: String,
     #[serde(default)]
     pub client_key: Option<String>,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -147,6 +155,18 @@ pub struct LutronLeapBridgeConfig {
     pub ca_cert_file: String,
     pub client_cert_file: String,
     pub client_key_file: String,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SonosTargetConfig {
+    pub id: String,
+    pub host: String,
+    #[serde(default = "default_poll_secs")]
+    pub poll_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
 }
 
 fn default_mqtt_port() -> u16 {
@@ -173,6 +193,8 @@ pub struct BridgesConfig {
     #[serde(default)]
     pub webos: Vec<WebOsTargetConfig>,
     pub lutron_leap: Option<LutronLeapBridgeConfig>,
+    #[serde(default)]
+    pub sonos: Vec<SonosTargetConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
