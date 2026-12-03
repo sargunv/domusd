@@ -4,6 +4,7 @@ import {
   createRoute,
   createRouter,
   lazyRouteComponent,
+  redirect,
 } from "@tanstack/react-router";
 
 import { Shell } from "./components/shell";
@@ -11,25 +12,29 @@ import {
   agentSessionQuery,
   agentSessionsQuery,
   agentStatusQuery,
+  automationsQuery,
+  configFilesQuery,
+  configHistoryQuery,
   dashboardsQuery,
   entitiesQuery,
-  entityQuery,
-  explainQuery,
 } from "./lib/queries";
+import { validateRootSearch } from "./lib/search";
 import { validateAgentSearch } from "./routes/agent-search";
+import { AutomationsRoute } from "./routes/automations";
+import { validateConfigSearch } from "./routes/config-search";
 import { DashboardRoute } from "./routes/dashboard";
-import {
-  DevicesIndex,
-  DevicesLayout,
-  validateEntitiesSearch,
-} from "./routes/entities";
-import { EntityRoute } from "./routes/entity";
+import { DevicesRoute, validateDevicesSearch } from "./routes/devices";
 import { NotFound } from "./routes/not-found";
 import { SystemRoute, validateSystemSearch } from "./routes/system";
 
 type Context = { queryClient: QueryClient };
 
+/**
+ * `?device=<id>` works on every page: it opens the device inspector as a
+ * sheet over wherever you are.
+ */
 const rootRoute = createRootRouteWithContext<Context>()({
+  validateSearch: validateRootSearch,
   component: Shell,
   notFoundComponent: NotFound,
 });
@@ -44,31 +49,69 @@ const dashboardRoute = createRoute({
   component: DashboardRoute,
 });
 
-/** Devices: the list stays put while the inspector beside it changes. */
-const entitiesRoute = createRoute({
+const devicesRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/entities",
-  validateSearch: validateEntitiesSearch,
+  path: "/devices",
+  validateSearch: validateDevicesSearch,
   loader: ({ context }) => {
     void context.queryClient.prefetchQuery(entitiesQuery);
   },
-  component: DevicesLayout,
+  component: DevicesRoute,
 });
 
-const entitiesIndexRoute = createRoute({
-  getParentRoute: () => entitiesRoute,
-  path: "/",
-  component: DevicesIndex,
-});
-
-const entityRoute = createRoute({
-  getParentRoute: () => entitiesRoute,
-  path: "$id",
-  loader: ({ context, params }) => {
-    void context.queryClient.prefetchQuery(entityQuery(params.id));
-    void context.queryClient.prefetchQuery(explainQuery(params.id));
+/** Old and shared device links open the inspector sheet over Devices. */
+const deviceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/devices/$entityId",
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: "/devices",
+      search: { device: params.entityId },
+      replace: true,
+    });
   },
-  component: EntityRoute,
+});
+
+const legacyEntitiesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/entities",
+  beforeLoad: () => {
+    throw redirect({ to: "/devices", replace: true });
+  },
+});
+
+const legacyEntityRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/entities/$id",
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: "/devices",
+      search: { device: params.id },
+      replace: true,
+    });
+  },
+});
+
+const automationsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/automations",
+  loader: ({ context }) => {
+    void context.queryClient.prefetchQuery(automationsQuery);
+    void context.queryClient.prefetchQuery(entitiesQuery);
+  },
+  component: AutomationsRoute,
+});
+
+const configRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/config",
+  validateSearch: validateConfigSearch,
+  loader: ({ context }) => {
+    void context.queryClient.prefetchQuery(configFilesQuery);
+    void context.queryClient.prefetchQuery(configHistoryQuery);
+  },
+  // The editor and diff renderer are heavy; load them on first visit.
+  component: lazyRouteComponent(() => import("./routes/config"), "ConfigRoute"),
 });
 
 const systemRoute = createRoute({
@@ -96,9 +139,14 @@ const agentRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
-  entitiesRoute.addChildren([entitiesIndexRoute, entityRoute]),
   agentRoute,
+  automationsRoute,
+  devicesRoute,
+  deviceRoute,
+  configRoute,
   systemRoute,
+  legacyEntitiesRoute,
+  legacyEntityRoute,
 ]);
 
 export function makeRouter(queryClient: QueryClient) {

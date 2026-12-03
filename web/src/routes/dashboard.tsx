@@ -4,6 +4,7 @@ import { ArrowRight, Eye, Lightbulb, Sparkles, Unplug } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PowerToggle } from "../components/controls";
+import { DeviceLink } from "../components/device-link";
 import {
   DeviceIcon,
   DeviceRow,
@@ -54,9 +55,8 @@ function ScenePill({ scene }: { scene: Scene }) {
 
 function ReadingChip({ chip }: { chip: Chip }) {
   return (
-    <Link
-      to="/entities/$id"
-      params={{ id: chip.entityId }}
+    <DeviceLink
+      id={chip.entityId}
       title={chip.stale ? "Stale reading" : undefined}
       className="inline-flex h-7 shrink-0 items-baseline gap-1.5 rounded-[5px] px-2 pt-[5px] text-[13px] hover:bg-subtle"
     >
@@ -70,7 +70,7 @@ function ReadingChip({ chip }: { chip: Chip }) {
         {chip.value}
       </span>
       {chip.unit && <span className="text-[12px] text-ink-3">{chip.unit}</span>}
-    </Link>
+    </DeviceLink>
   );
 }
 
@@ -200,7 +200,7 @@ function QuickChip({
     <div
       className={cx(
         "relative inline-flex h-9 shrink-0 items-center gap-2 rounded-full border pr-1.5 pl-3 text-[13px] pointer-coarse:h-11",
-        lit ? "border-lit/35 bg-lit-tint" : "border-line bg-surface",
+        "border-line bg-surface",
         !entity.declared_traits.includes("switchable") &&
           deviceKind(entity) !== "media" &&
           "pr-3",
@@ -210,13 +210,12 @@ function QuickChip({
         entity={entity}
         className={cx("size-3.5 shrink-0", lit ? "text-lit" : "text-ink-3")}
       />
-      <Link
-        to="/entities/$id"
-        params={{ id: entity.id }}
+      <DeviceLink
+        id={entity.id}
         className="font-medium whitespace-nowrap text-ink after:absolute after:inset-0 after:rounded-full"
       >
         {name}
-      </Link>
+      </DeviceLink>
       <Readout
         entity={entity}
         text={text}
@@ -365,7 +364,7 @@ export function DashboardRoute() {
   return (
     <div className="min-h-full">
       <div className="sticky top-0 z-10 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-bg/92 px-3 py-2.5 backdrop-blur-sm md:px-4">
-        <div className="no-scrollbar -my-1 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1">
+        <div className="no-scrollbar -my-1 flex min-w-full flex-1 items-center gap-1.5 overflow-x-auto py-1 md:min-w-0">
           <h1 className="mr-2 shrink-0 text-[19px] leading-none font-semibold tracking-[-0.015em] text-ink">
             {page?.title ?? "Home"}
           </h1>
@@ -393,7 +392,7 @@ export function DashboardRoute() {
             </>
           )}
         </div>
-        <div className="no-scrollbar -mx-2 flex max-w-full items-center overflow-x-auto md:mx-0">
+        <div className="-mx-2 flex max-w-full flex-wrap items-center gap-y-0.5 md:mx-0">
           {home.chips.map((chip) => (
             <ReadingChip key={chip.key} chip={chip} />
           ))}

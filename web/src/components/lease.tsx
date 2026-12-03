@@ -1,6 +1,5 @@
-import { Link } from "@tanstack/react-router";
-
 import type { EntityView, Lease } from "../lib/api";
+import { hasAutomationIntent } from "../lib/devices";
 import { useReleaseLease } from "../lib/mutations";
 import {
   formatCountdown,
@@ -13,6 +12,7 @@ import { useTemperatureUnit } from "../lib/units";
 import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
 import { PriorityBadge, priorityLabel } from "../ui/priority";
+import { DeviceLink } from "./device-link";
 
 /** Time left on an override, as a countdown with a thin draining bar. */
 export function TtlMeter({
@@ -64,29 +64,42 @@ export function TtlMeter({
   );
 }
 
-/** Clears an override so automations take the device back. */
+/**
+ * Clears an override. With an automation targeting the device it reads
+ * "Resume auto", since the automation takes the device back; without one
+ * there is nothing to resume, so it says "Clear override".
+ */
 export function ReleaseButton({
   lease,
   label,
+  auto = true,
+  variant = "subtle",
 }: {
   lease: Lease;
   label?: string;
+  auto?: boolean;
+  variant?: "subtle" | "primary";
 }) {
   const release = useReleaseLease();
+  let text = auto ? "Resume auto" : "Clear override";
+  if (release.isPending) {
+    text = auto ? "Resuming" : "Clearing";
+  }
   return (
     <Button
       size="xs"
-      variant="subtle"
+      variant={variant}
       disabled={release.isPending}
       onClick={() =>
         release.mutate({
           entityId: lease.entity_id,
           owner: lease.owner,
           label: label ?? lease.entity_id,
+          auto,
         })
       }
     >
-      {release.isPending ? "Resuming" : "Resume auto"}
+      {text}
     </Button>
   );
 }
@@ -125,8 +138,9 @@ export function overrideSummary(lease: Lease, now: number): string {
 }
 
 /**
- * A quiet line shown only while someone has overridden a device, with a way
- * to hand it back to automations. Nothing renders otherwise.
+ * A quiet line shown only while someone has overridden a device that an
+ * automation targets, with a way to hand it back. Nothing renders for
+ * devices no automation manages, since "auto" means nothing there.
  */
 export function OverrideNote({
   entity,
@@ -137,7 +151,7 @@ export function OverrideNote({
 }) {
   const now = useNow(15_000);
   const lease = activeOverride(entity);
-  if (lease === undefined) {
+  if (lease === undefined || !hasAutomationIntent(entity)) {
     return null;
   }
   return (
@@ -164,11 +178,14 @@ export function LeaseLine({
   state,
   showEntity = false,
   showTrait = false,
+  auto = true,
 }: {
   lease: Lease;
   state?: "winning" | "suppressed";
   showEntity?: boolean;
   showTrait?: boolean;
+  /** Whether an automation targets the device, so clearing resumes it. */
+  auto?: boolean;
 }) {
   const suppressed = state === "suppressed";
   const unit = useTemperatureUnit();
@@ -191,7 +208,7 @@ export function LeaseLine({
         <span className="ml-auto flex shrink-0 items-center gap-3">
           <TtlMeter lease={lease} />
           {!suppressed && lease.priority !== "automation" && (
-            <ReleaseButton lease={lease} />
+            <ReleaseButton lease={lease} auto={auto} />
           )}
         </span>
       </div>
@@ -199,13 +216,12 @@ export function LeaseLine({
         <p className="truncate pl-0.5 text-[12px] text-ink-3">
           {suppressed && "Waiting behind a stronger override. "}
           {showEntity && (
-            <Link
-              to="/entities/$id"
-              params={{ id: lease.entity_id }}
+            <DeviceLink
+              id={lease.entity_id}
               className="font-medium text-focus hover:underline"
             >
               {lease.entity_id}
-            </Link>
+            </DeviceLink>
           )}
           {showEntity && lease.reason ? ": " : ""}
           {lease.reason}

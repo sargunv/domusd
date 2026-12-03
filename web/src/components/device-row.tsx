@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import {
   Box,
   CircleDot,
@@ -21,6 +20,7 @@ import {
 
 import type { EntityView } from "../lib/api";
 import {
+  automationConflict,
   deviceKind,
   entityQuality,
   pendingTarget,
@@ -39,7 +39,9 @@ import {
   PowerToggle,
   ReadOnlyTip,
   usePower,
+  type OverrideOptions,
 } from "./controls";
+import { DeviceLink } from "./device-link";
 
 /**
  * Whether the kernel has no drivers at all, in which case every reading is
@@ -101,9 +103,11 @@ export function DeviceIcon({
 export function MediaKey({
   entity,
   label,
+  options,
 }: {
   entity: EntityView;
   label: string;
+  options?: OverrideOptions;
 }) {
   const acquire = useAcquireLease();
   const value = observed(entity, "media_player")?.value;
@@ -114,7 +118,7 @@ export function MediaKey({
         variant="ghost"
         size="icon"
         aria-label={playing ? `Pause ${label}` : `Play ${label}`}
-        disabled={acquire.isPending || value === undefined || entity.read_only}
+        disabled={value === undefined || entity.read_only}
         onClick={() =>
           acquire.mutate({
             entityId: entity.id,
@@ -122,7 +126,10 @@ export function MediaKey({
             desired: mediaDesired(entity, {
               state: playing ? "paused" : "playing",
             }),
-            reason: playing ? "Paused from Home" : "Played from Home",
+            reason:
+              options?.reason ??
+              (playing ? "Paused from Home" : "Played from Home"),
+            ttlSeconds: options?.ttlSeconds,
             quiet: true,
           })
         }
@@ -213,12 +220,41 @@ export function readoutTone(
 }
 
 /**
+ * A compact pill saying what the automations targeting a device want when
+ * the device disagrees: "Auto wants Off". Nothing renders otherwise.
+ */
+export function ConflictPill({
+  text,
+  className,
+}: {
+  text: string | null;
+  className?: string;
+}) {
+  if (text === null) {
+    return null;
+  }
+  return (
+    <span
+      title="An automation targets this device and wants something else. Open it to resume auto."
+      className={cx(
+        "inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-accent/8 px-1.5 text-[11.5px] leading-none font-medium whitespace-nowrap text-accent",
+        className,
+      )}
+    >
+      {text}
+    </span>
+  );
+}
+
+/**
  * One device as a dense row: icon, name, live readout and its quickest
- * control. The whole row opens the device; the control sits above that. Lights
- * the device reports as on sit on a warm tint, and lit dimmers carry a
- * brightness slider beneath their name. A command on its way shows as a
- * quiet "Off → On" until the device confirms it. With no drivers connected, missing readings show as a
- * quiet dash instead of repeating "No reading" on every row.
+ * control. The whole row opens the device's inspector sheet in place; the
+ * control sits above that. Lit rows stay on the calm card surface, with
+ * amber only on the icon, the switch and the slider. A command on its way
+ * shows as a quiet "Off → On" until the device confirms it, and a device
+ * an automation disagrees with carries a small "Auto wants Off" pill. With
+ * no drivers connected, missing readings show as a quiet dash instead of
+ * repeating "No reading" on every row.
  */
 export function DeviceRow({
   entity,
@@ -236,27 +272,24 @@ export function DeviceRow({
   const power = usePower(entity);
   const lit = (kind === "light" || kind === "switch") && power.on;
   const quality = entityQuality(entity);
-  const text = readout(entity, useTemperatureUnit());
+  const unit = useTemperatureUnit();
+  const text = readout(entity, unit);
+  const conflict = automationConflict(entity, unit);
 
   return (
-    <li
-      className={cx(
-        "relative -mx-2 rounded-[5px] px-2 transition-colors duration-150 motion-reduce:transition-none",
-        lit ? "bg-lit-tint" : "hover:bg-subtle",
-      )}
-    >
+    <li className="relative -mx-2 rounded-[5px] px-2 transition-colors duration-150 hover:bg-subtle motion-reduce:transition-none">
       <div className="flex h-9 items-center gap-2.5 pointer-coarse:h-11">
         <DeviceIcon
           entity={entity}
           className={cx("size-4 shrink-0", lit ? "text-lit" : "text-ink-3")}
         />
-        <Link
-          to="/entities/$id"
-          params={{ id: entity.id }}
+        <DeviceLink
+          id={entity.id}
           className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink after:absolute after:inset-0 after:rounded-[5px] hover:underline hover:decoration-line-strong hover:underline-offset-2"
         >
           {name}
-        </Link>
+        </DeviceLink>
+        <ConflictPill text={conflict} />
         <Readout
           entity={entity}
           text={text}

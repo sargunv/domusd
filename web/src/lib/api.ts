@@ -53,6 +53,14 @@ export type UpdateUserRequest = Schemas["UpdateUserRequest"];
 export type MatterBridgeStatus = Schemas["MatterBridgeStatus"];
 export type MatterEndpoint = Schemas["MatterEndpoint"];
 export type MatterPairingInfo = Schemas["MatterPairingInfo"];
+export type AutomationFile = Schemas["AutomationFile"];
+export type AutomationMode = Schemas["AutomationMode"];
+export type ConfigFileKind = Schemas["ConfigFileKind"];
+export type ConfigFileSummary = Schemas["ConfigFileSummary"];
+export type ConfigCommitDiff = Schemas["ConfigCommitDiff"];
+export type ConfigDiffFile = Schemas["ConfigDiffFile"];
+export type WriteConfigFileRequest = Schemas["WriteConfigFileRequest"];
+export type WriteConfigOutcome = Schemas["WriteConfigOutcome"];
 
 export const api = createClient<paths>({ baseUrl: "/" });
 

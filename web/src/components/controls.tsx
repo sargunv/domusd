@@ -1,15 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import type { EntityView } from "../lib/api";
-import { powerState } from "../lib/devices";
+import { inFlight, powerState, powerToggleState } from "../lib/devices";
 import { useAcquireLease } from "../lib/mutations";
-import {
-  num,
-  observed as observedTrait,
-  str,
-  strings,
-  winningLease,
-} from "../lib/traits";
+import { num, observed as observedTrait, str, strings } from "../lib/traits";
 import { cx } from "../ui/cx";
 import { Slider } from "../ui/slider";
 import { Toggle } from "../ui/toggle";
@@ -56,6 +50,12 @@ export function ReadOnlyTip({
   );
 }
 
+/**
+ * A light or switch's power switch. It is never disabled while a command is
+ * on its way: it moves to where you asked at once, pulses until the device
+ * confirms, and a second tap sends the opposite straight away. Only
+ * read-only (shadow) devices refuse taps.
+ */
 export function PowerToggle({
   entity,
   label,
@@ -66,31 +66,44 @@ export function PowerToggle({
   options?: OverrideOptions;
 }) {
   const acquire = useAcquireLease();
-  const power = usePower(entity);
-  const sending = acquire.isPending;
-  // The switch shows what the device reports. While a command is on its way
-  // it pulses rather than pretending the device has already switched.
-  const converging = sending || power.pending !== null;
+  // The latest tap, held until its request settles and the kernel's view
+  // (the override, then the device's report) takes over.
+  const [intent, setIntent] = useState<{ on: boolean; seq: number } | null>(
+    null,
+  );
+  const seq = useRef(0);
+  const view = powerToggleState(entity, intent?.on ?? null);
   const name = label ?? entity.name;
   return (
     <ReadOnlyTip entity={entity}>
       <Toggle
-        checked={power.on}
-        disabled={sending || entity.read_only}
-        pending={converging && !entity.read_only}
+        checked={view.checked}
+        disabled={view.disabled}
+        pending={view.reconciling}
         label={`${name} power`}
-        onCheckedChange={(on) =>
-          acquire.mutate({
-            entityId: entity.id,
-            label: name,
-            desired: { kind: "switchable", on },
-            reason:
-              options?.reason ??
-              `Turned ${on ? "on" : "off"} from the web console`,
-            ttlSeconds: options?.ttlSeconds,
-            quiet: true,
-          })
-        }
+        onCheckedChange={(on) => {
+          seq.current += 1;
+          const mine = seq.current;
+          setIntent({ on, seq: mine });
+          acquire.mutate(
+            {
+              entityId: entity.id,
+              label: name,
+              desired: { kind: "switchable", on },
+              reason:
+                options?.reason ??
+                `Turned ${on ? "on" : "off"} from the web console`,
+              ttlSeconds: options?.ttlSeconds,
+              quiet: true,
+            },
+            {
+              onSettled: () =>
+                setIntent((current) =>
+                  current?.seq === mine ? null : current,
+                ),
+            },
+          );
+        }}
       />
     </ReadOnlyTip>
   );
@@ -134,7 +147,7 @@ export function BrightnessSlider({
   );
   const commanded = entity.read_only
     ? null
-    : num(winningLease(entity, "dimmable")?.desired, "brightness_pct");
+    : num(inFlight(entity, "dimmable")?.desired, "brightness_pct");
   const level = useLevel(reported, commanded, 0);
   const name = label ?? entity.name;
   return (
@@ -144,7 +157,7 @@ export function BrightnessSlider({
           label={`${name} brightness`}
           value={level.value}
           dim={dim}
-          disabled={acquire.isPending || entity.read_only}
+          disabled={entity.read_only}
           onChange={level.setDraft}
           onCommit={(next) => {
             acquire.mutate(
@@ -181,7 +194,7 @@ export function ColorTempSlider({
   const reported = num(observedTrait(entity, "color_temp")?.value, "kelvin");
   const commanded = entity.read_only
     ? null
-    : num(winningLease(entity, "color_temp")?.desired, "kelvin");
+    : num(inFlight(entity, "color_temp")?.desired, "kelvin");
   const level = useLevel(reported, commanded, 2700);
   return (
     <ReadOnlyTip entity={entity} className="w-full">
@@ -193,7 +206,7 @@ export function ColorTempSlider({
           max={6500}
           step={50}
           tone="ink"
-          disabled={acquire.isPending || entity.read_only}
+          disabled={entity.read_only}
           onChange={level.setDraft}
           onCommit={(kelvin) => {
             acquire.mutate(
@@ -247,7 +260,7 @@ export function VolumeSlider({
   const reported = num(observedTrait(entity, "media_player")?.value, "volume");
   const commanded = entity.read_only
     ? null
-    : num(winningLease(entity, "media_player")?.desired, "volume");
+    : num(inFlight(entity, "media_player")?.desired, "volume");
   const level = useLevel(
     reported === null ? null : Math.round(reported * 100),
     commanded === null ? null : Math.round(commanded * 100),
@@ -260,7 +273,7 @@ export function VolumeSlider({
           label={`${entity.name} volume`}
           value={level.value}
           tone="ink"
-          disabled={acquire.isPending || entity.read_only}
+          disabled={entity.read_only}
           onChange={level.setDraft}
           onCommit={(next) => {
             acquire.mutate(

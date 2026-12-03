@@ -31,6 +31,16 @@
   --violet: #7c3aed;
   --steel: #64748b;
   --lit-tint: color-mix(in oklab, var(--lit) 9%, var(--surface));
+
+  /* Code: quiet, ink-led syntax colours for TOML and Starlark. */
+  --syn-keyword: #7c3aed;
+  --syn-string: #1d7a46;
+  --syn-number: #b45309;
+  --syn-comment: #8a909b;
+  --syn-function: #2f5f9e;
+  --syn-property: #3f4f66;
+  --syn-heading: #121417;
+  --syn-punct: #6b7280;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -53,6 +63,15 @@
     --violet: #a78bfa;
     --steel: #94a3b8;
     --lit-tint: color-mix(in oklab, var(--lit) 10%, var(--surface));
+
+    --syn-keyword: #c4a7ff;
+    --syn-string: #8fd6a8;
+    --syn-number: #f5b562;
+    --syn-comment: #737c8c;
+    --syn-function: #8fb8ee;
+    --syn-property: #b9c4d4;
+    --syn-heading: #f2f4f7;
+    --syn-punct: #8d96a6;
   }
 }
 
@@ -214,6 +233,59 @@
   animation: disclose-up 120ms ease-in;
 }
 
+@keyframes sheet-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes sheet-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* A Radix Dialog drawn as a sheet sliding in from the right. */
+.sheet-content[data-state="open"] {
+  animation: sheet-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sheet-content[data-state="closed"] {
+  animation: sheet-out 160ms ease-in;
+}
+
+.sheet-overlay[data-state="open"] {
+  animation: fade-in 200ms ease-out;
+}
+
+.sheet-overlay[data-state="closed"] {
+  animation: fade-out 160ms ease-in;
+}
+
 /*
  * On touch screens, grows a small control's hit area to at least 44px
  * without changing how it looks.
@@ -237,6 +309,14 @@
 /* Content scrolling under a sticky header fades out instead of clipping. */
 .fade-under-header {
   mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+}
+
+/* @pierre/diffs renders inside its own element; set it in our type. */
+diffs-container {
+  --diffs-font-family: var(--font-mono);
+  --diffs-header-font-family: var(--font-sans);
+  --diffs-font-size: 12.5px;
+  display: block;
 }
 
 /* A grid of cells divided by hairlines, with no outer frame. */
@@ -352,7 +432,9 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-soft,
   .skeleton,
-  .disclose[data-state] {
+  .disclose[data-state],
+  .sheet-content[data-state],
+  .sheet-overlay[data-state] {
     animation: none;
   }
 

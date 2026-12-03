@@ -19,6 +19,7 @@ import {
   type MutationResponse,
   type SendAgentMessageRequest,
   type UpdateUserRequest,
+  type WriteConfigFileRequest,
 } from "./api";
 import { keys } from "./queries";
 import { toast } from "./toast";
@@ -97,7 +98,12 @@ export function useAcquireLease() {
 export function useReleaseLease() {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (input: { entityId: string; owner?: string; label?: string }) =>
+    mutationFn: (input: {
+      entityId: string;
+      owner?: string;
+      label?: string;
+      auto?: boolean;
+    }) =>
       unwrap(
         api.DELETE("/api/v1/entities/{id}/overrides/{owner}", {
           params: {
@@ -106,16 +112,24 @@ export function useReleaseLease() {
         }),
       ),
     onSuccess: (result, input) => {
+      const target = input.label ?? input.entityId;
       toast({
         tone: "ok",
-        title: `${input.label ?? input.entityId} is back on auto`,
+        title:
+          input.auto === false
+            ? `Override cleared on ${target}`
+            : `${target} is back on auto`,
         body: summarize(result),
       });
     },
     onError: (error, input) => {
+      const target = input.label ?? input.entityId;
       toast({
         tone: "fault",
-        title: `Couldn't resume auto on ${input.label ?? input.entityId}`,
+        title:
+          input.auto === false
+            ? `Couldn't clear override on ${target}`
+            : `Couldn't resume auto on ${target}`,
         body: errorMessage(error),
       });
     },
@@ -202,6 +216,51 @@ export function useRollbackConfig() {
       });
     },
     onSettled: invalidate,
+  });
+}
+
+/**
+ * Validates, simulates, commits and hot-reloads one config file. Failures
+ * are left to the caller, which shows the kernel's exact message inline
+ * beside the editor rather than in a passing toast.
+ */
+export function useWriteConfigFile() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: WriteConfigFileRequest) =>
+      unwrap(api.PUT("/api/v1/config/file", { body })),
+    onSuccess: (outcome, body) => {
+      if (outcome.applied) {
+        queryClient.setQueryData(keys.configFile(body.path), {
+          path: body.path,
+          content: body.content,
+        });
+      }
+      toast(
+        outcome.applied
+          ? {
+              tone: "ok",
+              title: `Saved ${body.path}`,
+              body: outcome.commit_hash
+                ? `${outcome.summary} Commit ${outcome.commit_hash.slice(0, 7)}.`
+                : outcome.summary,
+            }
+          : {
+              tone: "info",
+              title: `Checked ${body.path}, not written`,
+              body: outcome.summary,
+            },
+      );
+      // Everything may have changed: entities, automations, dashboards.
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          !(
+            query.queryKey[0] === "config" &&
+            query.queryKey[1] === "file" &&
+            query.queryKey[2] === body.path
+          ),
+      });
+    },
   });
 }
 
@@ -326,22 +385,6 @@ export function useSendAgentMessage() {
       toast({
         tone: "fault",
         title: "Couldn't reach the agent",
-        body: errorMessage(error),
-      });
-    },
-  });
-}
-
-/** Starts a triage run in a new session. */
-export function useRunTriage() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/agent/triage")),
-    onSuccess: (accepted) => markRunning(queryClient, accepted),
-    onError: (error) => {
-      toast({
-        tone: "fault",
-        title: "Couldn't start a triage",
         body: errorMessage(error),
       });
     },

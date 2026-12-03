@@ -130,7 +130,7 @@ export function PromptInput({
   return (
     <form
       className={cx(
-        "rounded-[8px] border border-line bg-surface p-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-focus",
+        "@container rounded-[8px] border border-line bg-surface p-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-focus",
         (disabled || running) && "bg-subtle shadow-none",
         dragging && "border-focus bg-focus/5",
         className,
@@ -243,11 +243,11 @@ export function PromptInput({
         {toolbar}
         <p
           id="agent-prompt-hint"
-          className="hidden min-w-0 flex-1 truncate pl-1.5 text-[11.5px] text-ink-3 sm:block"
+          className="hidden min-w-0 flex-1 truncate pl-1.5 text-[11.5px] text-ink-3 @[460px]:block"
         >
           {hint}
         </p>
-        <span className="flex-1 sm:hidden" />
+        <span className="flex-1 @[460px]:hidden" />
         {running ? (
           <Button
             variant="danger"

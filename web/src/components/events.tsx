@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import type { KernelEvent, TemperatureUnit } from "../lib/api";
@@ -11,6 +10,7 @@ import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
 import { Segmented } from "../ui/segmented";
 import { ErrorState, Loading } from "../ui/state";
+import { DeviceLink } from "./device-link";
 
 /** What sort of event this is, for filtering the log. */
 export type EventCategory =
@@ -152,13 +152,12 @@ function EventRow({
         {showEntity && entityId && (
           <>
             {" "}
-            <Link
-              to="/entities/$id"
-              params={{ id: entityId }}
+            <DeviceLink
+              id={entityId}
               className="font-mono text-[12px] text-focus hover:underline"
             >
               {entityId}
-            </Link>
+            </DeviceLink>
           </>
         )}
         {described.detail && (

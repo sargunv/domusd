@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useMemo } from "react";
 
@@ -14,6 +13,7 @@ import {
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
 import { ErrorState, Loading } from "../ui/state";
+import { DeviceLink } from "./device-link";
 
 type Trace = {
   id: string;
@@ -131,13 +131,12 @@ function TraceView({ trace, now }: { trace: Trace; now: number }) {
               >
                 <span className="truncate text-ink-2">{span.name}</span>
                 {span.entity_id && (
-                  <Link
-                    to="/entities/$id"
-                    params={{ id: span.entity_id }}
+                  <DeviceLink
+                    id={span.entity_id}
                     className="truncate font-mono text-[11.5px] text-focus hover:underline"
                   >
                     {span.entity_id}
-                  </Link>
+                  </DeviceLink>
                 )}
               </div>
               <div

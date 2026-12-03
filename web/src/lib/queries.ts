@@ -16,6 +16,10 @@ export const keys = {
   metrics: (entityId: string, metric: string) =>
     ["metrics", entityId, metric] as const,
   configHistory: ["config", "history"] as const,
+  configFiles: ["config", "files"] as const,
+  configFile: (path: string) => ["config", "file", path] as const,
+  configDiff: (hash: string) => ["config", "diff", hash] as const,
+  automations: ["automations"] as const,
   agent: ["agent"] as const,
   agentStatus: ["agent", "status"] as const,
   agentModels: ["agent", "models"] as const,
@@ -114,6 +118,47 @@ export const configHistoryQuery = queryOptions({
   queryKey: keys.configHistory,
   queryFn: ({ signal }) =>
     unwrap(api.GET("/api/v1/config/history", { signal })),
+});
+
+export const configFilesQuery = queryOptions({
+  queryKey: keys.configFiles,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/config/files", { signal })),
+});
+
+export const configFileQuery = (path: string) =>
+  queryOptions({
+    queryKey: keys.configFile(path),
+    queryFn: ({ signal }) =>
+      unwrap(
+        api.GET("/api/v1/config/file", {
+          params: { query: { path } },
+          signal,
+        }),
+      ),
+    // The editor owns the text once it's open; don't swap it underneath.
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+/** A commit never changes, so its diff is fetched once. */
+export const configDiffQuery = (hash: string) =>
+  queryOptions({
+    queryKey: keys.configDiff(hash),
+    queryFn: ({ signal }) =>
+      unwrap(
+        api.GET("/api/v1/config/diff", {
+          params: { query: { hash } },
+          signal,
+        }),
+      ),
+    refetchInterval: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+export const automationsQuery = queryOptions({
+  queryKey: keys.automations,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/automations", { signal })),
 });
 
 export const agentStatusQuery = queryOptions({

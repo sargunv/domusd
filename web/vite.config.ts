@@ -8,6 +8,15 @@ export default defineConfig(({ mode }) => {
     loadEnv(mode, ".", "DOMUSD_").DOMUSD_API ?? "http://127.0.0.1:8080";
   return {
     plugins: [react(), tailwindcss()],
+    resolve: {
+      alias: [
+        {
+          // Diffs only ever show TOML and Starlark; ship just those grammars.
+          find: /^shiki\/langs$/,
+          replacement: "/src/lib/shiki-langs.ts",
+        },
+      ],
+    },
     server: {
       host: true,
       proxy: {
@@ -22,6 +31,11 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: "dist",
       emptyOutDir: true,
+      // The one chunk over Vite's 500 kB default is @pierre/diffs' optional
+      // "highlights" backend: a single module wrapping its WASM, loaded only
+      // when that highlighter is picked. The console uses Shiki's JS engine,
+      // so it is never fetched.
+      chunkSizeWarningLimit: 600,
       rolldownOptions: {
         output: {
           codeSplitting: {

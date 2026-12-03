@@ -119,7 +119,7 @@ export function isControllable(entity: EntityView): boolean {
  * something the device doesn't report yet. Read-only entities never act on
  * overrides, so they never have one in flight.
  */
-function inFlight(entity: EntityView | undefined, kind: TraitKind) {
+export function inFlight(entity: EntityView | undefined, kind: TraitKind) {
   if (entity === undefined || entity.read_only) {
     return undefined;
   }
@@ -286,4 +286,144 @@ export function readout(
       return first === undefined ? null : summarizeValue(first.value, unit);
     }
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Automation intent
+ * ------------------------------------------------------------------------- */
+
+type Fields = Record<string, unknown>;
+
+function isFields(value: unknown): value is Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** What an automation (enforced or shadow) asks of one of an entity's traits. */
+export function automationWant(
+  entity: EntityView,
+  kind: TraitKind,
+): Fields | undefined {
+  const value = entity.automation_wants?.[kind];
+  return isFields(value) ? value : undefined;
+}
+
+/**
+ * Whether any automation, enforced or in shadow mode, targets this entity
+ * right now. Without one, "auto" means nothing for the device, and views
+ * never mention overrides, following automations or resuming auto.
+ */
+export function hasAutomationIntent(entity: EntityView): boolean {
+  return Object.keys(entity.automation_wants ?? {}).length > 0;
+}
+
+/** A light or switch's power as it will be once in-flight commands land. */
+function effectiveOn(entity: EntityView): boolean | null {
+  const power = powerState(entity);
+  return power.pending ?? power.reported;
+}
+
+function effectiveLevel(entity: EntityView): number | null {
+  return pendingBrightness(entity) ?? brightness(entity);
+}
+
+function differs(a: number, b: number, tolerance: number): boolean {
+  return Math.abs(a - b) > tolerance;
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * What the automations targeting an entity want, when the device (counting
+ * commands still on their way) disagrees: "Auto wants Off", "Auto wants On",
+ * "Auto wants 40%", "Auto wants 2700 K". Null when no automation targets it,
+ * when it already matches, or when the device hasn't said where it is.
+ */
+export function automationConflict(
+  entity: EntityView,
+  unit: TemperatureUnit = "C",
+): string | null {
+  if (!hasAutomationIntent(entity)) {
+    return null;
+  }
+  const wantOn = bool(automationWant(entity, "switchable"), "on");
+  const wantLevel = num(automationWant(entity, "dimmable"), "brightness_pct");
+  const on = effectiveOn(entity);
+
+  if (wantOn !== null && on !== null && wantOn !== on) {
+    if (!wantOn) {
+      return "Auto wants Off";
+    }
+    return wantLevel !== null && wantLevel > 0
+      ? `Auto wants ${Math.round(wantLevel)}%`
+      : "Auto wants On";
+  }
+
+  if (wantLevel !== null && wantOn !== false) {
+    const level = effectiveLevel(entity);
+    if (wantLevel <= 0) {
+      if (on === true || (on === null && level !== null && level > 0)) {
+        return "Auto wants Off";
+      }
+    } else if (on === false && wantOn === null) {
+      return `Auto wants ${Math.round(wantLevel)}%`;
+    } else if (on !== false && level !== null && differs(level, wantLevel, 1)) {
+      return `Auto wants ${Math.round(wantLevel)}%`;
+    }
+  }
+
+  const wantKelvin = num(automationWant(entity, "color_temp"), "kelvin");
+  if (wantKelvin !== null && on !== false) {
+    const kelvin = num(observed(entity, "color_temp")?.value, "kelvin");
+    if (kelvin !== null && differs(kelvin, wantKelvin, 50)) {
+      return `Auto wants ${Math.round(wantKelvin)} K`;
+    }
+  }
+
+  const media = automationWant(entity, "media_player");
+  const wantState = str(media, "state");
+  if (wantState !== null) {
+    const state = str(observed(entity, "media_player")?.value, "state");
+    if (state !== null && state !== wantState) {
+      return `Auto wants ${capitalize(wantState)}`;
+    }
+  }
+
+  const climate = automationWant(entity, "climate");
+  const wantTarget = num(climate, "target_temp_c");
+  if (wantTarget !== null) {
+    const target = num(observed(entity, "climate")?.value, "target_temp_c");
+    if (target !== null && differs(target, wantTarget, 0.25)) {
+      return `Auto wants ${formatTemperature(wantTarget, unit)}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The switch a person sees and taps. It shows where the device is heading
+ * (a tap in flight, then a command the device hasn't confirmed, then what
+ * it reports), so a mistaken tap can be undone straight away. It is never
+ * disabled while reconciling; only read-only (shadow) devices refuse taps.
+ */
+export function powerToggleState(
+  entity: EntityView,
+  intent: boolean | null = null,
+): { checked: boolean; disabled: boolean; reconciling: boolean } {
+  if (entity.read_only) {
+    return {
+      checked: powerState(entity).on,
+      disabled: true,
+      reconciling: false,
+    };
+  }
+  const power = powerState(entity);
+  const checked = intent ?? power.pending ?? power.on;
+  return {
+    checked,
+    disabled: false,
+    reconciling:
+      (intent !== null && intent !== power.reported) || power.pending !== null,
+  };
 }

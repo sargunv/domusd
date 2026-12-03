@@ -4,7 +4,13 @@ import { priorityRank, traitLabel } from "../lib/traits";
 import { Badge } from "../ui/badge";
 import { LeaseLine } from "./lease";
 
-function TraitArbitration({ trait }: { trait: TraitExplanation }) {
+function TraitArbitration({
+  trait,
+  auto,
+}: {
+  trait: TraitExplanation;
+  auto: boolean;
+}) {
   const leases = [
     ...(trait.winning_lease
       ? [{ lease: trait.winning_lease, state: "winning" as const }]
@@ -38,7 +44,7 @@ function TraitArbitration({ trait }: { trait: TraitExplanation }) {
           aria-label={`${traitLabel(trait.trait_kind)} overrides, the one in effect first`}
         >
           {leases.map(({ lease, state }) => (
-            <LeaseLine key={lease.id} lease={lease} state={state} />
+            <LeaseLine key={lease.id} lease={lease} state={state} auto={auto} />
           ))}
         </ol>
       )}
@@ -47,7 +53,14 @@ function TraitArbitration({ trait }: { trait: TraitExplanation }) {
 }
 
 /** Why an entity is in its state: each trait's overrides, the one in effect first. */
-export function Arbitration({ report }: { report: ExplainReport }) {
+export function Arbitration({
+  report,
+  auto = true,
+}: {
+  report: ExplainReport;
+  /** Whether an automation targets the device, so clearing resumes it. */
+  auto?: boolean;
+}) {
   if (report.traits.length === 0) {
     return (
       <p className="text-[12.5px] text-ink-3">
@@ -59,7 +72,7 @@ export function Arbitration({ report }: { report: ExplainReport }) {
     <div>
       <div className="divide-y divide-line">
         {report.traits.map((trait) => (
-          <TraitArbitration key={trait.trait_kind} trait={trait} />
+          <TraitArbitration key={trait.trait_kind} trait={trait} auto={auto} />
         ))}
       </div>
       <p className="pt-2 text-[11.5px] text-ink-3">

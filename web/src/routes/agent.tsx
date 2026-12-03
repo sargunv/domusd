@@ -2,14 +2,22 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import {
   Check,
+  GitCompareArrows,
   PanelLeft,
   Pencil,
   Plus,
-  Stethoscope,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   LiveTurn,
@@ -24,7 +32,11 @@ import {
 import { MessageError } from "../components/ai/message";
 import { ModelPicker, useStewardModel } from "../components/ai/model-picker";
 import { PromptInput } from "../components/ai/prompt-input";
-import { runFromActive, useAgentRunStream } from "../lib/agent-stream";
+import {
+  runFromActive,
+  useAgentRunStream,
+  type LiveRun,
+} from "../lib/agent-stream";
 import {
   ApiError,
   type AgentSessionDetail,
@@ -36,11 +48,11 @@ import {
   toWire,
   type DraftAttachment,
 } from "../lib/attachments";
+import { configChanges } from "../lib/config-changes";
 import {
   useCancelAgentRun,
   useDeleteAgentSession,
   useRenameAgentSession,
-  useRunTriage,
   useSendAgentMessage,
 } from "../lib/mutations";
 import {
@@ -58,10 +70,16 @@ import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import { toast } from "../lib/toast";
 import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
-import { Dot } from "../ui/dot";
 import { ErrorState, Loading } from "../ui/state";
 
 const route = getRouteApi("/agent");
+
+/** The Changes panel carries the diff renderer; load it when first opened. */
+const ChangesPanel = lazy(() =>
+  import("../components/changes-panel").then((module) => ({
+    default: module.ChangesPanel,
+  })),
+);
 
 /** Environment variables the kernel reads to configure the built-in steward. */
 const AGENT_ENV = [
@@ -88,9 +106,9 @@ const AGENT_ENV = [
 ] as const;
 
 const STARTERS = [
-  "Triage broken integrations",
-  "Why didn't the grow lights turn on?",
-  "Draft a 45 minute auto-off rule for the towel warmer",
+  "Triage broken integrations and offline devices",
+  "Summarize my current automations and any conflicts",
+  "Draft an auto-off rule for a switch or light",
   "What changed around the house in the last hour?",
 ] as const;
 
@@ -336,10 +354,8 @@ function SessionRail({
   open,
   onPick,
   onNew,
-  onTriage,
   onRename,
   onDelete,
-  triaging,
 }: {
   sessions: UseQueryResult<unknown>;
   list: readonly AgentSessionSummary[];
@@ -347,10 +363,8 @@ function SessionRail({
   open: boolean;
   onPick: () => void;
   onNew: () => void;
-  onTriage: () => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
-  triaging: boolean;
 }) {
   const now = useNow(30_000);
   return (
@@ -361,22 +375,10 @@ function SessionRail({
         open ? "flex" : "hidden",
       )}
     >
-      <div className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-line p-2">
-        <Button onClick={onNew} className="justify-center">
+      <div className="shrink-0 border-b border-line p-2">
+        <Button onClick={onNew} className="w-full justify-center">
           <Plus className="size-3.5" />
           New chat
-        </Button>
-        <Button
-          onClick={onTriage}
-          disabled={triaging}
-          className="justify-center"
-        >
-          {triaging ? (
-            <Dot tone="accent" size="sm" pulse />
-          ) : (
-            <Stethoscope className="size-3.5" />
-          )}
-          Run triage
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
@@ -390,7 +392,7 @@ function SessionRail({
         )}
         {sessions.isSuccess && list.length === 0 && (
           <p className="p-2 text-[12.5px] text-ink-3">
-            No chats yet. Ask something or run a triage.
+            No chats yet. Start one with a question.
           </p>
         )}
         {list.length > 0 && (
@@ -466,26 +468,34 @@ type Pending = {
   attachments: DraftAttachment[];
 };
 
-function Thread({
-  session,
-  pending,
-  onRetry,
-  retrying,
-}: {
-  session: AgentSessionDetail;
-  pending: Pending | null;
-  onRetry: (prompt: string) => void;
-  retrying: boolean;
-}) {
-  const stream = useAgentRunStream(session.id, session.running);
-  const active = session.active_run;
-  // Before the stream connects, draw what the server already reported.
+/**
+ * Follows a session's run while it's going. Before the stream connects it
+ * draws what the server already reported.
+ */
+function useLiveRun(session: AgentSessionDetail | undefined): LiveRun | null {
+  const stream = useAgentRunStream(session?.id, session?.running === true);
+  const active = session?.active_run;
   const fallback = useMemo(
     () =>
       active === null || active === undefined ? null : runFromActive(active),
     [active],
   );
-  const run = stream.run ?? fallback;
+  return session?.running === true ? (stream.run ?? fallback) : null;
+}
+
+function Thread({
+  session,
+  run,
+  pending,
+  onRetry,
+  retrying,
+}: {
+  session: AgentSessionDetail;
+  run: LiveRun | null;
+  pending: Pending | null;
+  onRetry: (prompt: string) => void;
+  retrying: boolean;
+}) {
   const showLive = session.running || pending !== null;
   const retryPrompt = lastUserPrompt(session);
   const error =
@@ -531,6 +541,7 @@ function PendingTurn({ pending }: { pending: Pending }) {
 function ThreadPane({
   selected,
   session,
+  run,
   pending,
   restoring,
   onStarter,
@@ -539,6 +550,7 @@ function ThreadPane({
 }: {
   selected: string | undefined;
   session: UseQueryResult<AgentSessionDetail>;
+  run: LiveRun | null;
   pending: Pending | null;
   restoring: boolean;
   onStarter: (prompt: string) => void;
@@ -602,6 +614,7 @@ function ThreadPane({
     <Thread
       key={detail.id}
       session={detail}
+      run={run}
       pending={pending}
       onRetry={onStarter}
       retrying={retrying}
@@ -613,21 +626,24 @@ function ThreadPane({
 function useDrafts() {
   const [drafts, setDrafts] = useState(() => readStringMap(DRAFTS_KEY));
   useEffect(() => writeStringMap(DRAFTS_KEY, drafts), [drafts]);
-  const set = (key: string, text: string | ((current: string) => string)) =>
-    setDrafts((current) => {
-      const value =
-        typeof text === "function" ? text(current[key] ?? "") : text;
-      if ((current[key] ?? "") === value) {
-        return current;
-      }
-      const next = { ...current };
-      if (value === "") {
-        delete next[key];
-      } else {
-        next[key] = value;
-      }
-      return next;
-    });
+  const set = useCallback(
+    (key: string, text: string | ((current: string) => string)) =>
+      setDrafts((current) => {
+        const value =
+          typeof text === "function" ? text(current[key] ?? "") : text;
+        if ((current[key] ?? "") === value) {
+          return current;
+        }
+        const next = { ...current };
+        if (value === "") {
+          delete next[key];
+        } else {
+          next[key] = value;
+        }
+        return next;
+      }),
+    [],
+  );
   return { get: (key: string) => drafts[key] ?? "", set };
 }
 
@@ -681,7 +697,6 @@ function Workspace() {
   const navigate = route.useNavigate();
   const selected = search.session;
   const send = useSendAgentMessage();
-  const triage = useRunTriage();
   const cancel = useCancelAgentRun();
   const rename = useRenameAgentSession();
   const remove = useDeleteAgentSession();
@@ -690,6 +705,7 @@ function Workspace() {
   const attachments = useAttachments();
   const [railOpen, setRailOpen] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [changesOpen, setChangesOpen] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
 
   const sessions = useQuery(agentSessionsQuery);
@@ -707,6 +723,11 @@ function Workspace() {
   });
   const detail = selected === undefined ? undefined : session.data;
   const running = detail?.running === true;
+  const run = useLiveRun(detail);
+  const changes = useMemo(
+    () => (detail === undefined ? [] : configChanges(detail.messages, run)),
+    [detail, run],
+  );
 
   const open = (id: string | undefined) =>
     void navigate({
@@ -746,6 +767,17 @@ function Workspace() {
       writeString(LAST_SESSION_KEY, null);
     }
   }, [last, lastExists, sessions.isSuccess, navigate]);
+
+  // "Ask Steward" elsewhere lands here with a draft for a new chat.
+  const setDraft = drafts.set;
+  useEffect(() => {
+    if (search.prompt === undefined) {
+      return;
+    }
+    setDraft(NEW_DRAFT, search.prompt);
+    void navigate({ search: { new: true }, replace: true });
+    requestAnimationFrame(() => input.current?.focus());
+  }, [search.prompt, setDraft, navigate]);
 
   const draftKey = selected ?? NEW_DRAFT;
   const draft = drafts.get(draftKey);
@@ -790,13 +822,6 @@ function Workspace() {
     );
   };
 
-  const runTriage = () => {
-    setRailOpen(false);
-    triage.mutate(undefined, {
-      onSuccess: (accepted) => open(accepted.session_id),
-    });
-  };
-
   const newSession = () => {
     open(undefined);
     setRailOpen(false);
@@ -834,7 +859,12 @@ function Workspace() {
       : detail?.title.trim() || (session.isPending ? "" : "Untitled chat");
 
   return (
-    <div className="relative grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)]">
+    <div
+      className={cx(
+        "relative grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)]",
+        changesOpen && "xl:grid-cols-[220px_minmax(380px,1fr)_minmax(0,1.3fr)]",
+      )}
+    >
       {railOpen && (
         <button
           type="button"
@@ -850,12 +880,10 @@ function Workspace() {
         open={railOpen}
         onPick={() => setRailOpen(false)}
         onNew={newSession}
-        onTriage={runTriage}
         onRename={(sessionId, next) =>
           rename.mutate({ sessionId, title: next })
         }
         onDelete={deleteSession}
-        triaging={triage.isPending}
       />
 
       <section
@@ -881,6 +909,28 @@ function Workspace() {
             {title}
           </h1>
           <Button
+            variant={changesOpen ? "default" : "ghost"}
+            size={changes.length > 0 ? "sm" : "icon"}
+            aria-label={
+              changes.length > 0
+                ? `Changes, ${changes.length} config ${changes.length === 1 ? "commit" : "commits"}`
+                : "Changes"
+            }
+            aria-expanded={changesOpen}
+            title="Config changes made in this chat"
+            onClick={() => setChangesOpen((value) => !value)}
+          >
+            <GitCompareArrows className="size-3.5" />
+            {changes.length > 0 && (
+              <>
+                Changes
+                <span className="text-ink-3 tabular-nums">
+                  {changes.length}
+                </span>
+              </>
+            )}
+          </Button>
+          <Button
             variant="ghost"
             size="icon"
             className="lg:hidden"
@@ -894,6 +944,7 @@ function Workspace() {
         <ThreadPane
           selected={selected}
           session={session}
+          run={run}
           pending={pendingHere}
           restoring={restoring}
           onStarter={(prompt) => submit(prompt)}
@@ -933,6 +984,22 @@ function Workspace() {
           />
         </div>
       </section>
+
+      {changesOpen && (
+        <Suspense
+          fallback={
+            <aside className="absolute inset-y-0 right-0 z-30 w-full border-l border-line bg-surface sm:w-[min(40rem,100%)] xl:static xl:w-auto">
+              <Loading rows={4} className="p-4" label="Loading changes" />
+            </aside>
+          }
+        >
+          <ChangesPanel
+            key={selected ?? NEW_DRAFT}
+            changes={changes}
+            onClose={() => setChangesOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

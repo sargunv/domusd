@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import type { MatterPairingInfo } from "../lib/api";
@@ -9,6 +8,7 @@ import { CopyButton } from "../ui/copy";
 import { Dot } from "../ui/dot";
 import { QrCode } from "../ui/qr-code";
 import { Empty, ErrorState, Loading } from "../ui/state";
+import { DeviceLink } from "./device-link";
 
 /** "34970112332" as "3497-011-2332", the way Home apps print it. */
 export function formatManualCode(code: string): string {
@@ -228,9 +228,8 @@ export function MatterPanel() {
                       {endpoint.endpoint_id}
                     </td>
                     <td className="h-10 px-3">
-                      <Link
-                        to="/entities/$id"
-                        params={{ id: endpoint.entity_id }}
+                      <DeviceLink
+                        id={endpoint.entity_id}
                         className="grid leading-tight hover:underline"
                       >
                         <span className="font-medium text-ink">
@@ -239,7 +238,7 @@ export function MatterPanel() {
                         <span className="font-mono text-[11.5px] text-ink-3">
                           {endpoint.entity_id}
                         </span>
-                      </Link>
+                      </DeviceLink>
                     </td>
                     <td className="h-10 px-3 text-ink-2">
                       {rooms?.[endpoint.room] ?? humanize(endpoint.room)}

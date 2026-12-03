@@ -3,10 +3,12 @@ import { Link, Outlet } from "@tanstack/react-router";
 import {
   Bot,
   Boxes,
+  FileCode2,
   House,
   LogIn,
   LogOut,
   Settings2,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 
@@ -25,18 +27,22 @@ import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
 import { Toaster } from "../ui/toaster";
 import { Tip, TipProvider } from "../ui/tooltip";
+import { DeviceSheet } from "./device-sheet";
 
 type NavItem = {
-  to: "/" | "/entities" | "/agent" | "/system";
+  to: "/" | "/agent" | "/automations" | "/devices" | "/config" | "/system";
   label: string;
   icon: LucideIcon;
   exact: boolean;
 };
 
+/** The primary destinations, in the order people reach for them. */
 const NAV: readonly NavItem[] = [
   { to: "/", label: "Home", icon: House, exact: true },
   { to: "/agent", label: "Steward", icon: Bot, exact: false },
-  { to: "/entities", label: "Devices", icon: Boxes, exact: false },
+  { to: "/automations", label: "Automations", icon: Workflow, exact: false },
+  { to: "/devices", label: "Devices", icon: Boxes, exact: false },
+  { to: "/config", label: "Config", icon: FileCode2, exact: false },
   { to: "/system", label: "System", icon: Settings2, exact: false },
 ];
 
@@ -66,54 +72,69 @@ export const ROLE_LABEL: Record<UserRole, string> = {
 };
 
 /**
- * The brand mark: a graphite switch plate with its lamp lit. It stays
- * graphite in both themes, with a hairline edge on dark backgrounds.
+ * The brand mark: a roofline over a lintel, drawn as a single hairline
+ * house in ink with a small amber light in its window. It reads at 20px
+ * and keeps its weight in both themes.
  */
-function Mark({ className }: { className?: string }) {
+export function BrandMark({ className }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 20 20"
       aria-hidden
-      className={cx("size-5 shrink-0", className)}
+      fill="none"
+      className={cx("size-5 shrink-0 text-ink", className)}
     >
-      <rect
-        x="0.5"
-        y="0.5"
-        width="19"
-        height="19"
-        rx="4.5"
-        className="fill-[#1b1e23] stroke-[#1b1e23] dark:fill-[#20242b] dark:stroke-[#3a414d]"
+      <path
+        d="M2.75 9.25 10 3l7.25 6.25"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M4.75 8.25v8.25h10.5V8.25"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
       <rect
-        x="7.5"
-        y="4"
-        width="5"
-        height="12"
-        rx="2.5"
-        className="fill-[#3d434e] dark:fill-[#3a414d]"
+        x="8.5"
+        y="10.75"
+        width="3"
+        height="3"
+        rx="0.6"
+        className="fill-lit"
       />
-      <circle cx="10" cy="6.75" r="1.75" className="fill-lit" />
     </svg>
   );
 }
 
-function HomeName({ className }: { className?: string }) {
+/**
+ * The product's name, with the household's own name beneath it when one is
+ * set (and isn't just "Home", which would echo the first nav item).
+ */
+function Brand({ className }: { className?: string }) {
   const health = useQuery(healthQuery);
-  let name = "domusd";
-  if (health.data) {
-    name = health.data.home_name;
-  } else if (health.isError) {
-    name = "Kernel unreachable";
-  }
+  const home = health.data?.home_name.trim() ?? "";
+  const caption =
+    home !== "" && home.toLowerCase() !== "home" && home !== "domusd"
+      ? home
+      : null;
   return (
-    <span
-      className={cx(
-        "truncate text-[14px] font-semibold text-ink",
-        health.isError && "text-fault",
-        className,
+    <span className={cx("grid min-w-0 leading-tight", className)}>
+      <span className="truncate font-mono text-[14px] font-medium tracking-[-0.01em] text-ink">
+        domusd
+      </span>
+      {health.isError ? (
+        <span className="truncate text-[11.5px] text-fault">
+          Kernel unreachable
+        </span>
+      ) : (
+        caption !== null && (
+          <span className="truncate text-[11.5px] text-ink-3">{caption}</span>
+        )
       )}
-    >
-      {name}
     </span>
   );
 }
@@ -298,8 +319,8 @@ function Sidebar() {
   return (
     <aside className="hidden w-[212px] shrink-0 flex-col border-r border-line bg-surface md:flex">
       <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-line px-4">
-        <Mark />
-        <HomeName />
+        <BrandMark />
+        <Brand />
       </div>
       <nav aria-label="Primary" className="grid gap-px p-2">
         {NAV.map(({ to, label, icon: Icon, exact }) => (
@@ -314,7 +335,7 @@ function Sidebar() {
           >
             <Icon className="size-4 shrink-0" strokeWidth={1.75} />
             <span className="flex-1">{label}</span>
-            {to === "/entities" && count !== undefined && (
+            {to === "/devices" && count !== undefined && (
               <span className="text-[12px] text-ink-3 tabular-nums">
                 {count}
               </span>
@@ -337,8 +358,8 @@ function MobileHeader() {
   const me = useQuery(authMeQuery);
   return (
     <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-line bg-surface px-3 md:hidden">
-      <Mark />
-      <HomeName className="flex-1" />
+      <BrandMark />
+      <Brand className="flex-1" />
       <LivePill compact />
       {me.data && (
         <Link
@@ -366,7 +387,7 @@ function MobileTabs() {
           key={to}
           to={to}
           activeOptions={{ exact, includeSearch: false }}
-          className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-ink-3 data-[status=active]:text-ink"
+          className="flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-ink-3 data-[status=active]:text-ink"
         >
           <span className="relative">
             <Icon className="size-5" strokeWidth={1.75} />
@@ -380,7 +401,7 @@ function MobileTabs() {
               />
             )}
           </span>
-          {label}
+          <span className="max-w-full truncate">{label}</span>
         </Link>
       ))}
     </nav>
@@ -410,6 +431,7 @@ export function Shell() {
           <Outlet />
         </main>
         <MobileTabs />
+        <DeviceSheet />
         <Toaster />
       </div>
     </TipProvider>

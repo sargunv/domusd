@@ -1,17 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { ChevronRight, KeyRound, RefreshCw, Undo2, Unplug } from "lucide-react";
+import { ChevronRight, History, KeyRound, Unplug } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
+import { ReloadButton } from "../components/config-actions";
 import { EventLog } from "../components/events";
 import { MatterPanel } from "../components/matter";
 import { TraceList } from "../components/traces";
 import { UsersPanel } from "../components/users";
 import type { DiscoveredDevice, DriverStatus } from "../lib/api";
-import { useReloadConfig, useRollbackConfig } from "../lib/mutations";
 import {
-  configHistoryQuery,
   discoveryQuery,
   driversQuery,
   entitiesQuery,
@@ -25,7 +24,6 @@ import {
 } from "../lib/time";
 import { traitLabel } from "../lib/traits";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
 import { CopyButton } from "../ui/copy";
 import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
@@ -34,12 +32,12 @@ import { Empty, ErrorState, Loading } from "../ui/state";
 import { TabBar, TabBarItem } from "../ui/tabs";
 
 const TABS = [
-  { value: "overview", label: "Overview" },
+  { value: "drivers", label: "Drivers" },
   { value: "discovery", label: "Discovery" },
-  { value: "config", label: "Config" },
+  { value: "events", label: "Events" },
+  { value: "traces", label: "Traces" },
   { value: "matter", label: "Matter" },
   { value: "users", label: "Users" },
-  { value: "events", label: "Events" },
 ] as const;
 
 export type SystemTab = (typeof TABS)[number]["value"];
@@ -111,18 +109,6 @@ function Pane({
  * Overview: kernel facts and driver health
  * ------------------------------------------------------------------------- */
 
-function ReloadButton() {
-  const reload = useReloadConfig();
-  return (
-    <Button disabled={reload.isPending} onClick={() => reload.mutate()}>
-      <RefreshCw
-        className={cx("size-3.5", reload.isPending && "animate-spin")}
-      />
-      {reload.isPending ? "Reloading" : "Reload config"}
-    </Button>
-  );
-}
-
 const GIT_MODE = {
   embedded: "Embedded Git",
   remote: "Remote Git",
@@ -171,7 +157,15 @@ function KernelFacts() {
           </div>
         ))}
       </dl>
-      <div className="flex w-full items-center justify-end border-t border-line px-3 py-2 md:w-auto md:border-t-0 md:border-l md:px-4">
+      <div className="flex w-full items-center justify-end gap-1.5 border-t border-line px-3 py-2 md:w-auto md:border-t-0 md:border-l md:px-4">
+        <Link
+          to="/config"
+          search={{ tab: "history" }}
+          className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[13px] font-medium text-ink-2 hover:bg-subtle hover:text-ink pointer-coarse:h-10"
+        >
+          <History className="size-3.5" />
+          Config history
+        </Link>
         <ReloadButton />
       </div>
     </div>
@@ -240,11 +234,10 @@ function ConnectDriver() {
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <ReloadButton />
           <Link
-            to="/system"
-            search={{ tab: "config" }}
+            to="/config"
             className="inline-flex h-7 items-center rounded-[5px] px-2.5 text-[13px] font-medium text-ink-2 hover:bg-subtle hover:text-ink"
           >
-            Config history
+            Edit domusd.toml
           </Link>
         </div>
       </div>
@@ -314,7 +307,9 @@ function Drivers() {
         {drivers.isSuccess && list.length > 0 && (
           <span className="flex items-center gap-1.5 text-[12px] text-ink-2">
             <Dot tone={attention > 0 ? "warn" : "ok"} size="sm" />
-            {attention > 0 ? `${attention} need attention` : "All healthy"}
+            {attention > 0
+              ? `${attention} ${attention === 1 ? "needs" : "need"} attention`
+              : "All healthy"}
           </span>
         )}
       </div>
@@ -338,7 +333,7 @@ function Drivers() {
           <table className="w-full min-w-[36rem] border-collapse">
             <thead className="border-y border-line bg-bg">
               <tr>
-                <Th className="w-48">Driver</Th>
+                <Th className="w-56">Driver</Th>
                 <Th className="w-40">Status</Th>
                 <Th>Detail</Th>
                 <Th className="w-36 text-right">Last heard</Th>
@@ -349,15 +344,15 @@ function Drivers() {
                 const status = DRIVER[driver.status];
                 return (
                   <tr key={driver.driver}>
-                    <Td className="font-medium text-ink">
-                      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Td className="font-medium whitespace-nowrap text-ink">
+                      <span className="inline-flex items-center gap-2 whitespace-nowrap">
                         {driver.driver}
                         {driver.read_only && (
                           <Badge
                             tone="steel"
-                            title="This driver reports state but won't switch devices. Turn off read_only in its configuration to let it act."
+                            title="Shadow mode: this driver reports state but won't switch devices. Turn off read_only in its configuration to let it act."
                           >
-                            Shadow (read-only)
+                            Read-only
                           </Badge>
                         )}
                       </span>
@@ -561,161 +556,20 @@ function Discovery() {
 }
 
 /* ---------------------------------------------------------------------------
- * Config and Git
- * ------------------------------------------------------------------------- */
-
-/** How long Rollback stays armed waiting for a second press. */
-const ROLLBACK_ARM_MS = 4000;
-
-/** Reverts the latest commit: the first press arms it, the second fires. */
-function RollbackButton({
-  disabled,
-  title,
-}: {
-  disabled: boolean;
-  title: string;
-}) {
-  const rollback = useRollbackConfig();
-  const [armed, setArmed] = useState(false);
-
-  useEffect(() => {
-    if (!armed) {
-      return;
-    }
-    const timer = window.setTimeout(() => setArmed(false), ROLLBACK_ARM_MS);
-    return () => window.clearTimeout(timer);
-  }, [armed]);
-
-  let label = "Roll back";
-  if (rollback.isPending) {
-    label = "Rolling back";
-  } else if (armed) {
-    label = "Confirm rollback";
-  }
-
-  return (
-    <Button
-      variant={armed ? "danger" : "default"}
-      disabled={disabled || rollback.isPending}
-      onClick={() => {
-        if (!armed) {
-          setArmed(true);
-          return;
-        }
-        setArmed(false);
-        rollback.mutate();
-      }}
-      onBlur={() => setArmed(false)}
-      title={title}
-      aria-live="polite"
-    >
-      <Undo2
-        className={cx("size-3.5", rollback.isPending && "animate-pulse-soft")}
-      />
-      {label}
-    </Button>
-  );
-}
-
-const MODE_TEXT = {
-  embedded:
-    "Tracked in a Git repository inside domusd. Every change is a commit you can roll back.",
-  remote: "Synced from a remote Git repository.",
-  readonly: "Read from a mounted directory; domusd won't write to it.",
-} as const;
-
-function ConfigHistory() {
-  const history = useQuery(configHistoryQuery);
-  const now = useNow(30_000);
-  const commits = history.data?.commits ?? [];
-  const readonly = history.data?.mode === "readonly";
-  const latest = commits[0];
-  return (
-    <>
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 md:px-4">
-        <p className="min-w-0 flex-1 text-[13px] text-ink-2">
-          {history.data
-            ? MODE_TEXT[history.data.mode]
-            : "Loading configuration history"}
-        </p>
-        <RollbackButton
-          disabled={readonly || latest === undefined}
-          title={
-            readonly
-              ? "Read-only configuration can't be rolled back"
-              : `Revert ${latest ? `"${latest.message}"` : "the latest commit"} and reload`
-          }
-        />
-        <ReloadButton />
-      </div>
-      {history.isPending && <Loading rows={4} className="p-3 md:p-4" />}
-      {history.isError && (
-        <Pane>
-          <ErrorState
-            error={history.error}
-            title="Couldn't load configuration history"
-            onRetry={() => void history.refetch()}
-          />
-        </Pane>
-      )}
-      {history.isSuccess && commits.length === 0 && (
-        <Pane>
-          <Empty title="No history">
-            {readonly
-              ? "Read-only configuration has no commit history."
-              : "Commit a change to your configuration to see it here."}
-          </Empty>
-        </Pane>
-      )}
-      {commits.length > 0 && (
-        <ol className="divide-y divide-line bg-surface">
-          {commits.map((commit, index) => (
-            <li
-              key={commit.hash}
-              className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-baseline gap-x-3 px-3 py-2 md:grid-cols-[4.5rem_minmax(0,1fr)_10rem_7rem] md:px-4"
-            >
-              <span className="font-mono text-[12px] text-ink-3">
-                {commit.hash.slice(0, 7)}
-              </span>
-              <span className="flex min-w-0 items-baseline gap-2">
-                <span className="min-w-0 text-[13.5px] break-words text-ink">
-                  {commit.message}
-                </span>
-                {index === 0 && <Badge tone="ok">Running</Badge>}
-              </span>
-              <span className="hidden truncate text-[12.5px] text-ink-2 md:block">
-                {commit.author}
-              </span>
-              <time
-                dateTime={commit.timestamp}
-                title={formatTimestamp(commit.timestamp)}
-                className="text-right text-[12.5px] text-ink-3"
-              >
-                {formatRelative(commit.timestamp, now)}
-              </time>
-            </li>
-          ))}
-        </ol>
-      )}
-    </>
-  );
-}
-
-/* ---------------------------------------------------------------------------
  * The page
  * ------------------------------------------------------------------------- */
 
 export function SystemRoute() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
-  const tab = search.tab ?? "overview";
+  const tab = search.tab ?? "drivers";
   return (
     <Tabs.Root
       value={tab}
       onValueChange={(next) => {
         if (isTab(next)) {
           void navigate({
-            search: { tab: next === "overview" ? undefined : next },
+            search: { tab: next === "drivers" ? undefined : next },
             replace: true,
           });
         }
@@ -730,7 +584,7 @@ export function SystemRoute() {
         ))}
       </TabBar>
       <Tabs.Content
-        value="overview"
+        value="drivers"
         className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
       >
         <KernelFacts />
@@ -741,12 +595,6 @@ export function SystemRoute() {
         className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
       >
         <Discovery />
-      </Tabs.Content>
-      <Tabs.Content
-        value="config"
-        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
-      >
-        <ConfigHistory />
       </Tabs.Content>
       <Tabs.Content
         value="matter"
@@ -764,32 +612,16 @@ export function SystemRoute() {
         value="events"
         className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
       >
-        <div className="grid xl:grid-cols-2 xl:divide-x xl:divide-line">
-          <section
-            aria-labelledby="events-title"
-            className="min-w-0 border-b border-line xl:border-b-0"
-          >
-            <h2
-              id="events-title"
-              className="flex h-10 items-center px-3 text-[13px] font-semibold text-ink md:px-4"
-            >
-              Live events
-            </h2>
-            <div className="px-3 pb-3 md:px-4">
-              <EventLog limit={80} filterable />
-            </div>
-          </section>
-          <section aria-labelledby="traces-title" className="min-w-0">
-            <h2
-              id="traces-title"
-              className="flex h-10 items-center px-3 text-[13px] font-semibold text-ink md:px-4"
-            >
-              Traces
-            </h2>
-            <div className="px-3 pb-3 md:px-4">
-              <TraceList limit={40} />
-            </div>
-          </section>
+        <div className="px-3 py-3 md:px-4">
+          <EventLog limit={120} filterable />
+        </div>
+      </Tabs.Content>
+      <Tabs.Content
+        value="traces"
+        className="flex-1 bg-surface outline-none data-[state=inactive]:hidden"
+      >
+        <div className="px-3 py-3 md:px-4">
+          <TraceList limit={60} />
         </div>
       </Tabs.Content>
     </Tabs.Root>
