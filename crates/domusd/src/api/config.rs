@@ -296,3 +296,58 @@ pub async fn rollback_config(State(rt): State<KernelRuntime>) -> ApiResult<impl 
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
     Ok(Json(res))
 }
+
+fn audio_content_type(name: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "flac" => Some("audio/flac"),
+        "ogg" => Some("audio/ogg"),
+        "wav" => Some("audio/wav"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        _ => None,
+    }
+}
+
+/// Serves read-only audio files from `<config_dir>/media/<name>` so local LAN
+/// media players (such as Sonos) can play sleep/alert audio without an external
+/// media server.
+pub async fn serve_media(
+    State(rt): State<KernelRuntime>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name == "."
+        || name == ".."
+    {
+        return Err(ApiError::not_found("media file not found"));
+    }
+    let Some(content_type) = audio_content_type(&name) else {
+        return Err(ApiError::not_found("media file not found"));
+    };
+    let path = rt.config_dir.join("media").join(&name);
+    let meta = tokio::fs::symlink_metadata(&path)
+        .await
+        .map_err(|_| ApiError::not_found("media file not found"))?;
+    if !meta.file_type().is_file() {
+        return Err(ApiError::not_found("media file not found"));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| ApiError::not_found("media file not found"))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, content_type),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        bytes,
+    ))
+}

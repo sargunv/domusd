@@ -17,13 +17,22 @@ pub mod webos;
 pub mod zigbee2mqtt;
 
 pub use dispatcher::{DispatchOutcome, DriverDispatcher};
-pub use esphome::{EspHomeDeviceTarget, esphome_press_button, spawn_esphome_drivers};
+pub use esphome::{
+    EspHomeDeviceTarget, esphome_press_button, esphome_set_climate, esphome_set_switch,
+    spawn_esphome_drivers,
+};
 pub use leap::{
     LeapCommandHandle, LeapEvent, LeapZoneCommand, LutronLeapOptions, leap_read_zones,
     leap_set_zone_level, parse_leap_frame, spawn_lutron_leap_driver,
 };
-pub use sonos::{SonosDeviceTarget, sonos_apply_media_player, spawn_sonos_drivers};
-pub use webos::{WebOsDeviceTarget, spawn_webos_drivers};
+pub use sonos::{
+    SonosDeviceTarget, SonosMediaCommand, SonosUuidMap, resolve_media_uri,
+    sonos_apply_media_player, sonos_transport_action, spawn_sonos_drivers,
+};
+pub use webos::{
+    WebOsCommand, WebOsCommandHandle, WebOsDeviceTarget, build_wol_packet, send_wake_on_lan,
+    spawn_webos_drivers,
+};
 pub use zigbee2mqtt::{Z2mCommandHandle, Zigbee2MqttOptions, spawn_zigbee2mqtt_driver};
 
 use std::collections::HashMap;

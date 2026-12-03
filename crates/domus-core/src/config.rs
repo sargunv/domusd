@@ -155,6 +155,8 @@ pub struct WebOsTargetConfig {
     pub id: String,
     pub host: String,
     #[serde(default)]
+    pub mac: Option<String>,
+    #[serde(default)]
     pub client_key: Option<String>,
     #[serde(default = "default_true")]
     pub read_only: bool,
@@ -279,6 +281,9 @@ pub struct RootFile {
     pub bridges: BridgesConfig,
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
+    /// Friendly `content_id` -> URI mappings for local media players (e.g. Sonos).
+    #[serde(default)]
+    pub media_presets: BTreeMap<String, String>,
     #[serde(default)]
     pub rooms: BTreeMap<String, RoomSpec>,
     #[serde(default)]
@@ -319,6 +324,8 @@ pub struct DomusConfig {
     pub git_mode: GitMode,
     pub bridges: BridgesConfig,
     pub params: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub media_presets: BTreeMap<String, String>,
     pub rooms: BTreeMap<String, RoomSpec>,
     pub entities: BTreeMap<String, EntitySpec>,
     pub groups: BTreeMap<String, GroupSpec>,
@@ -337,6 +344,7 @@ impl Default for DomusConfig {
             git_mode: GitMode::Embedded,
             bridges: BridgesConfig::default(),
             params: BTreeMap::new(),
+            media_presets: BTreeMap::new(),
             rooms: BTreeMap::new(),
             entities: BTreeMap::new(),
             groups: BTreeMap::new(),
@@ -376,6 +384,7 @@ impl DomusConfig {
             git_mode: root.git_mode,
             bridges: root.bridges,
             params: root.params,
+            media_presets: root.media_presets,
             rooms: root.rooms,
             entities: root.entities,
             groups: root.groups,

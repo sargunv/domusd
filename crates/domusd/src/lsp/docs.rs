@@ -208,6 +208,14 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
         "When `true`, expose this entity over the local Matter bridge.",
     ),
     (
+        "media_presets",
+        "Map of friendly `content_id` names to audio stream/file URIs (e.g. `rain_sleep = \"http://.../media/rain.mp3\"`).",
+    ),
+    (
+        "mac",
+        "Device MAC address (e.g. `\"aa:bb:cc:dd:ee:ff\"`), used for Wake-on-LAN power-on on webOS TVs.",
+    ),
+    (
         "driver",
         "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, or `webos`.",
     ),

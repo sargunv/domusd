@@ -3,16 +3,19 @@
 //! Enforces per-driver `read_only` safety so Strangler-Fig migration off Home
 //! Assistant can proceed one native protocol at a time.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use domus_core::TraitValue;
+use domus_core::{MediaPlaybackState, TraitValue};
 use tokio::sync::{Notify, RwLock};
 
-use crate::esphome::esphome_press_button;
+use crate::esphome::{esphome_press_button, esphome_set_climate, esphome_set_switch};
 use crate::leap::{LeapCommandHandle, parse_zone_id};
-use crate::sonos::sonos_apply_media_player;
+use crate::sonos::{
+    SonosMediaCommand, SonosUuidMap, sonos_apply_media_player, sonos_transport_action,
+};
+use crate::webos::{WebOsCommand, WebOsCommandHandle};
 use crate::zigbee2mqtt::Z2mCommandHandle;
 use crate::{LifxBulbState, lifx_set_color_temp, lifx_set_power, parse_mac_bytes};
 
@@ -35,7 +38,10 @@ struct DispatcherState {
     leap_read_only: bool,
     leap: Option<LeapCommandHandle>,
     sonos_targets: HashMap<String, (String, bool, Option<Arc<Notify>>)>,
+    sonos_uuids: SonosUuidMap,
+    media_presets: BTreeMap<String, String>,
     esphome_targets: HashMap<String, (String, bool)>,
+    webos_targets: HashMap<String, (bool, WebOsCommandHandle)>,
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +57,11 @@ impl DriverDispatcher {
     pub async fn reset(&self) {
         let mut st = self.state.write().await;
         *st = DispatcherState::default();
+    }
+
+    pub async fn set_media_presets(&self, presets: BTreeMap<String, String>) {
+        let mut st = self.state.write().await;
+        st.media_presets = presets;
     }
 
     pub async fn register_lifx(
@@ -77,6 +88,11 @@ impl DriverDispatcher {
         st.leap = Some(handle);
     }
 
+    pub async fn register_sonos_uuids(&self, uuids: SonosUuidMap) {
+        let mut st = self.state.write().await;
+        st.sonos_uuids = uuids;
+    }
+
     pub async fn register_sonos(
         &self,
         id: String,
@@ -91,6 +107,11 @@ impl DriverDispatcher {
     pub async fn register_esphome(&self, id: String, host: String, read_only: bool) {
         let mut st = self.state.write().await;
         st.esphome_targets.insert(id, (host, read_only));
+    }
+
+    pub async fn register_webos(&self, id: String, read_only: bool, handle: WebOsCommandHandle) {
+        let mut st = self.state.write().await;
+        st.webos_targets.insert(id, (read_only, handle));
     }
 
     pub async fn dispatch(
@@ -188,9 +209,19 @@ impl DriverDispatcher {
                 Ok(DispatchOutcome::Executed)
             }
             "sonos" => {
-                let target = {
+                let (target, presets, uuids, all_hosts) = {
                     let st = self.state.read().await;
-                    st.sonos_targets.get(external_device).cloned()
+                    let all_hosts: Vec<(String, String)> = st
+                        .sonos_targets
+                        .iter()
+                        .map(|(id, (host, _, _))| (id.clone(), host.clone()))
+                        .collect();
+                    (
+                        st.sonos_targets.get(external_device).cloned(),
+                        st.media_presets.clone(),
+                        st.sonos_uuids.clone(),
+                        all_hosts,
+                    )
                 };
                 let Some((host, read_only, poll_now)) = target else {
                     return Ok(DispatchOutcome::DryRun);
@@ -198,20 +229,44 @@ impl DriverDispatcher {
                 if read_only {
                     return Ok(DispatchOutcome::DryRun);
                 }
-                if let TraitValue::MediaPlayer { state, volume, .. } = desired {
-                    let res = sonos_apply_media_player(&host, *state, *volume).await;
-                    // Refresh even on partial failure (e.g. SetVolume succeeded before Play failed).
-                    if let Some(notify) = poll_now {
-                        notify.notify_one();
+                let res = match desired {
+                    TraitValue::MediaPlayer {
+                        state,
+                        volume,
+                        content_id,
+                        repeat,
+                        group_members,
+                        ..
+                    } => {
+                        let coordinator_uuid = uuids.read().await.get(external_device).cloned();
+                        sonos_apply_media_player(
+                            &host,
+                            SonosMediaCommand {
+                                state: Some(*state),
+                                volume: *volume,
+                                content_id: content_id.as_deref(),
+                                repeat: repeat.as_deref(),
+                                group_members,
+                            },
+                            &presets,
+                            coordinator_uuid.as_deref(),
+                            &all_hosts,
+                        )
+                        .await
                     }
-                    res?;
-                    Ok(DispatchOutcome::Executed)
-                } else {
-                    anyhow::bail!("sonos driver cannot actuate {desired:?}");
+                    TraitValue::TriggerOnly {
+                        action: Some(action),
+                    } => sonos_transport_action(&host, action).await,
+                    _ => anyhow::bail!("sonos driver cannot actuate {desired:?}"),
+                };
+                if let Some(notify) = poll_now {
+                    notify.notify_one();
                 }
+                res?;
+                Ok(DispatchOutcome::Executed)
             }
             "esphome" => {
-                // external_device format: "<node_id>:button-<object_id>"
+                // external_device format: "<node_id>:<domain>-<object_id>"
                 let Some((node_id, entity_part)) = external_device.split_once(':') else {
                     return Ok(DispatchOutcome::DryRun);
                 };
@@ -228,8 +283,99 @@ impl DriverDispatcher {
                 if let Some(btn_id) = entity_part.strip_prefix("button-") {
                     esphome_press_button(&host, btn_id).await?;
                     Ok(DispatchOutcome::Executed)
+                } else if let Some(climate_id) = entity_part.strip_prefix("climate-") {
+                    let TraitValue::Climate {
+                        mode,
+                        target_temp_c,
+                        ..
+                    } = desired
+                    else {
+                        anyhow::bail!("esphome climate entity cannot actuate {desired:?}");
+                    };
+                    esphome_set_climate(&host, climate_id, mode, *target_temp_c).await?;
+                    Ok(DispatchOutcome::Executed)
+                } else if let Some(sw_id) = entity_part.strip_prefix("switch-") {
+                    let TraitValue::Switchable { on } = desired else {
+                        anyhow::bail!("esphome switch entity cannot actuate {desired:?}");
+                    };
+                    esphome_set_switch(&host, "switch", sw_id, *on).await?;
+                    Ok(DispatchOutcome::Executed)
+                } else if let Some(light_id) = entity_part.strip_prefix("light-") {
+                    let TraitValue::Switchable { on } = desired else {
+                        anyhow::bail!("esphome light entity cannot actuate {desired:?}");
+                    };
+                    esphome_set_switch(&host, "light", light_id, *on).await?;
+                    Ok(DispatchOutcome::Executed)
                 } else {
                     Ok(DispatchOutcome::DryRun)
+                }
+            }
+            "webos" => {
+                let target = {
+                    let st = self.state.read().await;
+                    st.webos_targets.get(external_device).cloned()
+                };
+                let Some((read_only, handle)) = target else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                match desired {
+                    TraitValue::MediaPlayer {
+                        state,
+                        volume,
+                        content_id,
+                        ..
+                    } => {
+                        if let Some(vol) = volume.filter(|v| v.is_finite())
+                            && handle.is_connected()
+                        {
+                            let v = (vol.clamp(0.0, 1.0) * 100.0).round() as u8;
+                            handle.send(WebOsCommand::SetVolume(v))?;
+                        }
+                        if let Some(app_id) = content_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            && handle.is_connected()
+                        {
+                            handle.send(WebOsCommand::LaunchApp(app_id.to_string()))?;
+                        }
+                        match state {
+                            MediaPlaybackState::Off if handle.is_connected() => {
+                                handle.send(WebOsCommand::PowerOff)?;
+                            }
+                            MediaPlaybackState::Playing => {
+                                if handle.is_connected() {
+                                    if content_id.is_none() {
+                                        handle.send(WebOsCommand::MediaPlay)?;
+                                    }
+                                } else {
+                                    handle.wake_on_lan().await?;
+                                }
+                            }
+                            MediaPlaybackState::Paused if handle.is_connected() => {
+                                handle.send(WebOsCommand::MediaPause)?;
+                            }
+                            MediaPlaybackState::Idle if handle.is_connected() => {
+                                handle.send(WebOsCommand::MediaStop)?;
+                            }
+                            _ => {}
+                        }
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    TraitValue::Switchable { on } => {
+                        if *on {
+                            if !handle.is_connected() {
+                                handle.wake_on_lan().await?;
+                            }
+                        } else if handle.is_connected() {
+                            handle.send(WebOsCommand::PowerOff)?;
+                        }
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    _ => anyhow::bail!("webos driver cannot actuate {desired:?}"),
                 }
             }
             _ => Ok(DispatchOutcome::DryRun),

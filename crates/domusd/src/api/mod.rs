@@ -120,6 +120,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
 
     let mut app = Router::new()
         .nest("/api/v1", api)
+        .route("/media/{name}", get(config::serve_media))
         .route("/metrics", get(entities::prometheus_metrics))
         .layer(TraceLayer::new_for_http())
         .with_state(runtime);
@@ -299,6 +300,44 @@ mod tests {
             status(&app, Method::GET, "/api/v1/drivers", Some(&member.token)).await,
             StatusCode::UNAUTHORIZED
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn serve_media_only_serves_audio_files() {
+        let (app, _store, dir) = test_app().await;
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        std::fs::write(dir.join("media/rain.mp3"), b"ID3-fake-mp3").unwrap();
+        std::fs::write(dir.join("media/secret.txt"), b"nope").unwrap();
+
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/media/rain.mp3")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get(header::CONTENT_TYPE).unwrap(),
+            "audio/mpeg"
+        );
+
+        let rejected_ext = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/media/secret.txt")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected_ext.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

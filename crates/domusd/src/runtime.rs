@@ -292,6 +292,9 @@ impl KernelRuntime {
             handles.push(h);
             self.dispatcher.register_leap(leap.read_only, cmd_tx).await;
         }
+        self.dispatcher
+            .set_media_presets(config.media_presets.clone())
+            .await;
         if !config.bridges.sonos.is_empty() {
             let targets = config
                 .bridges
@@ -303,8 +306,10 @@ impl KernelRuntime {
                     poll_interval_secs: t.poll_interval_secs,
                 })
                 .collect();
-            let (sonos_handles, mut sonos_notifies) = spawn_sonos_drivers(targets, dtx.clone());
+            let (sonos_handles, mut sonos_notifies, sonos_uuids) =
+                spawn_sonos_drivers(targets, dtx.clone());
             handles.extend(sonos_handles);
+            self.dispatcher.register_sonos_uuids(sonos_uuids).await;
             for t in &config.bridges.sonos {
                 self.dispatcher
                     .register_sonos(
@@ -342,10 +347,19 @@ impl KernelRuntime {
                 .map(|t| WebOsDeviceTarget {
                     id: t.id.clone(),
                     host: t.host.clone(),
+                    mac: t.mac.clone(),
                     client_key: t.client_key.clone(),
                 })
                 .collect();
-            handles.extend(spawn_webos_drivers(targets, dtx.clone()));
+            let (webos_handles, mut webos_cmds) = spawn_webos_drivers(targets, dtx.clone());
+            handles.extend(webos_handles);
+            for t in &config.bridges.webos {
+                if let Some(cmd_handle) = webos_cmds.remove(&t.id) {
+                    self.dispatcher
+                        .register_webos(t.id.clone(), t.read_only, cmd_handle)
+                        .await;
+                }
+            }
         }
         drop(dtx);
         let rt_drv = self.clone();

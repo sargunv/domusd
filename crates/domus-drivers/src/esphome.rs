@@ -26,6 +26,9 @@ struct EspHomeStateEvent {
     name: Option<String>,
     state: Option<String>,
     value: Option<serde_json::Value>,
+    mode: Option<String>,
+    current_temperature: Option<f32>,
+    target_temperature: Option<f32>,
 }
 
 pub fn spawn_esphome_drivers(
@@ -127,6 +130,75 @@ pub async fn esphome_press_button(host: &str, object_id: &str) -> anyhow::Result
     Ok(())
 }
 
+/// Toggle a local ESPHome switch or light entity (`POST http://<host>/<domain>/<object_id>/turn_on|turn_off`).
+pub async fn esphome_set_switch(
+    host: &str,
+    domain: &str,
+    object_id: &str,
+    on: bool,
+) -> anyhow::Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let action = if on { "turn_on" } else { "turn_off" };
+    let url = format!(
+        "http://{}/{}/{}/{}",
+        host.trim_end_matches('/'),
+        domain,
+        object_id.trim_start_matches('/'),
+        action
+    );
+    client.post(&url).send().await?.error_for_status()?;
+    Ok(())
+}
+
+/// Control a local ESPHome climate entity (`POST http://<host>/climate/<object_id>/set?mode=...&target_temperature=...`).
+pub async fn esphome_set_climate(
+    host: &str,
+    object_id: &str,
+    mode: &str,
+    target_temp_c: Option<f32>,
+) -> anyhow::Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let url = build_climate_set_url(host, object_id, mode, target_temp_c)?;
+    client.post(&url).send().await?.error_for_status()?;
+    Ok(())
+}
+
+fn build_climate_set_url(
+    host: &str,
+    object_id: &str,
+    mode: &str,
+    target_temp_c: Option<f32>,
+) -> anyhow::Result<String> {
+    let mut parts = Vec::with_capacity(2);
+    let normalized = mode.trim().to_ascii_lowercase();
+    if !normalized.is_empty() {
+        if !normalized
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            anyhow::bail!("invalid ESPHome climate mode '{mode}'");
+        }
+        parts.push(format!("mode={normalized}"));
+    }
+    if let Some(temp) = target_temp_c.filter(|t| t.is_finite()) {
+        parts.push(format!("target_temperature={temp:.1}"));
+    }
+    let base = format!(
+        "http://{}/climate/{}/set",
+        host.trim_end_matches('/'),
+        object_id.trim_start_matches('/')
+    );
+    if parts.is_empty() {
+        Ok(base)
+    } else {
+        Ok(format!("{base}?{}", parts.join("&")))
+    }
+}
+
 pub fn parse_esphome_event(
     node_id: &str,
     data: &str,
@@ -156,6 +228,22 @@ pub fn parse_esphome_event(
             vec![TraitKind::ContactSensor],
             open.map(|open| TraitValue::ContactSensor { open }),
         )
+    } else if ev.id.starts_with("climate-") {
+        let mode = ev
+            .mode
+            .as_deref()
+            .or(ev.state.as_deref())
+            .unwrap_or("off")
+            .trim()
+            .to_ascii_lowercase();
+        (
+            vec![TraitKind::Climate],
+            Some(TraitValue::Climate {
+                mode,
+                current_temp_c: ev.current_temperature.filter(|t| t.is_finite()),
+                target_temp_c: ev.target_temperature.filter(|t| t.is_finite()),
+            }),
+        )
     } else if ev.id.starts_with("button-") {
         (vec![TraitKind::TriggerOnly], None)
     } else {
@@ -179,4 +267,41 @@ pub fn parse_esphome_event(
         quality: ValueQuality::Ok,
     });
     Some((disc, obs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_esphome_climate_sse_event() {
+        let raw = r#"{"id":"climate-whynter_arc_14s","name":"Whynter Arc-14S","state":"COOL","mode":"COOL","current_temperature":23.5,"target_temperature":21.0}"#;
+        let (disc, obs) = parse_esphome_event("ir1", raw).expect("parsed");
+        assert_eq!(disc.external_id, "ir1:climate-whynter_arc_14s");
+        assert_eq!(disc.suggested_traits, vec![TraitKind::Climate]);
+        let Some(DriverEvent::Observation { values, .. }) = obs else {
+            panic!("expected climate observation");
+        };
+        assert_eq!(
+            values,
+            vec![TraitValue::Climate {
+                mode: "cool".to_string(),
+                current_temp_c: Some(23.5),
+                target_temp_c: Some(21.0),
+            }]
+        );
+    }
+
+    #[test]
+    fn builds_climate_set_url() {
+        assert_eq!(
+            build_climate_set_url("192.0.2.5", "whynter_arc_14s", "COOL", Some(22.5)).unwrap(),
+            "http://192.0.2.5/climate/whynter_arc_14s/set?mode=cool&target_temperature=22.5"
+        );
+        assert_eq!(
+            build_climate_set_url("192.0.2.5", "whynter_arc_14s", "off", None).unwrap(),
+            "http://192.0.2.5/climate/whynter_arc_14s/set?mode=off"
+        );
+        assert!(build_climate_set_url("192.0.2.5", "ac", "cool&bad=1", None).is_err());
+    }
 }
