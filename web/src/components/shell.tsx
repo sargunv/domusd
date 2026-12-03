@@ -148,7 +148,13 @@ function initials(name: string): string {
   return letters.toUpperCase();
 }
 
-function Avatar({ name, className }: { name: string; className?: string }) {
+export function Avatar({
+  name,
+  className,
+}: {
+  name: string;
+  className?: string;
+}) {
   return (
     <span
       aria-hidden

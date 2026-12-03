@@ -12,7 +12,7 @@ import { cx } from "../ui/cx";
 import { Select } from "../ui/select";
 import { Empty, ErrorState, Loading } from "../ui/state";
 import { Toggle } from "../ui/toggle";
-import { ROLE_LABEL } from "./shell";
+import { Avatar, ROLE_LABEL } from "./shell";
 
 const ROLES: readonly { value: UserRole; label: string }[] = [
   { value: "admin", label: "Admin" },
@@ -26,11 +26,11 @@ function isRole(value: string): value is UserRole {
 
 const ROLE_HELP: Record<UserRole, string> = {
   admin:
-    "Everything members can do, plus managing people, reloading and rolling back configuration.",
+    "Full control: manages people, reloads and rolls back configuration, plus everything members can do.",
   member:
-    "Controls devices, talks to the steward, and sees drivers, discovery, config history and Matter.",
+    "Controls devices, talks to Steward, and views drivers, discovery, config history and Matter.",
   guest:
-    "Controls devices and sees Home and Devices. No steward, configuration or system views.",
+    "Controls devices and views Home and Devices. No Steward, configuration or system access.",
 };
 
 const METHOD: Record<string, string> = {
@@ -40,14 +40,10 @@ const METHOD: Record<string, string> = {
   bearer: "Using an API token",
 };
 
-function inputClass(extra?: string) {
-  return cx(
-    "h-7 min-w-0 rounded-[5px] border border-line bg-bg px-2 text-[13px] text-ink outline-none placeholder:text-ink-3 focus:border-focus",
-    extra,
-  );
-}
+const FIELD_INPUT =
+  "h-8 w-full min-w-0 rounded-[5px] border border-line bg-surface px-2.5 text-[13px] text-ink outline-none placeholder:text-ink-3 focus:border-focus pointer-coarse:h-10";
 
-function AddMember() {
+function AddMemberForm({ onDone }: { onDone: () => void }) {
   const create = useCreateUser();
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -73,72 +69,101 @@ function AddMember() {
           setDisplayName("");
           setEmail("");
           setRole("member");
+          onDone();
         },
       },
     );
   };
 
   return (
-    <form
-      onSubmit={submit}
-      aria-label="Add a household member"
-      className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2.5 md:px-4"
-    >
-      <UserPlus className="size-4 shrink-0 text-ink-3" aria-hidden />
-      <label className="sr-only" htmlFor="member-username">
-        Username
-      </label>
-      <input
-        id="member-username"
-        required
-        value={username}
-        onChange={(event) => setUsername(event.target.value)}
-        placeholder="Username"
-        autoComplete="off"
-        className={inputClass("w-32 flex-1 sm:flex-none")}
-      />
-      <label className="sr-only" htmlFor="member-name">
-        Display name
-      </label>
-      <input
-        id="member-name"
-        value={displayName}
-        onChange={(event) => setDisplayName(event.target.value)}
-        placeholder="Display name"
-        autoComplete="off"
-        className={inputClass("w-36 flex-1 sm:flex-none")}
-      />
-      <label className="sr-only" htmlFor="member-email">
-        Email
-      </label>
-      <input
-        id="member-email"
-        type="email"
-        value={email}
-        onChange={(event) => setEmail(event.target.value)}
-        placeholder="Email, to match single sign-on"
-        autoComplete="off"
-        className={inputClass("w-56 flex-1")}
-      />
-      <Select
-        label="Role"
-        value={role}
-        onValueChange={(next) => {
-          if (isRole(next)) {
-            setRole(next);
-          }
-        }}
-        options={ROLES}
-        className="w-36"
-      />
-      <Button
-        type="submit"
-        variant="primary"
-        disabled={create.isPending || username.trim() === ""}
+    <div className="px-3 pb-3.5 md:px-4">
+      <form
+        onSubmit={submit}
+        aria-label="Add a household member"
+        className="grid max-w-2xl gap-3 rounded-[8px] border border-line bg-bg p-3.5"
       >
-        {create.isPending ? "Adding" : "Add member"}
-      </Button>
-    </form>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1">
+            <label
+              htmlFor="member-username"
+              className="text-[12px] font-medium text-ink-2"
+            >
+              Username
+            </label>
+            <input
+              id="member-username"
+              required
+              autoFocus
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              placeholder="e.g. alex"
+              autoComplete="off"
+              className={FIELD_INPUT}
+            />
+          </div>
+          <div className="grid gap-1">
+            <label
+              htmlFor="member-name"
+              className="text-[12px] font-medium text-ink-2"
+            >
+              Display name
+            </label>
+            <input
+              id="member-name"
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+              placeholder="Optional"
+              autoComplete="off"
+              className={FIELD_INPUT}
+            />
+          </div>
+          <div className="grid gap-1">
+            <label
+              htmlFor="member-email"
+              className="text-[12px] font-medium text-ink-2"
+            >
+              Email
+            </label>
+            <input
+              id="member-email"
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="Optional, to match single sign-on"
+              autoComplete="off"
+              className={FIELD_INPUT}
+            />
+          </div>
+          <div className="grid gap-1">
+            <span className="text-[12px] font-medium text-ink-2">Role</span>
+            <Select
+              label="Role"
+              showLabel={false}
+              value={role}
+              onValueChange={(next) => {
+                if (isRole(next)) {
+                  setRole(next);
+                }
+              }}
+              options={ROLES}
+              className="h-8 w-full pointer-coarse:h-10"
+            />
+          </div>
+        </div>
+        <div className="flex items-center justify-end gap-2 pt-0.5">
+          <Button type="button" variant="ghost" onClick={onDone}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={create.isPending || username.trim() === ""}
+          >
+            {create.isPending ? "Adding…" : "Add member"}
+          </Button>
+        </div>
+      </form>
+    </div>
   );
 }
 
@@ -186,80 +211,119 @@ function MemberRow({
   const update = useUpdateUser();
   const label = user.display_name;
   return (
-    <tr className={cx(user.disabled && "text-ink-3")}>
-      <td className="h-11 pr-3 pl-3 md:pl-4">
-        <span className="grid leading-tight">
-          <span className="flex items-center gap-1.5">
+    <li
+      className={cx(
+        "grid gap-x-4 gap-y-2.5 px-3 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:px-4",
+        user.disabled && "bg-subtle/35",
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <Avatar
+          name={label}
+          className={cx(
+            "mt-0.5 size-8 text-[11.5px]",
+            user.disabled && "opacity-55",
+          )}
+        />
+        <div className="grid min-w-0 flex-1 gap-0.5 leading-tight">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={cx(
-                "font-medium",
-                user.disabled ? "text-ink-3" : "text-ink",
+                "truncate text-[13.5px] font-medium",
+                user.disabled ? "text-ink-3 line-through" : "text-ink",
               )}
             >
               {label}
             </span>
             {self && <Badge>You</Badge>}
-          </span>
-          <span className="font-mono text-[11.5px] text-ink-3">
-            {user.username}
-          </span>
-        </span>
-      </td>
-      <td className="hidden h-11 px-3 text-ink-2 md:table-cell">
-        {user.email ?? <span className="text-ink-3">None</span>}
-      </td>
-      <td className="h-11 px-3">
-        <Select
-          label={`${label}'s role`}
-          showLabel={false}
-          value={user.role}
-          disabled={self || update.isPending}
-          onValueChange={(next) => {
-            if (isRole(next) && next !== user.role) {
-              update.mutate({ id: user.id, label, body: { role: next } });
-            }
-          }}
-          options={ROLES}
-          className="w-28"
-        />
-      </td>
-      <td className="h-11 px-3">
-        <span className="flex items-center gap-2">
-          <Toggle
-            tone="focus"
-            label={`${label} can sign in`}
-            checked={!user.disabled}
-            disabled={self || update.isPending}
-            onCheckedChange={(on) =>
-              update.mutate({ id: user.id, label, body: { disabled: !on } })
-            }
-          />
-          <span className="text-[12.5px] text-ink-2">
-            {user.disabled ? "Disabled" : "Active"}
-          </span>
-        </span>
-      </td>
-      <td className="hidden h-11 px-3 text-[12.5px] text-ink-3 sm:table-cell">
-        {user.last_seen_at ? (
-          <span title={formatTimestamp(user.last_seen_at)}>
-            {formatRelative(user.last_seen_at, now)}
-          </span>
+            {user.disabled && <Badge>Disabled</Badge>}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-ink-3">
+            <span className="font-mono">{user.username}</span>
+            {user.email && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="min-w-0 truncate">{user.email}</span>
+              </>
+            )}
+            <span aria-hidden>·</span>
+            <span
+              title={
+                user.last_seen_at
+                  ? formatTimestamp(user.last_seen_at)
+                  : undefined
+              }
+            >
+              {user.last_seen_at
+                ? `Seen ${formatRelative(user.last_seen_at, now)}`
+                : "Never signed in"}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pl-11 md:pl-0">
+        {self ? (
+          <>
+            <Badge tone={user.role === "admin" ? "focus" : "neutral"}>
+              {ROLE_LABEL[user.role]}
+            </Badge>
+            <span className="text-[12px] text-ink-3">Your account</span>
+          </>
         ) : (
-          "Never"
+          <>
+            <Select
+              label={`${label}'s role`}
+              showLabel={false}
+              value={user.role}
+              disabled={update.isPending}
+              onValueChange={(next) => {
+                if (isRole(next) && next !== user.role) {
+                  update.mutate({ id: user.id, label, body: { role: next } });
+                }
+              }}
+              options={ROLES}
+              className="w-28 pointer-coarse:h-10"
+            />
+            <span className="inline-flex items-center gap-2">
+              <Toggle
+                tone="focus"
+                label={`${label} can sign in`}
+                checked={!user.disabled}
+                disabled={update.isPending}
+                onCheckedChange={(on) =>
+                  update.mutate({
+                    id: user.id,
+                    label,
+                    body: { disabled: !on },
+                  })
+                }
+              />
+              <span className="w-14 text-[12.5px] text-ink-2">
+                {user.disabled ? "Disabled" : "Active"}
+              </span>
+            </span>
+            <span className="ml-auto md:ml-0">
+              <RemoveButton user={user} />
+            </span>
+          </>
         )}
-      </td>
-      <td className="h-11 pr-3 pl-3 text-right md:pr-4">
-        {!self && <RemoveButton user={user} />}
-      </td>
-    </tr>
+      </div>
+    </li>
   );
 }
 
 function Members({ me }: { me: string }) {
   const users = useQuery(usersQuery);
   const now = useNow(60_000);
+  const [adding, setAdding] = useState(false);
+
   if (users.isPending) {
-    return <Loading rows={3} className="p-3 md:p-4" />;
+    return (
+      <section className="border-b border-line p-3 md:p-4">
+        <Loading rows={3} />
+      </section>
+    );
   }
   if (users.isError) {
     if (users.error instanceof ApiError && users.error.status === 403) {
@@ -270,13 +334,13 @@ function Members({ me }: { me: string }) {
       );
     }
     return (
-      <div className="p-3 md:p-4">
+      <section className="border-b border-line p-3 md:p-4">
         <ErrorState
           error={users.error}
           title="Couldn't load household members"
           onRetry={() => void users.refetch()}
         />
-      </div>
+      </section>
     );
   }
   const list = [...users.data.users].sort(
@@ -285,10 +349,31 @@ function Members({ me }: { me: string }) {
       a.display_name.localeCompare(b.display_name),
   );
   return (
-    <>
-      <AddMember />
+    <section aria-labelledby="members-title" className="border-b border-line">
+      <div className="flex items-center justify-between gap-3 px-3 py-3 md:px-4">
+        <h2
+          id="members-title"
+          className="flex items-center gap-2 text-[13px] font-semibold text-ink"
+        >
+          Household members
+          {list.length > 0 && (
+            <span className="text-[12px] font-normal text-ink-3 tabular-nums">
+              {list.length}
+            </span>
+          )}
+        </h2>
+        {!adding && (
+          <Button variant="default" onClick={() => setAdding(true)}>
+            <UserPlus className="size-3.5 text-ink-3" />
+            Add member
+          </Button>
+        )}
+      </div>
+
+      {adding && <AddMemberForm onDone={() => setAdding(false)} />}
+
       {list.length === 0 ? (
-        <div className="border-b border-line px-3 md:px-4">
+        <div className="border-t border-line px-3 md:px-4">
           <Empty title="No household members yet">
             Add the people who live here. With sign-in turned on, the first
             person to sign in becomes an admin; everyone else needs to be added
@@ -296,50 +381,18 @@ function Members({ me }: { me: string }) {
           </Empty>
         </div>
       ) : (
-        <div className="overflow-x-auto border-b border-line">
-          <table className="w-full min-w-[30rem] border-collapse text-[13px]">
-            <thead className="border-b border-line bg-bg text-left text-[12px] text-ink-3">
-              <tr>
-                <th scope="col" className="h-8 pr-3 pl-3 font-medium md:pl-4">
-                  Member
-                </th>
-                <th
-                  scope="col"
-                  className="hidden h-8 px-3 font-medium md:table-cell"
-                >
-                  Email
-                </th>
-                <th scope="col" className="h-8 w-32 px-3 font-medium">
-                  Role
-                </th>
-                <th scope="col" className="h-8 w-32 px-3 font-medium">
-                  Sign-in
-                </th>
-                <th
-                  scope="col"
-                  className="hidden h-8 w-28 px-3 font-medium sm:table-cell"
-                >
-                  Last seen
-                </th>
-                <th scope="col" className="h-8 w-32 pr-3 md:pr-4">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line bg-surface">
-              {list.map((user) => (
-                <MemberRow
-                  key={user.id}
-                  user={user}
-                  self={user.username === me}
-                  now={now}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul className="divide-y divide-line border-t border-line">
+          {list.map((user) => (
+            <MemberRow
+              key={user.id}
+              user={user}
+              self={user.username === me}
+              now={now}
+            />
+          ))}
+        </ul>
       )}
-    </>
+    </section>
   );
 }
 
@@ -350,71 +403,83 @@ export function UsersPanel() {
   const oidc = status.data?.oidc_enabled === true;
   return (
     <>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-surface px-3 py-3 md:px-4">
-        {me.isPending && <div className="skeleton h-9 w-60 rounded-[5px]" />}
+      <section
+        aria-label="Your account"
+        className="border-b border-line bg-surface px-3 py-3.5 md:px-4"
+      >
+        {me.isPending && <div className="skeleton h-11 w-64 rounded-[5px]" />}
         {me.isError && (
-          <ErrorState
-            error={me.error}
-            title="Couldn't tell who you are"
-            className="flex-1"
-          />
+          <ErrorState error={me.error} title="Couldn't tell who you are" />
         )}
         {me.data && (
-          <>
-            <div className="grid min-w-0 leading-tight">
-              <span className="flex items-center gap-2">
-                <span className="text-[15px] font-semibold text-ink">
+          <div className="flex flex-wrap items-center gap-3">
+            <Avatar
+              name={me.data.display_name}
+              className="size-9 text-[12px]"
+            />
+            <div className="grid min-w-0 flex-1 gap-0.5 leading-tight">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-[15px] font-semibold text-ink">
                   {me.data.display_name}
                 </span>
                 <Badge tone={me.data.role === "admin" ? "focus" : "neutral"}>
                   {ROLE_LABEL[me.data.role]}
                 </Badge>
               </span>
-              <span className="text-[12.5px] text-ink-3">
-                {me.data.username}
-                {me.data.email ? `, ${me.data.email}` : ""}
+              <span className="truncate text-[12.5px] text-ink-3">
+                <span className="font-mono">{me.data.username}</span>
+                {me.data.email ? ` · ${me.data.email}` : ""}
+              </span>
+              <span className="text-[12px] text-ink-2">
+                {METHOD[me.data.auth_method] ?? me.data.auth_method}
               </span>
             </div>
-            <span className="text-[12.5px] text-ink-2">
-              {METHOD[me.data.auth_method] ?? me.data.auth_method}
-            </span>
             {oidc && status.data?.logout_url && (
               <a
                 href={status.data.logout_url}
-                className="ml-auto inline-flex h-7 items-center rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong"
+                className="inline-flex h-7 shrink-0 items-center rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong pointer-coarse:h-10"
               >
                 Sign out
               </a>
             )}
-          </>
+          </div>
         )}
-      </div>
+      </section>
 
       {me.data && <Members me={me.data.username} />}
 
       <section
         aria-labelledby="roles-title"
-        className="grid gap-3 px-3 py-3 md:px-4"
+        className="grid gap-3 px-3 py-3.5 md:px-4"
       >
         <h2 id="roles-title" className="text-[13px] font-semibold text-ink">
           How roles work
         </h2>
-        <dl className="grid max-w-3xl gap-1.5 text-[13px]">
+        <div className="grid max-w-4xl gap-2.5 sm:grid-cols-3">
           {ROLES.map((role) => (
             <div
               key={role.value}
-              className="grid grid-cols-[5rem_minmax(0,1fr)] gap-3"
+              className="grid content-start gap-1.5 rounded-[6px] border border-line bg-bg px-3 py-2.5"
             >
-              <dt className="font-medium text-ink">{role.label}</dt>
-              <dd className="text-ink-2">{ROLE_HELP[role.value]}</dd>
+              <div>
+                <Badge tone={role.value === "admin" ? "focus" : "neutral"}>
+                  {role.label}
+                </Badge>
+              </div>
+              <p className="text-[12.5px] leading-relaxed text-ink-2">
+                {ROLE_HELP[role.value]}
+              </p>
             </div>
           ))}
-        </dl>
+        </div>
         <p className="max-w-3xl text-[12.5px] leading-relaxed text-ink-3">
-          With Authelia or another OIDC provider, or a proxy that sends a
-          Remote-User header, people sign in with their own account and domusd
-          matches them to a member here by username or email. The first person
-          to sign in, and anyone listed in{" "}
+          With Authelia or another OIDC provider, or a proxy that sends a{" "}
+          <code className="font-mono text-[11.5px] text-ink-2">
+            Remote-User
+          </code>{" "}
+          header, people sign in with their own account and domusd matches them
+          to a member here by username or email. The first person to sign in,
+          and anyone listed in{" "}
           <code className="font-mono text-[11.5px] text-ink-2">
             DOMUSD_ADMIN_USERS
           </code>
