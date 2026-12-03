@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import {
+  AlignLeft,
   CircleAlert,
   FileCode2,
   FileText,
@@ -13,12 +14,8 @@ import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 
 import { CodeEditor } from "../components/code-editor";
-import { ReloadButton, RollbackButton } from "../components/config-actions";
-import {
-  ConfigDiff,
-  DiffLayoutToggle,
-  useDiffLayout,
-} from "../components/config-diff";
+import { ReloadButton } from "../components/config-actions";
+import { ConfigHistoryTab } from "../components/config-history-tab";
 import { errorMessage, type ConfigFileSummary } from "../lib/api";
 import {
   clearConfigJump,
@@ -33,20 +30,20 @@ import {
   formatBytes,
   groupConfigFiles,
 } from "../lib/config-files";
+import { formattableKind, formatConfigText } from "../lib/format";
 import { useSuggestCommitMessage, useWriteConfigFile } from "../lib/mutations";
 import {
   agentStatusQuery,
   authMeQuery,
   configFileQuery,
   configFilesQuery,
-  configHistoryQuery,
   healthQuery,
 } from "../lib/queries";
-import { formatRelative, formatTimestamp, useNow } from "../lib/time";
-import { Badge } from "../ui/badge";
+import { toast } from "../lib/toast";
 import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
+import { Input } from "../ui/input";
 import { Empty, ErrorState, Loading } from "../ui/state";
 import { TabBar, TabBarItem } from "../ui/tabs";
 import { switchConfigTab, type ConfigTab } from "./config-search";
@@ -85,10 +82,6 @@ function ReadOnlyBanner({ reason }: { reason: string }) {
     </div>
   );
 }
-
-/* ---------------------------------------------------------------------------
- * Files
- * ------------------------------------------------------------------------- */
 
 function FileTree({
   files,
@@ -194,15 +187,24 @@ function Editor({
   const suggest = useSuggestCommitMessage();
   const jump = useConfigJump(path);
   const [message, setMessage] = useState("");
+  const [formatting, setFormatting] = useState(false);
+  const [formatSync, setFormatSync] = useState<
+    { text: string; seq: number } | undefined
+  >(undefined);
+  const formatSeq = useRef(0);
+  const suggestGen = useRef(0);
+
   const agentEnabled = agent.data?.enabled === true;
   const content = file.data?.content;
   const text = draft ?? content ?? "";
   const dirty =
     draft !== undefined && content !== undefined && draft !== content;
-  const canSave = readOnly === null && dirty && !write.isPending;
+  const formattable = formattableKind(path) !== null;
+  const busy = write.isPending || formatting;
+  const canSave = readOnly === null && dirty && !busy;
+  const canFormat =
+    readOnly === null && formattable && content !== undefined && !busy;
   const canSuggest = dirty && agentEnabled && !suggest.isPending;
-
-  const suggestGen = useRef(0);
 
   const suggestMessage = () => {
     if (!canSuggest) {
@@ -221,15 +223,53 @@ function Editor({
     );
   };
 
-  const save = () => {
+  const formatBuffer = async () => {
+    if (!canFormat) {
+      return;
+    }
+    setFormatting(true);
+    try {
+      const outcome = await formatConfigText(path, text);
+      if (outcome.status === "formatted" && outcome.changed) {
+        const seq = ++formatSeq.current;
+        setFormatSync({ text: outcome.text, seq });
+        onDraft(path, outcome.text === content ? undefined : outcome.text);
+      } else if (outcome.status === "error") {
+        toast({
+          tone: "fault",
+          title: `Couldn't format ${baseName(path)}`,
+          body: outcome.message,
+        });
+      }
+    } finally {
+      setFormatting(false);
+    }
+  };
+
+  const save = async () => {
     if (!canSave) {
       return;
     }
     suggestGen.current++;
+    let toSave = text;
+    if (formattable) {
+      setFormatting(true);
+      try {
+        const outcome = await formatConfigText(path, text);
+        if (outcome.status === "formatted" && outcome.changed) {
+          toSave = outcome.text;
+          const seq = ++formatSeq.current;
+          setFormatSync({ text: toSave, seq });
+          onDraft(path, toSave === content ? undefined : toSave);
+        }
+      } finally {
+        setFormatting(false);
+      }
+    }
     write.mutate(
       {
         path,
-        content: text,
+        content: toSave,
         commit_message: message.trim() === "" ? null : message.trim(),
       },
       {
@@ -243,13 +283,13 @@ function Editor({
     );
   };
   const saveRef = useRef(save);
+  const formatRef = useRef(formatBuffer);
   useEffect(() => {
     saveRef.current = save;
+    formatRef.current = formatBuffer;
   });
 
   // Cmd/Ctrl+S anywhere on the Files tab saves, not only inside the editor.
-  // Skip events already handled by CodeMirror's Mod-s keymap, and ignore the
-  // shortcut while this tab is hidden behind History & Diffs.
   useEffect(() => {
     if (!active) {
       return;
@@ -261,7 +301,7 @@ function Editor({
         event.key.toLowerCase() === "s"
       ) {
         event.preventDefault();
-        saveRef.current();
+        void saveRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -296,18 +336,13 @@ function Editor({
             <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
               <label>
                 <span className="sr-only">Commit message</span>
-                <input
+                <Input
+                  size="sm"
+                  surface="bg"
                   value={message}
                   onChange={(event) => setMessage(event.target.value)}
-                  placeholder={
-                    agentEnabled
-                      ? "Auto-generated on save"
-                      : `chore(config): edit ${baseName(path)}`
-                  }
-                  className={cx(
-                    "h-7 w-full rounded-[5px] border border-line bg-bg px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-focus pointer-coarse:h-10",
-                    agentEnabled && "pr-8",
-                  )}
+                  placeholder={`chore(config): edit ${baseName(path)}`}
+                  className={cx(agentEnabled && "pr-8")}
                 />
               </label>
               {agentEnabled && (
@@ -315,11 +350,11 @@ function Editor({
                   type="button"
                   onClick={suggestMessage}
                   disabled={!canSuggest}
-                  aria-label="Suggest a commit message"
+                  aria-label="Generate commit message"
                   title={
                     dirty
-                      ? "Suggest a commit message from this change"
-                      : "Edit the file to get a suggested commit message"
+                      ? "Generate a commit message from this diff"
+                      : "Edit the file to generate a commit message"
                   }
                   className="absolute inset-y-0 right-0.5 my-auto flex size-6 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-accent disabled:pointer-events-none disabled:opacity-40 pointer-coarse:size-9"
                 >
@@ -333,6 +368,18 @@ function Editor({
                 </button>
               )}
             </div>
+            {formattable && (
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={!canFormat}
+                aria-label="Format file"
+                title="Format with dprint (Shift+Alt+F, also runs on save)"
+                onClick={() => void formatBuffer()}
+              >
+                <AlignLeft className="size-3.5" />
+              </Button>
+            )}
             {dirty && (
               <Button
                 variant="ghost"
@@ -352,8 +399,8 @@ function Editor({
             <Button
               variant="primary"
               disabled={!canSave}
-              onClick={save}
-              title="Validate, simulate the last 24 hours, commit and hot-reload (Cmd/Ctrl+S)"
+              onClick={() => void save()}
+              title="Format, validate, simulate the last 24 hours, commit and hot-reload (Cmd/Ctrl+S)"
             >
               <Save className="size-3.5" />
               {write.isPending ? "Checking" : "Save & reload"}
@@ -388,13 +435,15 @@ function Editor({
           path={path}
           value={text}
           syncValue={dirty ? undefined : content}
+          formatSync={formatSync}
           originalValue={content}
-          readOnly={readOnly !== null || write.isPending}
+          readOnly={readOnly !== null || busy}
           label={`Edit ${path}`}
           onChange={(next) =>
             onDraft(path, next === content ? undefined : next)
           }
-          onSave={save}
+          onSave={() => void saveRef.current()}
+          onFormat={() => void formatRef.current()}
           onJumpToLocation={onOpenLocation}
           jumpTo={jump}
           onJumped={(seq) => clearConfigJump(path, seq)}
@@ -480,130 +529,16 @@ function FilesTab({
   );
 }
 
-/* ---------------------------------------------------------------------------
- * History & diffs
- * ------------------------------------------------------------------------- */
-
-function HistoryTab({
-  commit,
-  readOnly,
-}: {
-  commit?: string;
-  readOnly: string | null;
-}) {
-  const navigate = route.useNavigate();
-  const history = useQuery(configHistoryQuery);
-  const now = useNow(30_000);
-  const [layout, setLayout] = useDiffLayout();
-  const commits = history.data?.commits ?? [];
-  const latest = commits[0];
-  const selected = commit ?? latest?.hash;
-
-  if (history.isPending) {
-    return <Loading rows={6} className="p-4" label="Loading history" />;
-  }
-  if (history.isError) {
-    return (
-      <div className="p-4">
-        <ErrorState
-          error={history.error}
-          title="Couldn't load configuration history"
-          onRetry={() => void history.refetch()}
-        />
-      </div>
-    );
-  }
-  if (commits.length === 0 || selected === undefined) {
-    return (
-      <Empty title="No history" className="px-4">
-        {history.data.mode === "readonly"
-          ? "Read-only configuration has no commit history."
-          : "Save a change to your configuration to see it here."}
-      </Empty>
-    );
-  }
-  return (
-    <div className="grid min-h-0 flex-1 lg:grid-cols-[320px_minmax(0,1fr)]">
-      <aside className="max-h-64 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
-        <ol className="grid gap-px p-2">
-          {commits.map((item, index) => {
-            const active = item.hash === selected;
-            return (
-              <li key={item.hash}>
-                <button
-                  type="button"
-                  aria-current={active ? "true" : undefined}
-                  onClick={() =>
-                    void navigate({
-                      search: (prev) => ({ ...prev, commit: item.hash }),
-                      replace: true,
-                    })
-                  }
-                  className={cx(
-                    "grid w-full gap-0.5 rounded-[5px] px-2 py-1.5 text-left",
-                    active ? "bg-subtle" : "hover:bg-subtle/60",
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={cx(
-                        "min-w-0 flex-1 truncate text-[13px]",
-                        active ? "font-medium text-ink" : "text-ink-2",
-                      )}
-                    >
-                      {item.message}
-                    </span>
-                    {index === 0 && <Badge tone="ok">Running</Badge>}
-                  </span>
-                  <span className="flex items-center gap-2 text-[11.5px] text-ink-3">
-                    <span className="font-mono">{item.hash.slice(0, 7)}</span>
-                    <span className="min-w-0 truncate">{item.author}</span>
-                    <time
-                      dateTime={item.timestamp}
-                      title={formatTimestamp(item.timestamp)}
-                      className="ml-auto shrink-0"
-                    >
-                      {formatRelative(item.timestamp, now)}
-                    </time>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </aside>
-      <section aria-label="Diff" className="min-w-0 overflow-y-auto bg-bg">
-        <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-1.5 md:px-4">
-          <DiffLayoutToggle value={layout} onChange={setLayout} />
-          <span className="ml-auto" />
-          {readOnly === null && (
-            <RollbackButton
-              disabled={latest === undefined}
-              title={`Revert "${latest?.message ?? "the latest commit"}" and reload`}
-            />
-          )}
-        </div>
-        <ConfigDiff hash={selected} layout={layout} className="p-3 md:p-4" />
-      </section>
-    </div>
-  );
-}
-
-/* ---------------------------------------------------------------------------
- * The page
- * ------------------------------------------------------------------------- */
-
 /**
- * The declarative configuration: edit TOML and Starlark with validation
- * and a 24-hour simulation on every save, and read each commit's diff.
+ * The declarative configuration: edit TOML and Starlark with dprint
+ * formatting, validation and a 24-hour simulation on every save, and read
+ * each commit's diff.
  */
 export function ConfigRoute() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const readOnly = useReadOnlyReason();
   const tab: ConfigTab = search.tab ?? "files";
-  // Drafts live outside the page, so they survive leaving Config and can
-  // be seeded from elsewhere (System → Discovery).
   const drafts = useConfigDrafts();
   const hasDrafts = Object.keys(drafts).length > 0;
 
@@ -652,7 +587,16 @@ export function ConfigRoute() {
         value="history"
         className="flex min-h-0 flex-1 flex-col outline-none data-[state=inactive]:hidden"
       >
-        <HistoryTab commit={search.commit} readOnly={readOnly} />
+        <ConfigHistoryTab
+          commit={search.commit}
+          readOnly={readOnly}
+          onSelectCommit={(hash) =>
+            void navigate({
+              search: (prev) => ({ ...prev, commit: hash }),
+              replace: true,
+            })
+          }
+        />
       </Tabs.Content>
     </Tabs.Root>
   );

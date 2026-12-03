@@ -22,6 +22,29 @@ const SIZES = {
 } as const;
 
 export type ButtonVariant = keyof typeof VARIANTS;
+export type ButtonSize = keyof typeof SIZES;
+
+/** Shared class recipe for both `<Button>` and button-styled `<Link>`s. */
+export function buttonStyles({
+  variant = "default",
+  size = "sm",
+  className,
+}: {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  className?: string;
+} = {}): string {
+  return cx(
+    "inline-flex shrink-0 items-center rounded-[5px] font-medium whitespace-nowrap select-none",
+    "transition-colors duration-100 disabled:pointer-events-none disabled:cursor-not-allowed",
+    variant === "primary"
+      ? "disabled:bg-subtle disabled:text-ink-3 disabled:shadow-[inset_0_0_0_1px_var(--border-strong)]"
+      : "disabled:opacity-50",
+    VARIANTS[variant],
+    SIZES[size],
+    className,
+  );
+}
 
 /** A button. `primary` is for the one main action in a view. */
 export function Button({
@@ -32,21 +55,12 @@ export function Button({
   ...props
 }: ComponentProps<"button"> & {
   variant?: ButtonVariant;
-  size?: keyof typeof SIZES;
+  size?: ButtonSize;
 }) {
   return (
     <button
       type={type}
-      className={cx(
-        "inline-flex shrink-0 items-center rounded-[5px] font-medium whitespace-nowrap select-none",
-        "transition-colors duration-100 disabled:pointer-events-none disabled:cursor-not-allowed",
-        variant === "primary"
-          ? "disabled:bg-subtle disabled:text-ink-3 disabled:shadow-[inset_0_0_0_1px_var(--border-strong)]"
-          : "disabled:opacity-50",
-        VARIANTS[variant],
-        SIZES[size],
-        className,
-      )}
+      className={buttonStyles({ variant, size, className })}
       {...props}
     />
   );

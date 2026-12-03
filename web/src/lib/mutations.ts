@@ -15,6 +15,7 @@ import {
   type AgentSessionDetail,
   type AgentSessionsResponse,
   type CommitMessageRequest,
+  type CreateApiKeyRequest,
   type CreateUserRequest,
   type DiscoveryDraftRequest,
   type LeasePriority,
@@ -614,5 +615,55 @@ export function useDeleteUser() {
       });
     },
     onSettled: invalidate,
+  });
+}
+
+export function useCreateApiKey() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateApiKeyRequest) =>
+      unwrap(api.POST("/api/v1/api-keys", { body })),
+    onSuccess: (created) => {
+      toast({
+        tone: "ok",
+        title: `Created API key “${created.key.name}”`,
+        body: "Copy the token now — it won't be shown again.",
+      });
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Couldn't create API key",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.apiKeys });
+    },
+  });
+}
+
+export function useRevokeApiKey() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; label: string }) =>
+      unwrap(
+        api.DELETE("/api/v1/api-keys/{id}", {
+          params: { path: { id: input.id } },
+        }),
+      ),
+    onSuccess: (_result, input) => {
+      toast({ tone: "ok", title: `Revoked “${input.label}”` });
+    },
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't revoke “${input.label}”`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.apiKeys });
+    },
   });
 }

@@ -229,6 +229,15 @@ importers:
       '@codemirror/view':
         specifier: ^6.44.2
         version: 6.44.2
+      '@dprint/buildifier':
+        specifier: ^0.3.0
+        version: 0.3.0
+      '@dprint/formatter':
+        specifier: ^0.6.0
+        version: 0.6.0
+      '@dprint/toml':
+        specifier: ^0.10.0
+        version: 0.10.0
       '@fontsource/ibm-plex-mono':
         specifier: ^5.3.0
         version: 5.3.0
@@ -357,6 +366,15 @@ packages:
 
   '@codemirror/view@6.44.2':
     resolution: {integrity: sha512-7yxTh7+iCbxIV9QCJAVlkYjWV/TCHD0zmLIaIR3NOb47YpCWwVUuFUnHwkRC3z+8cXNgeJzrCy4QtlR3fVt5kg==}
+
+  '@dprint/buildifier@0.3.0':
+    resolution: {integrity: sha512-15dP2NYxsSRAczekY/nE1TN9fAa1gYEeEqnB/17wRIFwgyRemWevdE6D9JqqYSlBfnEFKUFT93YaZPRY2mpE3w==}
+
+  '@dprint/formatter@0.6.0':
+    resolution: {integrity: sha512-otnYh2jmGWbekYkAd4xiF416lpdZwNCbhkDrLQcAanvvutp0PhTNSJrwJ4DKBEu6xtP36NUX70t9YQw3oC/ONg==}
+
+  '@dprint/toml@0.10.0':
+    resolution: {integrity: sha512-SpPR0PucvclZG1TpGuN0RdxLjcM+h56Eibif9G3ptaSYxtmEUdW1iP1Dex1LFo/yB9EPM3WoOZhl4gDHHZfDjA==}
 
   '@floating-ui/core@1.8.0':
     resolution: {integrity: sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==}
@@ -3353,6 +3371,12 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.5
       w3c-keyname: 2.2.8
+
+  '@dprint/buildifier@0.3.0': {}
+
+  '@dprint/formatter@0.6.0': {}
+
+  '@dprint/toml@0.10.0': {}
 
   '@floating-ui/core@1.8.0':
     dependencies:

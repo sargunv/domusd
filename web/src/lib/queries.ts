@@ -28,6 +28,7 @@ export const keys = {
   authMe: ["auth", "me"] as const,
   authStatus: ["auth", "status"] as const,
   users: ["users"] as const,
+  apiKeys: ["api-keys"] as const,
   matter: ["matter"] as const,
 };
 
@@ -222,6 +223,11 @@ export const authStatusQuery = queryOptions({
 export const usersQuery = queryOptions({
   queryKey: keys.users,
   queryFn: ({ signal }) => unwrap(api.GET("/api/v1/users", { signal })),
+});
+
+export const apiKeysQuery = queryOptions({
+  queryKey: keys.apiKeys,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/api-keys", { signal })),
 });
 
 export const matterQuery = queryOptions({

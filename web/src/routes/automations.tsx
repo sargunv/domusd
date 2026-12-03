@@ -18,6 +18,7 @@ import { automationConflict } from "../lib/devices";
 import { automationsQuery, entitiesQuery } from "../lib/queries";
 import { useTemperatureUnit } from "../lib/units";
 import { Badge } from "../ui/badge";
+import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { ErrorState, Loading } from "../ui/state";
 
@@ -34,8 +35,7 @@ const MODE = {
   },
 } as const;
 
-const linkButton =
-  "inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2.5 text-[13px] font-medium text-ink hover:border-line-strong hover:bg-subtle pointer-coarse:h-10";
+const linkButton = buttonStyles({ variant: "default" });
 
 function AutomationCard({
   automation,
@@ -173,7 +173,7 @@ function EmptyAutomations() {
           prompt:
             "Draft a new Starlark automation for my home in shadow mode. Ask me what it should do first.",
         }}
-        className="inline-flex h-8 items-center gap-2 rounded-[5px] bg-ink px-3 text-[13px] font-medium text-surface hover:bg-ink/85 pointer-coarse:h-10"
+        className={buttonStyles({ variant: "primary", size: "md" })}
       >
         <Sparkles className="size-3.5" />
         Draft an automation with Steward

@@ -38,7 +38,7 @@ export function Select({
           "inline-flex min-w-0 items-center justify-between rounded-[5px] disabled:opacity-50",
           variant === "quiet"
             ? "h-6 gap-1 px-1.5 text-[12px] text-ink-2 hover:bg-subtle hover:text-ink data-[state=open]:bg-subtle pointer-coarse:h-9"
-            : "h-7 gap-1.5 border border-line bg-surface px-2 text-[13px] hover:border-line-strong",
+            : "h-7 gap-1.5 border border-line bg-surface px-2 text-[13px] hover:border-line-strong pointer-coarse:h-10",
           className,
         )}
       >

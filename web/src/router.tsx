@@ -72,26 +72,6 @@ const deviceRoute = createRoute({
   },
 });
 
-const legacyEntitiesRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/entities",
-  beforeLoad: () => {
-    throw redirect({ to: "/devices", replace: true });
-  },
-});
-
-const legacyEntityRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/entities/$id",
-  beforeLoad: ({ params }) => {
-    throw redirect({
-      to: "/devices",
-      search: { device: params.id },
-      replace: true,
-    });
-  },
-});
-
 const automationsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/automations",
@@ -145,8 +125,6 @@ const routeTree = rootRoute.addChildren([
   deviceRoute,
   configRoute,
   systemRoute,
-  legacyEntitiesRoute,
-  legacyEntityRoute,
 ]);
 
 export function makeRouter(queryClient: QueryClient) {

@@ -327,11 +327,13 @@ export function CodeEditor({
   docKey,
   value,
   syncValue,
+  formatSync,
   originalValue,
   path,
   readOnly,
   onChange,
   onSave,
+  onFormat,
   onJumpToLocation,
   jumpTo,
   onJumped,
@@ -341,11 +343,14 @@ export function CodeEditor({
   docKey: string;
   value: string;
   syncValue?: string;
+  /** Applied to the editor (with undo history) when an explicit format runs. */
+  formatSync?: { text: string; seq: number };
   originalValue?: string;
   path: string;
   readOnly: boolean;
   onChange: (text: string) => void;
   onSave: () => void;
+  onFormat?: () => void;
   onJumpToLocation?: JumpToLocation;
   jumpTo?: EditorJump;
   /** Called once the editor has made a `jumpTo` jump. */
@@ -356,14 +361,27 @@ export function CodeEditor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const editable = useRef(new Compartment());
-  const handlers = useRef({ onChange, onSave, onJumpToLocation, onJumped });
+  const handlers = useRef({
+    onChange,
+    onSave,
+    onFormat,
+    onJumpToLocation,
+    onJumped,
+  });
   // What a new document starts from; later edits belong to the editor.
   const initial = useRef({ value, readOnly, originalValue });
   const lastJump = useRef<number | null>(null);
+  const lastFormatSeq = useRef<number | null>(null);
   const pendingJump = useRef(jumpTo);
   // Declared first, so these run before the effect that builds the view.
   useEffect(() => {
-    handlers.current = { onChange, onSave, onJumpToLocation, onJumped };
+    handlers.current = {
+      onChange,
+      onSave,
+      onFormat,
+      onJumpToLocation,
+      onJumped,
+    };
     pendingJump.current = jumpTo;
   });
   useEffect(() => {
@@ -400,6 +418,17 @@ export function CodeEditor({
               run: () => {
                 handlers.current.onSave();
                 return true;
+              },
+            },
+            {
+              key: "Shift-Alt-f",
+              preventDefault: true,
+              run: () => {
+                if (handlers.current.onFormat !== undefined) {
+                  handlers.current.onFormat();
+                  return true;
+                }
+                return false;
               },
             },
             indentWithTab,
@@ -442,6 +471,24 @@ export function CodeEditor({
       });
     }
   }, [syncValue]);
+
+  useEffect(() => {
+    const current = view.current;
+    if (
+      formatSync === undefined ||
+      current === null ||
+      lastFormatSeq.current === formatSync.seq
+    ) {
+      return;
+    }
+    lastFormatSeq.current = formatSync.seq;
+    const doc = current.state.doc.toString();
+    if (doc !== formatSync.text) {
+      current.dispatch({
+        changes: { from: 0, to: doc.length, insert: formatSync.text },
+      });
+    }
+  }, [formatSync]);
 
   useEffect(() => {
     if (originalValue === undefined) {

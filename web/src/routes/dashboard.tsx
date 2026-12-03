@@ -30,6 +30,7 @@ import {
 } from "../lib/home";
 import { useActivateScene } from "../lib/mutations";
 import { dashboardsQuery, driversQuery, entitiesQuery } from "../lib/queries";
+import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
 import { Segmented } from "../ui/segmented";
@@ -249,10 +250,7 @@ function NoDriversBanner() {
         <span className="font-medium text-ink">No drivers connected yet</span>
         {" — "}configure a bridge in System to see live readings.
       </p>
-      <Link
-        to="/system"
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong hover:bg-subtle pointer-coarse:h-10"
-      >
+      <Link to="/system" className={buttonStyles({ variant: "default" })}>
         Open System
         <ArrowRight className="size-3.5" />
       </Link>
@@ -278,10 +276,7 @@ function ShadowBanner() {
         <code className="font-mono text-[12px] text-ink">read_only</code>{" "}
         setting.
       </p>
-      <Link
-        to="/system"
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong hover:bg-subtle pointer-coarse:h-10"
-      >
+      <Link to="/system" className={buttonStyles({ variant: "default" })}>
         Drivers
         <ArrowRight className="size-3.5" />
       </Link>

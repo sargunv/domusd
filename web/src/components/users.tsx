@@ -7,11 +7,15 @@ import { useCreateUser, useDeleteUser, useUpdateUser } from "../lib/mutations";
 import { authMeQuery, authStatusQuery, usersQuery } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
+import { Button, buttonStyles } from "../ui/button";
+import { Card } from "../ui/card";
 import { cx } from "../ui/cx";
+import { Field } from "../ui/field";
+import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { Empty, ErrorState, Loading } from "../ui/state";
 import { Toggle } from "../ui/toggle";
+import { ApiKeysSection } from "./api-keys";
 import { Avatar, ROLE_LABEL } from "./shell";
 
 const ROLES: readonly { value: UserRole; label: string }[] = [
@@ -26,7 +30,7 @@ function isRole(value: string): value is UserRole {
 
 const ROLE_HELP: Record<UserRole, string> = {
   admin:
-    "Full control: manages people, reloads and rolls back configuration, plus everything members can do.",
+    "Full control: manages people, API keys, reloads and rolls back configuration, plus everything members can do.",
   member:
     "Controls devices, talks to Steward, and views drivers, discovery, config history and Matter.",
   guest:
@@ -37,11 +41,9 @@ const METHOD: Record<string, string> = {
   local: "No sign-in configured; everyone on this network is a local admin",
   oidc: "Signed in with single sign-on",
   proxy: "Signed in through your reverse proxy",
-  bearer: "Using an API token",
+  bearer: "Using the bootstrap API token",
+  api_key: "Using an API key",
 };
-
-const FIELD_INPUT =
-  "h-8 w-full min-w-0 rounded-[5px] border border-line bg-surface px-2.5 text-[13px] text-ink outline-none placeholder:text-ink-3 focus:border-focus pointer-coarse:h-10";
 
 function AddMemberForm({ onDone }: { onDone: () => void }) {
   const create = useCreateUser();
@@ -77,92 +79,72 @@ function AddMemberForm({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="px-3 pb-3.5 md:px-4">
-      <form
-        onSubmit={submit}
-        aria-label="Add a household member"
-        className="grid max-w-2xl gap-3 rounded-[8px] border border-line bg-bg p-3.5"
-      >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="grid gap-1">
-            <label
-              htmlFor="member-username"
-              className="text-[12px] font-medium text-ink-2"
+      <Card tone="bg" className="max-w-2xl p-3.5">
+        <form
+          onSubmit={submit}
+          aria-label="Add a household member"
+          className="grid gap-3"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Username" htmlFor="member-username">
+              <Input
+                id="member-username"
+                required
+                autoFocus
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                placeholder="e.g. alex"
+                autoComplete="off"
+              />
+            </Field>
+            <Field label="Display name" htmlFor="member-name">
+              <Input
+                id="member-name"
+                value={displayName}
+                onChange={(event) => setDisplayName(event.target.value)}
+                placeholder="Optional"
+                autoComplete="off"
+              />
+            </Field>
+            <Field label="Email" htmlFor="member-email">
+              <Input
+                id="member-email"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="Optional, to match single sign-on"
+                autoComplete="off"
+              />
+            </Field>
+            <Field label="Role">
+              <Select
+                label="Role"
+                showLabel={false}
+                value={role}
+                onValueChange={(next) => {
+                  if (isRole(next)) {
+                    setRole(next);
+                  }
+                }}
+                options={ROLES}
+                className="h-8 w-full"
+              />
+            </Field>
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <Button type="button" variant="ghost" onClick={onDone}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={create.isPending || username.trim() === ""}
             >
-              Username
-            </label>
-            <input
-              id="member-username"
-              required
-              autoFocus
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              placeholder="e.g. alex"
-              autoComplete="off"
-              className={FIELD_INPUT}
-            />
+              {create.isPending ? "Adding…" : "Add member"}
+            </Button>
           </div>
-          <div className="grid gap-1">
-            <label
-              htmlFor="member-name"
-              className="text-[12px] font-medium text-ink-2"
-            >
-              Display name
-            </label>
-            <input
-              id="member-name"
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-              placeholder="Optional"
-              autoComplete="off"
-              className={FIELD_INPUT}
-            />
-          </div>
-          <div className="grid gap-1">
-            <label
-              htmlFor="member-email"
-              className="text-[12px] font-medium text-ink-2"
-            >
-              Email
-            </label>
-            <input
-              id="member-email"
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="Optional, to match single sign-on"
-              autoComplete="off"
-              className={FIELD_INPUT}
-            />
-          </div>
-          <div className="grid gap-1">
-            <span className="text-[12px] font-medium text-ink-2">Role</span>
-            <Select
-              label="Role"
-              showLabel={false}
-              value={role}
-              onValueChange={(next) => {
-                if (isRole(next)) {
-                  setRole(next);
-                }
-              }}
-              options={ROLES}
-              className="h-8 w-full pointer-coarse:h-10"
-            />
-          </div>
-        </div>
-        <div className="flex items-center justify-end gap-2 pt-0.5">
-          <Button type="button" variant="ghost" onClick={onDone}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={create.isPending || username.trim() === ""}
-          >
-            {create.isPending ? "Adding…" : "Add member"}
-          </Button>
-        </div>
-      </form>
+        </form>
+      </Card>
     </div>
   );
 }
@@ -283,7 +265,7 @@ function MemberRow({
                 }
               }}
               options={ROLES}
-              className="w-28 pointer-coarse:h-10"
+              className="w-28"
             />
             <span className="inline-flex items-center gap-2">
               <Toggle
@@ -396,7 +378,7 @@ function Members({ me }: { me: string }) {
   );
 }
 
-/** Who's signed in, and the household members who may sign in. */
+/** Who's signed in, household members, and revocable API keys. */
 export function UsersPanel() {
   const me = useQuery(authMeQuery);
   const status = useQuery(authStatusQuery);
@@ -437,7 +419,7 @@ export function UsersPanel() {
             {oidc && status.data?.logout_url && (
               <a
                 href={status.data.logout_url}
-                className="inline-flex h-7 shrink-0 items-center rounded-[5px] border border-line px-2.5 text-[13px] font-medium text-ink hover:border-line-strong pointer-coarse:h-10"
+                className={buttonStyles({ variant: "default" })}
               >
                 Sign out
               </a>
@@ -447,6 +429,7 @@ export function UsersPanel() {
       </section>
 
       {me.data && <Members me={me.data.username} />}
+      {me.data?.role === "admin" && <ApiKeysSection />}
 
       <section
         aria-labelledby="roles-title"
@@ -457,9 +440,10 @@ export function UsersPanel() {
         </h2>
         <div className="grid max-w-4xl gap-2.5 sm:grid-cols-3">
           {ROLES.map((role) => (
-            <div
+            <Card
               key={role.value}
-              className="grid content-start gap-1.5 rounded-[6px] border border-line bg-bg px-3 py-2.5"
+              tone="bg"
+              className="grid content-start gap-1.5 rounded-[6px] px-3 py-2.5"
             >
               <div>
                 <Badge tone={role.value === "admin" ? "focus" : "neutral"}>
@@ -469,7 +453,7 @@ export function UsersPanel() {
               <p className="text-[12.5px] leading-relaxed text-ink-2">
                 {ROLE_HELP[role.value]}
               </p>
-            </div>
+            </Card>
           ))}
         </div>
         <p className="max-w-3xl text-[12.5px] leading-relaxed text-ink-3">
