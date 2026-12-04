@@ -25,6 +25,7 @@ export const keys = {
   agentModels: ["agent", "models"] as const,
   agentSessions: ["agent", "sessions"] as const,
   agentSession: (id: string) => ["agent", "sessions", id] as const,
+  agentProposal: (id: string) => ["agent", "proposals", id] as const,
   authMe: ["auth", "me"] as const,
   authStatus: ["auth", "status"] as const,
   users: ["users"] as const,
@@ -208,6 +209,18 @@ export const agentSessionQuery = (id: string) =>
     // The run streams over SSE; this is the backstop if the stream drops.
     refetchInterval: (query) =>
       query.state.data?.running === true ? RUNNING_POLL_MS : idlePoll(),
+  });
+
+export const agentProposalQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.agentProposal(id),
+    queryFn: ({ signal }) =>
+      unwrap(
+        api.GET("/api/v1/agent/proposals/{id}", {
+          params: { path: { id } },
+          signal,
+        }),
+      ),
   });
 
 export const authMeQuery = queryOptions({

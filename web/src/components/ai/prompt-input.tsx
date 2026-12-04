@@ -209,7 +209,7 @@ export function PromptInput({
         }}
         className="block max-h-56 min-h-10 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[15px] leading-6 text-ink placeholder:text-ink-3 focus:outline-none disabled:cursor-not-allowed disabled:text-ink-2"
       />
-      <div className="flex min-w-0 items-center gap-1 pt-0.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1 pt-0.5">
         {onAddFiles !== undefined && (
           <>
             <input
@@ -238,11 +238,13 @@ export function PromptInput({
             </Button>
           </>
         )}
-        <div className="flex min-w-0 items-center gap-0.5">{toolbar}</div>
-        <span className="flex-1" />
+        <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+          {toolbar}
+        </div>
         {running ? (
           <Button
             variant="danger"
+            className="ml-auto"
             onClick={onStop}
             disabled={stopping || onStop === undefined}
             aria-label="Stop the steward"
@@ -255,6 +257,7 @@ export function PromptInput({
           <Button
             type="submit"
             variant="primary"
+            className="ml-auto"
             disabled={!canSend}
             title="Send (Enter). Shift+Enter starts a new line."
           >

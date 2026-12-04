@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Cpu,
   FilePen,
+  FileSearch,
   FileText,
   FolderTree,
   Hand,
@@ -36,6 +37,11 @@ export type ToolCallView = {
 type ToolInfo = { running: string; done: string; icon: LucideIcon };
 
 const TOOLS: Record<string, ToolInfo> = {
+  query_entities: {
+    running: "Querying devices",
+    done: "Queried devices",
+    icon: Boxes,
+  },
   list_entities: {
     running: "Listing devices",
     done: "Listed devices",
@@ -51,25 +57,60 @@ const TOOLS: Record<string, ToolInfo> = {
     done: "Checked drivers",
     icon: Cpu,
   },
+  query_discovery: {
+    running: "Searching discovery inbox",
+    done: "Searched discovery inbox",
+    icon: Radar,
+  },
   list_discovery: {
     running: "Checking the discovery inbox",
     done: "Checked the discovery inbox",
     icon: Radar,
+  },
+  query_events: {
+    running: "Reading events and traces",
+    done: "Read events and traces",
+    icon: Activity,
   },
   list_events_and_traces: {
     running: "Reading events and traces",
     done: "Read events and traces",
     icon: Activity,
   },
+  list_files: {
+    running: "Listing config files",
+    done: "Listed config files",
+    icon: FolderTree,
+  },
   list_config_files: {
     running: "Listing config files",
     done: "Listed config files",
     icon: FolderTree,
   },
+  read_file: {
+    running: "Reading config file",
+    done: "Read config file",
+    icon: FileText,
+  },
   read_config_file: {
     running: "Reading a config file",
     done: "Read a config file",
     icon: FileText,
+  },
+  grep_files: {
+    running: "Searching config files",
+    done: "Searched config files",
+    icon: FileSearch,
+  },
+  edit_file: {
+    running: "Editing config file",
+    done: "Edited config file",
+    icon: FilePen,
+  },
+  write_file: {
+    running: "Writing config file",
+    done: "Wrote config file",
+    icon: FilePen,
   },
   write_config_file: {
     running: "Writing a config file",
@@ -108,9 +149,15 @@ function toolInfo(tool: string): ToolInfo {
  * `path=…  limit=5`. A lone string shows bare; a lone number or flag keeps its
  * name, since `50` alone says nothing.
  */
+const HIDDEN_GIST_KEYS = new Set(["old_text", "new_text", "content"]);
+
 export function argumentGist(args: Record<string, unknown>): string {
   const entries = Object.entries(args).filter(
-    ([, value]) => value !== null && value !== undefined && value !== "",
+    ([key, value]) =>
+      !HIDDEN_GIST_KEYS.has(key) &&
+      value !== null &&
+      value !== undefined &&
+      value !== "",
   );
   const show = (value: unknown) =>
     typeof value === "string" ? value : JSON.stringify(value);

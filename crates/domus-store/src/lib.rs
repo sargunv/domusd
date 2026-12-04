@@ -17,8 +17,8 @@ use uuid::Uuid;
 pub use api_keys::{API_KEY_PREFIX, ct_eq};
 pub use models::{
     AgentAttachment, AgentMessagePart, AgentMessageRecord, AgentSessionDetail, AgentSessionSummary,
-    AgentToolCallRecord, ApiKeyRecord, CreatedApiKey, MetricPoint, SecretRecord, ToolPartStatus,
-    UserRecord, UserRole,
+    AgentToolCallRecord, ApiKeyRecord, ConfigProposalRecord, ConfigProposalStatus, CreatedApiKey,
+    MetricPoint, SecretRecord, ToolPartStatus, UserRecord, UserRole,
 };
 
 #[derive(Debug, Error)]
@@ -395,5 +395,62 @@ mod tests {
                 .unwrap()
         );
         assert!(store.list_secrets().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn config_proposal_lifecycle() {
+        let store = Store::open_in_memory().await.unwrap();
+        let created = store
+            .create_config_proposal(
+                "topology/home.toml",
+                "feat(topology): add oven light",
+                "old",
+                "new",
+                "abc123",
+                12,
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status, ConfigProposalStatus::Pending);
+        assert_eq!(created.commit_hash, None);
+
+        let fetched = store
+            .get_config_proposal(created.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.new_content, "new");
+        assert_eq!(fetched.simulation_actions, 12);
+
+        let (applied, changed) = store
+            .mark_config_proposal_applied(created.id, Some("deadbee"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(changed);
+        assert_eq!(applied.status, ConfigProposalStatus::Applied);
+        assert_eq!(applied.commit_hash.as_deref(), Some("deadbee"));
+        assert!(applied.resolved_at.is_some());
+
+        // Dismissing an already-applied proposal is a no-op with changed=false.
+        let (still_applied, changed_dismiss) = store
+            .mark_config_proposal_dismissed(created.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!changed_dismiss);
+        assert_eq!(still_applied.status, ConfigProposalStatus::Applied);
+
+        let created2 = store
+            .create_config_proposal("topology/home.toml", "test", "a", "b", "sha", 0)
+            .await
+            .unwrap();
+        let (dismissed, changed2) = store
+            .mark_config_proposal_dismissed(created2.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(changed2);
+        assert_eq!(dismissed.status, ConfigProposalStatus::Dismissed);
     }
 }

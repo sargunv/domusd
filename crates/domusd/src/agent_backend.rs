@@ -6,17 +6,327 @@ use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use domus_agent::{
     AgentAutonomy, BoxFuture, KernelBackend, RollbackOutcome, WriteConfigOutcome,
-    validate_declarative_rel_path,
+    apply_surgical_edit, unified_diff, validate_declarative_rel_path,
 };
 use domus_core::{
     DiscoveredDevice, DomusConfig, DriverHealth, EntityView, ExplainReport, GitMode, KernelEvent,
     LeasePriority, TraceSpan, TraitValue,
 };
 use domus_starlark::{ScriptEngine, simulate};
+use domus_store::{ConfigProposalRecord, ConfigProposalStatus};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::config_git::{commit_whitelisted_path, rollback_latest_commit};
 use crate::runtime::KernelRuntime;
+
+pub fn sha256_hex(content: &str) -> String {
+    let digest = Sha256::digest(content.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Reads an optional file, treating only `NotFound` as empty content and
+/// propagating permission/UTF-8/other I/O errors.
+fn read_file_or_empty(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+impl KernelRuntime {
+    pub fn proposal_base_matches(&self, proposal: &ConfigProposalRecord) -> bool {
+        let Ok(safe) = validate_declarative_rel_path(&proposal.path) else {
+            return false;
+        };
+        let Ok(full) = resolve_safe_config_path(&self.config_dir, &safe) else {
+            return false;
+        };
+        let Ok(current) = read_file_or_empty(&full) else {
+            return false;
+        };
+        sha256_hex(&current) == proposal.base_sha256
+    }
+
+    pub async fn dismiss_config_proposal(
+        &self,
+        proposal_id: Uuid,
+    ) -> Result<ConfigProposalRecord, ProposalApplyError> {
+        let _mutation_guard = self.config_mutation_lock.lock().await;
+        let proposal = self
+            .store
+            .get_config_proposal(proposal_id)
+            .await
+            .map_err(|e| ProposalApplyError::Internal(e.to_string()))?
+            .ok_or(ProposalApplyError::NotFound)?;
+        if proposal.status != ConfigProposalStatus::Pending {
+            return Err(ProposalApplyError::Conflict(format!(
+                "proposal is already {}",
+                proposal.status.as_str()
+            )));
+        }
+        let (updated, changed) = self
+            .store
+            .mark_config_proposal_dismissed(proposal_id)
+            .await
+            .map_err(|e| ProposalApplyError::Internal(e.to_string()))?
+            .ok_or(ProposalApplyError::NotFound)?;
+        if !changed {
+            return Err(ProposalApplyError::Conflict(format!(
+                "proposal is already {}",
+                updated.status.as_str()
+            )));
+        }
+        Ok(updated)
+    }
+
+    pub async fn apply_config_proposal(
+        &self,
+        proposal_id: Uuid,
+    ) -> Result<(ConfigProposalRecord, WriteConfigOutcome), ProposalApplyError> {
+        let _mutation_guard = self.config_mutation_lock.lock().await;
+        let git_mode = {
+            let st = self.state.read().await;
+            st.config.git_mode
+        };
+        if git_mode == GitMode::Readonly {
+            return Err(ProposalApplyError::Conflict(
+                "configuration is mounted read-only; proposals cannot be applied".to_string(),
+            ));
+        }
+
+        let proposal = self
+            .store
+            .get_config_proposal(proposal_id)
+            .await
+            .map_err(|e| ProposalApplyError::Internal(e.to_string()))?
+            .ok_or(ProposalApplyError::NotFound)?;
+        if proposal.status != ConfigProposalStatus::Pending {
+            return Err(ProposalApplyError::Conflict(format!(
+                "proposal is already {}",
+                proposal.status.as_str()
+            )));
+        }
+        let safe = validate_declarative_rel_path(&proposal.path)
+            .map_err(|e| ProposalApplyError::BadRequest(e.to_string()))?;
+        let live_target = resolve_safe_config_path(&self.config_dir, &safe)
+            .map_err(|e| ProposalApplyError::BadRequest(e.to_string()))?;
+        let current = read_file_or_empty(&live_target)
+            .map_err(|e| ProposalApplyError::Internal(e.to_string()))?;
+        if sha256_hex(&current) != proposal.base_sha256 {
+            return Err(ProposalApplyError::Conflict(format!(
+                "{} changed on disk since this proposal was created; open in Config to review and merge.",
+                proposal.path
+            )));
+        }
+
+        let outcome = self
+            .write_config_file_locked(
+                proposal.path.clone(),
+                proposal.new_content.clone(),
+                proposal.commit_message.clone(),
+                AgentAutonomy::Direct,
+            )
+            .await
+            .map_err(|e| ProposalApplyError::BadRequest(e.to_string()))?;
+        if !outcome.applied {
+            return Err(ProposalApplyError::Conflict(outcome.summary));
+        }
+        let (updated, changed) = self
+            .store
+            .mark_config_proposal_applied(proposal_id, outcome.commit_hash.as_deref())
+            .await
+            .map_err(|e| ProposalApplyError::Internal(e.to_string()))?
+            .ok_or(ProposalApplyError::NotFound)?;
+        if !changed {
+            return Err(ProposalApplyError::Conflict(format!(
+                "proposal transitioned to {} concurrently",
+                updated.status.as_str()
+            )));
+        }
+        Ok((updated, outcome))
+    }
+
+    async fn write_config_file_locked(
+        &self,
+        rel_path: String,
+        content: String,
+        commit_message: String,
+        autonomy: AgentAutonomy,
+    ) -> Result<WriteConfigOutcome> {
+        let safe = validate_declarative_rel_path(&rel_path)?;
+
+        // Verify target path does not traverse any symlinks even before staging.
+        let live_target = resolve_safe_config_path(&self.config_dir, &safe)?;
+        let old_content = read_file_or_empty(&live_target)?;
+        if autonomy == AgentAutonomy::Propose && old_content == content {
+            anyhow::bail!("{rel_path} already matches the proposed content; no changes to apply");
+        }
+        let diff_str = unified_diff(&rel_path, &old_content, &content, 2000);
+
+        let git_mode = {
+            let st = self.state.read().await;
+            st.config.git_mode
+        };
+
+        // Stage a full copy of the declarative config dir into a temp
+        // directory to validate TOML + Starlark + replay simulation BEFORE
+        // touching live files.
+        let stage_dir = std::env::temp_dir().join(format!("domusd-stage-{}", Uuid::now_v7()));
+        copy_declarative_tree(&self.config_dir, &stage_dir)?;
+        let staged_target = stage_dir.join(&safe);
+        if let Some(parent) = staged_target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&staged_target, &content)?;
+
+        let recent_events = match self
+            .store
+            .replay_events(Some(Utc::now() - Duration::hours(24)), None)
+            .await
+        {
+            Ok(ev) => ev,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(
+                    anyhow::Error::from(err).context("loading 24h replay events for simulation")
+                );
+            }
+        };
+
+        let stage_dir_for_eval = stage_dir.clone();
+        let validation_res = tokio::task::spawn_blocking(move || {
+            let now = Utc::now();
+            let cfg = DomusConfig::load_dir(&stage_dir_for_eval)?;
+            ScriptEngine::validate_config(&cfg, now)?;
+            let start = now - Duration::hours(24);
+            let ticks: Vec<_> = (0..=24).map(|h| start + Duration::hours(h)).collect();
+            let sim = simulate(&cfg, &recent_events, &ticks);
+            Ok::<_, anyhow::Error>(sim)
+        })
+        .await?;
+
+        let _ = fs::remove_dir_all(&stage_dir);
+        let sim = validation_res?;
+        if !sim.errors.is_empty() {
+            anyhow::bail!("simulation produced script errors: {:?}", sim.errors);
+        }
+
+        if autonomy == AgentAutonomy::Propose {
+            let base_sha = sha256_hex(&old_content);
+            let proposal = self
+                .store
+                .create_config_proposal(
+                    &rel_path,
+                    &commit_message,
+                    &old_content,
+                    &content,
+                    &base_sha,
+                    sim.actions.len() as i64,
+                )
+                .await?;
+            let summary = if git_mode == GitMode::Readonly {
+                format!(
+                    "Validated & simulated cleanly ({} actions over 24h); config is mounted read-only.",
+                    sim.actions.len()
+                )
+            } else {
+                format!(
+                    "Validated & simulated cleanly ({} actions over 24h); ready for approval.",
+                    sim.actions.len()
+                )
+            };
+            return Ok(WriteConfigOutcome {
+                applied: false,
+                proposal_id: Some(proposal.id),
+                path: rel_path,
+                commit_message: Some(commit_message),
+                commit_hash: None,
+                simulation_actions: sim.actions.len(),
+                simulation_errors: sim.errors,
+                summary,
+                diff: (!diff_str.is_empty()).then_some(diff_str),
+                proposed_content: None,
+            });
+        }
+
+        if git_mode == GitMode::Readonly {
+            return Ok(WriteConfigOutcome {
+                applied: false,
+                proposal_id: None,
+                path: rel_path,
+                commit_message: Some(commit_message),
+                commit_hash: None,
+                simulation_actions: sim.actions.len(),
+                simulation_errors: sim.errors,
+                summary: format!(
+                    "Validated & simulated cleanly ({} actions over 24h); not written because configuration is mounted read-only.",
+                    sim.actions.len()
+                ),
+                diff: (!diff_str.is_empty()).then_some(diff_str),
+                proposed_content: Some(content),
+            });
+        }
+
+        if let Some(parent) = live_target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Re-verify after ensuring parent directory exists.
+        let live_target = resolve_safe_config_path(&self.config_dir, &safe)?;
+        let prev_content = fs::read(&live_target).ok();
+        fs::write(&live_target, &content)?;
+
+        let apply_res: Result<Option<String>> = async {
+            let commit_hash =
+                commit_whitelisted_path(&self.config_dir, git_mode, &rel_path, &commit_message)?;
+            self.reload_config_locked().await?;
+            Ok(commit_hash)
+        }
+        .await;
+
+        let commit_hash = match apply_res {
+            Ok(hash) => hash,
+            Err(err) => {
+                // Restore previous on-disk state so disk and runtime stay in sync.
+                if let Some(prev) = prev_content {
+                    let _ = fs::write(&live_target, prev);
+                } else {
+                    let _ = fs::remove_file(&live_target);
+                }
+                return Err(err);
+            }
+        };
+
+        Ok(WriteConfigOutcome {
+            applied: true,
+            proposal_id: None,
+            path: rel_path,
+            commit_message: Some(commit_message),
+            commit_hash,
+            simulation_actions: sim.actions.len(),
+            simulation_errors: sim.errors,
+            summary: format!(
+                "Validated, simulated ({} actions over 24h), committed, and hot-reloaded.",
+                sim.actions.len()
+            ),
+            diff: (!diff_str.is_empty()).then_some(diff_str),
+            proposed_content: None,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum ProposalApplyError {
+    NotFound,
+    BadRequest(String),
+    Conflict(String),
+    Internal(String),
+}
 
 impl KernelBackend for KernelRuntime {
     fn list_entities(&self) -> BoxFuture<'_, (Vec<EntityView>, BTreeMap<String, String>)> {
@@ -115,119 +425,29 @@ impl KernelBackend for KernelRuntime {
         autonomy: AgentAutonomy,
     ) -> BoxFuture<'_, Result<WriteConfigOutcome>> {
         Box::pin(async move {
+            let _mutation_guard = self.config_mutation_lock.lock().await;
+            self.write_config_file_locked(rel_path, content, commit_message, autonomy)
+                .await
+        })
+    }
+
+    fn edit_config_file(
+        &self,
+        rel_path: String,
+        old_text: String,
+        new_text: String,
+        commit_message: String,
+        autonomy: AgentAutonomy,
+    ) -> BoxFuture<'_, Result<WriteConfigOutcome>> {
+        Box::pin(async move {
             let safe = validate_declarative_rel_path(&rel_path)?;
             let _mutation_guard = self.config_mutation_lock.lock().await;
-
-            // Verify target path does not traverse any symlinks even before staging.
             let live_target = resolve_safe_config_path(&self.config_dir, &safe)?;
-
-            let git_mode = {
-                let st = self.state.read().await;
-                st.config.git_mode
-            };
-
-            // Stage a full copy of the declarative config dir into a temp
-            // directory to validate TOML + Starlark + replay simulation BEFORE
-            // touching live files.
-            let stage_dir = std::env::temp_dir().join(format!("domusd-stage-{}", Uuid::now_v7()));
-            copy_declarative_tree(&self.config_dir, &stage_dir)?;
-            let staged_target = stage_dir.join(&safe);
-            if let Some(parent) = staged_target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&staged_target, &content)?;
-
-            let recent_events = match self
-                .store
-                .replay_events(Some(Utc::now() - Duration::hours(24)), None)
+            let current =
+                fs::read_to_string(&live_target).with_context(|| format!("reading {rel_path}"))?;
+            let updated = apply_surgical_edit(&current, &old_text, &new_text)?;
+            self.write_config_file_locked(rel_path, updated, commit_message, autonomy)
                 .await
-            {
-                Ok(ev) => ev,
-                Err(err) => {
-                    let _ = fs::remove_dir_all(&stage_dir);
-                    return Err(anyhow::Error::from(err)
-                        .context("loading 24h replay events for simulation"));
-                }
-            };
-
-            let stage_dir_for_eval = stage_dir.clone();
-            let validation_res = tokio::task::spawn_blocking(move || {
-                let now = Utc::now();
-                let cfg = DomusConfig::load_dir(&stage_dir_for_eval)?;
-                ScriptEngine::validate_config(&cfg, now)?;
-                let start = now - Duration::hours(24);
-                let ticks: Vec<_> = (0..=24).map(|h| start + Duration::hours(h)).collect();
-                let sim = simulate(&cfg, &recent_events, &ticks);
-                Ok::<_, anyhow::Error>(sim)
-            })
-            .await?;
-
-            let _ = fs::remove_dir_all(&stage_dir);
-            let sim = validation_res?;
-            if !sim.errors.is_empty() {
-                anyhow::bail!("simulation produced script errors: {:?}", sim.errors);
-            }
-
-            if autonomy == AgentAutonomy::Propose || git_mode == GitMode::Readonly {
-                return Ok(WriteConfigOutcome {
-                    applied: false,
-                    path: rel_path,
-                    commit_hash: None,
-                    simulation_actions: sim.actions.len(),
-                    simulation_errors: sim.errors,
-                    summary: format!(
-                        "Validated & simulated cleanly ({} actions over 24h); not written because autonomy={autonomy:?}, git_mode={git_mode:?}.",
-                        sim.actions.len()
-                    ),
-                    proposed_content: Some(content),
-                });
-            }
-
-            if let Some(parent) = live_target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            // Re-verify after ensuring parent directory exists.
-            let live_target = resolve_safe_config_path(&self.config_dir, &safe)?;
-            let prev_content = fs::read(&live_target).ok();
-            fs::write(&live_target, &content)?;
-
-            let apply_res: Result<Option<String>> = async {
-                let commit_hash = commit_whitelisted_path(
-                    &self.config_dir,
-                    git_mode,
-                    &rel_path,
-                    &commit_message,
-                )?;
-                self.reload_config_locked().await?;
-                Ok(commit_hash)
-            }
-            .await;
-
-            let commit_hash = match apply_res {
-                Ok(hash) => hash,
-                Err(err) => {
-                    // Restore previous on-disk state so disk and runtime stay in sync.
-                    if let Some(prev) = prev_content {
-                        let _ = fs::write(&live_target, prev);
-                    } else {
-                        let _ = fs::remove_file(&live_target);
-                    }
-                    return Err(err);
-                }
-            };
-
-            Ok(WriteConfigOutcome {
-                applied: true,
-                path: rel_path,
-                commit_hash,
-                simulation_actions: sim.actions.len(),
-                simulation_errors: sim.errors,
-                summary: format!(
-                    "Validated, simulated ({} actions over 24h), committed, and hot-reloaded.",
-                    sim.actions.len()
-                ),
-                proposed_content: None,
-            })
         })
     }
 
@@ -278,6 +498,20 @@ impl KernelBackend for KernelRuntime {
                 message,
                 head_commit,
             })
+        })
+    }
+
+    fn get_proposal_status(
+        &self,
+        id: Uuid,
+    ) -> BoxFuture<'_, Option<(ConfigProposalStatus, Option<String>)>> {
+        Box::pin(async move {
+            self.store
+                .get_config_proposal(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|p| (p.status, p.commit_hash))
         })
     }
 }

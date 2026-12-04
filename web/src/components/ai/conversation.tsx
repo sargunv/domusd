@@ -39,7 +39,7 @@ export function ConversationContent({
   return (
     <StickToBottom.Content
       className={cx(
-        "mx-auto flex w-full max-w-[640px] flex-col gap-7 px-4 pt-6 pb-10 sm:px-0",
+        "mx-auto flex w-full max-w-[720px] flex-col gap-7 px-4 pt-6 pb-10 sm:px-0",
         className,
       )}
       scrollClassName="fade-under-header overscroll-contain [scrollbar-gutter:stable] sm:px-6"

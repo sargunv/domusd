@@ -11,6 +11,7 @@ import {
   unwrap,
   type AcquireLeaseRequest,
   type AgentAttachment,
+  type AgentAutonomy,
   type AgentRunAcceptedResponse,
   type AgentSessionDetail,
   type AgentSessionsResponse,
@@ -452,6 +453,8 @@ export type SendAgentMessageInput = {
   model?: string | null;
   /** "low", "medium" or "high"; leave out to let the model decide. */
   reasoningEffort?: string | null;
+  /** "propose" (review before applying) or "direct" (apply immediately). */
+  autonomy?: AgentAutonomy | null;
   attachments?: AgentAttachment[];
   /** Called as soon as a new session exists, before the run starts. */
   onSession?: (sessionId: string) => void;
@@ -488,6 +491,9 @@ export function useSendAgentMessage() {
       if (input.reasoningEffort) {
         body.reasoning_effort = input.reasoningEffort;
       }
+      if (input.autonomy) {
+        body.autonomy = input.autonomy;
+      }
       if (input.attachments !== undefined && input.attachments.length > 0) {
         body.attachments = input.attachments;
       }
@@ -513,6 +519,47 @@ export function useSendAgentMessage() {
         title: "Couldn't reach the agent",
         body: errorMessage(error),
       });
+    },
+  });
+}
+
+/** Applies a pending Steward config proposal and reloads the kernel. */
+export function useApplyAgentProposal() {
+  const queryClient = useQueryClient();
+  const invalidateAll = useInvalidateAll();
+  return useMutation({
+    mutationFn: (id: string) =>
+      unwrap(
+        api.POST("/api/v1/agent/proposals/{id}/apply", {
+          params: { path: { id } },
+        }),
+      ),
+    onSuccess: (data, id) => {
+      queryClient.setQueryData(keys.agentProposal(id), data.proposal);
+      void invalidateAll();
+    },
+    onError: (_err, id) => {
+      void queryClient.invalidateQueries({ queryKey: keys.agentProposal(id) });
+    },
+  });
+}
+
+/** Dismisses a pending Steward config proposal without applying it. */
+export function useDismissAgentProposal() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      unwrap(
+        api.POST("/api/v1/agent/proposals/{id}/dismiss", {
+          params: { path: { id } },
+        }),
+      ),
+    onSuccess: (proposal, id) => {
+      queryClient.setQueryData(keys.agentProposal(id), proposal);
+      void queryClient.invalidateQueries({ queryKey: ["agent", "proposals"] });
+    },
+    onError: (_err, id) => {
+      void queryClient.invalidateQueries({ queryKey: keys.agentProposal(id) });
     },
   });
 }

@@ -23,7 +23,7 @@ export function adoptPrompt(device: DiscoveredDevice, room?: string): string {
   }
   lines.push(
     "",
-    "Pick a clear entity id and name, add it to the right topology file, and show me the diff before saving.",
+    "Pick a clear entity id and name, and add it to the right topology file.",
   );
   return lines.join("\n");
 }

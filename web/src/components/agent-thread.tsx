@@ -1,3 +1,5 @@
+import { lazy, Suspense } from "react";
+
 import {
   messageParts,
   runPhase,
@@ -6,8 +8,10 @@ import {
 } from "../lib/agent-stream";
 import type { AgentMessage } from "../lib/api";
 import { attachmentUrl } from "../lib/attachments";
+import { configEditFromToolCall } from "../lib/config-changes";
 import { useSmoothedText } from "../lib/smooth-text";
 import { useNow } from "../lib/time";
+import { Loading } from "../ui/state";
 import {
   Message,
   MessageMeta,
@@ -17,6 +21,12 @@ import {
 import { Reasoning } from "./ai/reasoning";
 import { Shimmer } from "./ai/shimmer";
 import { Tool, ToolGroup, type ToolCallView } from "./ai/tool";
+
+const ConfigEditCard = lazy(() =>
+  import("./ai/config-edit-card").then((module) => ({
+    default: module.ConfigEditCard,
+  })),
+);
 
 const AGENT_NAME = "Steward";
 
@@ -118,17 +128,42 @@ function Segments({
         );
       }
       case "tools": {
-        // One call needs no group around it.
+        const edits = segment.calls.flatMap((call) => {
+          const data = configEditFromToolCall(call);
+          return data === null ? [] : [{ key: call.id, data }];
+        });
         const [only] = segment.calls;
-        if (segment.calls.length === 1 && only !== undefined) {
-          return <Tool key={segment.key} call={only} standalone />;
+        if (edits.length === 0) {
+          if (segment.calls.length === 1 && only !== undefined) {
+            return <Tool key={segment.key} call={only} standalone />;
+          }
+          return (
+            <ToolGroup
+              key={segment.key}
+              calls={segment.calls}
+              live={live && segment.last}
+            />
+          );
         }
+        const toolBlock =
+          segment.calls.length === 1 && only !== undefined ? (
+            <Tool call={only} standalone />
+          ) : (
+            <ToolGroup calls={segment.calls} live={live && segment.last} />
+          );
         return (
-          <ToolGroup
-            key={segment.key}
-            calls={segment.calls}
-            live={live && segment.last}
-          />
+          <div key={segment.key} className="grid min-w-0 gap-2.5">
+            {toolBlock}
+            <Suspense
+              fallback={
+                <Loading rows={3} className="p-2" label="Loading diff" />
+              }
+            >
+              {edits.map((edit) => (
+                <ConfigEditCard key={edit.key} data={edit.data} />
+              ))}
+            </Suspense>
+          </div>
         );
       }
       case "text": {

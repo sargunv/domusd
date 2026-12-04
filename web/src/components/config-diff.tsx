@@ -146,7 +146,7 @@ function diffInput(hash: string, file: ConfigDiffFile): DiffFileInput | null {
   };
 }
 
-function FileChange({
+export function FileChange({
   hash,
   file,
   layout,

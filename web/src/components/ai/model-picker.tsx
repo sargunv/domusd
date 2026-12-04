@@ -1,12 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { agentModelsQuery } from "../../lib/queries";
+import type { AgentAutonomy } from "../../lib/api";
+import {
+  agentModelsQuery,
+  agentStatusQuery,
+  authMeQuery,
+} from "../../lib/queries";
 import { readString, writeString } from "../../lib/storage";
 import { Select } from "../../ui/select";
 
 const MODEL_KEY = "domusd:steward:model";
 const EFFORT_KEY = "domusd:steward:effort";
+const AUTONOMY_KEY = "domusd:steward:autonomy";
 
 export const AUTO_EFFORT = "auto";
 
@@ -22,16 +28,21 @@ function effortLabel(level: string): string {
 }
 
 /**
- * The model and reasoning effort the steward should use, remembered in this
- * browser. `model` is null until the kernel lists its models, or when it has
- * none to offer; the kernel then uses its default. `effort` is "auto" unless
- * the person picked a level.
+ * The model, reasoning effort, and edit mode the steward should use,
+ * remembered in this browser. Edit mode defaults to `"propose"` (review before
+ * applying) and can be toggled to `"direct"` when both the kernel and the
+ * user's role allow direct writes.
  */
 export function useStewardModel() {
   const models = useQuery(agentModelsQuery);
+  const status = useQuery(agentStatusQuery);
+  const me = useQuery(authMeQuery);
   const [stored, setStored] = useState(() => readString(MODEL_KEY));
   const [effort, setEffortState] = useState(
     () => readString(EFFORT_KEY) ?? AUTO_EFFORT,
+  );
+  const [storedAutonomy, setStoredAutonomy] = useState<AgentAutonomy>(() =>
+    readString(AUTONOMY_KEY) === "direct" ? "direct" : "propose",
   );
 
   const list = models.data?.models ?? [];
@@ -39,17 +50,24 @@ export function useStewardModel() {
   const model = stored !== null && list.includes(stored) ? stored : fallback;
   const levels = [AUTO_EFFORT, ...(models.data?.effort_levels ?? [])];
   const level = levels.includes(effort) ? effort : AUTO_EFFORT;
+  const canDirect =
+    status.data?.autonomy === "direct" && me.data?.role === "admin";
+  const autonomy: AgentAutonomy = canDirect ? storedAutonomy : "propose";
 
   useEffect(() => writeString(MODEL_KEY, stored), [stored]);
   useEffect(() => writeString(EFFORT_KEY, effort), [effort]);
+  useEffect(() => writeString(AUTONOMY_KEY, storedAutonomy), [storedAutonomy]);
 
   return {
     model,
     models: list,
     effort: level,
     levels,
+    autonomy,
+    canDirect,
     setModel: setStored,
     setEffort: setEffortState,
+    setAutonomy: setStoredAutonomy,
     /** The effort to send: null leaves it to the model. */
     reasoningEffort: level === AUTO_EFFORT ? null : level,
   };
@@ -57,7 +75,7 @@ export function useStewardModel() {
 
 export type StewardModel = ReturnType<typeof useStewardModel>;
 
-/** Compact model and effort selectors for the composer's footer. */
+/** Compact model, effort, and edit-mode selectors for the composer's footer. */
 export function ModelPicker({
   value,
   disabled = false,
@@ -79,7 +97,7 @@ export function ModelPicker({
             label: model,
           }))}
           disabled={disabled}
-          className="max-w-40 sm:max-w-56"
+          className="max-w-44 sm:max-w-60"
         />
       )}
       {value.levels.length > 1 && (
@@ -95,6 +113,32 @@ export function ModelPicker({
           disabled={disabled}
           className="shrink-0"
         />
+      )}
+      {value.canDirect ? (
+        <Select
+          label="Edits"
+          showLabel={false}
+          variant="quiet"
+          value={value.autonomy}
+          onValueChange={(next) => {
+            if (next === "propose" || next === "direct") {
+              value.setAutonomy(next);
+            }
+          }}
+          options={[
+            { value: "propose", label: "Review edits" },
+            { value: "direct", label: "Apply directly" },
+          ]}
+          disabled={disabled}
+          className="shrink-0"
+        />
+      ) : (
+        <span
+          className="shrink-0 px-1.5 text-[12px] whitespace-nowrap text-ink-3"
+          title="Config edits are proposed for review before applying"
+        >
+          Review edits
+        </span>
       )}
     </>
   );

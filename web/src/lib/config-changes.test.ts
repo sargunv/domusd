@@ -1,8 +1,17 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import type { LiveRun } from "./agent-stream";
-import type { AgentMessage, AgentMessagePart } from "./api";
-import { commitFromToolCall, configChanges } from "./config-changes";
+import type {
+  AgentConfigProposal,
+  AgentMessage,
+  AgentMessagePart,
+} from "./api";
+import {
+  commitFromToolCall,
+  configChanges,
+  configEditFromToolCall,
+  proposalIdsFromChat,
+} from "./config-changes";
 
 function call(
   tool: string,
@@ -134,6 +143,99 @@ describe("config commits from steward tool calls", () => {
     };
     expect(configChanges([legacy])).toMatchObject([
       { hash: "eee", path: "topology/home.toml" },
+    ]);
+  });
+
+  test("extracts edit_file and write_file commits and proposals for inline diff cards", () => {
+    const proposalCall = call("edit_file", {
+      applied: false,
+      proposal_id: "prop-1",
+      path: "topology/home.toml",
+      commit_message: "feat(topology): add oven light",
+      commit_hash: null,
+      simulation_actions: 50,
+      simulation_errors: [],
+      summary: "Validated & simulated cleanly.",
+    });
+    expect(commitFromToolCall(proposalCall)).toBeNull();
+    expect(
+      configEditFromToolCall({
+        tool: "edit_file",
+        arguments: {},
+        status: "ok",
+        result:
+          proposalCall.type === "tool_call"
+            ? (proposalCall.result ?? null)
+            : null,
+      }),
+    ).toEqual({
+      kind: "proposal",
+      tool: "edit_file",
+      proposalId: "prop-1",
+      path: "topology/home.toml",
+      commitMessage: "feat(topology): add oven light",
+      simulationActions: 50,
+      summary: "Validated & simulated cleanly.",
+    });
+
+    const appliedCall = call("edit_file", {
+      applied: true,
+      path: "topology/home.toml",
+      commit_message: "feat(topology): add oven light",
+      commit_hash: "8093d27",
+      simulation_actions: 50,
+      simulation_errors: [],
+      summary: "Committed.",
+    });
+    expect(commitFromToolCall(appliedCall)).toMatchObject({
+      hash: "8093d27",
+      tool: "edit_file",
+      path: "topology/home.toml",
+    });
+    expect(
+      configEditFromToolCall({
+        tool: "edit_file",
+        arguments: {},
+        status: "ok",
+        result:
+          appliedCall.type === "tool_call"
+            ? (appliedCall.result ?? null)
+            : null,
+      }),
+    ).toMatchObject({
+      kind: "applied",
+      tool: "edit_file",
+      commitHash: "8093d27",
+      path: "topology/home.toml",
+    });
+
+    const msgWithProposal = message([proposalCall], "m-prop");
+    expect(proposalIdsFromChat([msgWithProposal])).toEqual(["prop-1"]);
+    const resolved = new Map<string, AgentConfigProposal>([
+      [
+        "prop-1",
+        {
+          id: "prop-1",
+          path: "topology/home.toml",
+          commit_message: "feat(topology): add oven light",
+          old_content: "a",
+          new_content: "b",
+          simulation_actions: 50,
+          status: "applied",
+          commit_hash: "feed123",
+          created_at: "2026-12-01T10:00:00Z",
+          resolved_at: "2026-12-01T10:01:00Z",
+          current_matches_base: false,
+        },
+      ],
+    ]);
+    expect(configChanges([msgWithProposal], null, resolved)).toEqual([
+      {
+        hash: "feed123",
+        tool: "edit_file",
+        path: "topology/home.toml",
+        summary: "feat(topology): add oven light",
+      },
     ]);
   });
 });

@@ -327,11 +327,14 @@ model CommitMessageResponse {
 
 model WriteConfigOutcome {
   applied: boolean;
+  proposal_id?: string | null;
   path: string;
+  commit_message?: string | null;
   commit_hash?: string | null;
   simulation_actions: int32;
   simulation_errors: string[];
   summary: string;
+  diff?: string | null;
   proposed_content?: string | null;
 }
 
@@ -479,7 +482,33 @@ model SendAgentMessageRequest {
   content: string;
   `model`?: string | null;
   reasoning_effort?: string | null;
+  autonomy?: AgentAutonomy | null;
   attachments?: AgentAttachment[];
+}
+
+enum ConfigProposalStatus {
+  pending,
+  applied,
+  dismissed,
+}
+
+model AgentConfigProposal {
+  id: string;
+  path: string;
+  commit_message: string;
+  old_content: string;
+  new_content: string;
+  simulation_actions: int64;
+  status: ConfigProposalStatus;
+  commit_hash?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+  current_matches_base: boolean;
+}
+
+model ApplyProposalResponse {
+  proposal: AgentConfigProposal;
+  outcome: WriteConfigOutcome;
 }
 
 model AgentRunAcceptedResponse {
@@ -924,6 +953,15 @@ interface KernelApi {
     @statusCode statusCode: 202;
     @body body: AgentRunAcceptedResponse;
   };
+  @get @route("/agent/proposals/{id}") getAgentProposal(
+    @path id: string,
+  ): AgentConfigProposal;
+  @post @route("/agent/proposals/{id}/apply") applyAgentProposal(
+    @path id: string,
+  ): ApplyProposalResponse;
+  @post @route("/agent/proposals/{id}/dismiss") dismissAgentProposal(
+    @path id: string,
+  ): AgentConfigProposal;
   @get @route("/matter/status") getMatterStatus(): MatterBridgeStatus;
   @post
   @route("/matter/commissioning-window")

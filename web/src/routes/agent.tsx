@@ -1,4 +1,8 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueries,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { GitCompareArrows, PanelLeft, Plus, X } from "lucide-react";
 import {
@@ -30,14 +34,18 @@ import {
   useAgentRunStream,
   type LiveRun,
 } from "../lib/agent-stream";
-import { ApiError, type AgentSessionDetail } from "../lib/api";
+import {
+  ApiError,
+  type AgentConfigProposal,
+  type AgentSessionDetail,
+} from "../lib/api";
 import {
   admitFiles,
   readAttachment,
   toWire,
   type DraftAttachment,
 } from "../lib/attachments";
-import { configChanges } from "../lib/config-changes";
+import { configChanges, proposalIdsFromChat } from "../lib/config-changes";
 import {
   useCancelAgentRun,
   useDeleteAgentSession,
@@ -45,6 +53,7 @@ import {
   useSendAgentMessage,
 } from "../lib/mutations";
 import {
+  agentProposalQuery,
   agentSessionQuery,
   agentSessionsQuery,
   agentStatusQuery,
@@ -80,6 +89,8 @@ const STARTERS = [
 const LAST_SESSION_KEY = "domusd:steward:lastSession";
 /** Unsent text per chat, so switching chats or pages never loses a draft. */
 const DRAFTS_KEY = "domusd:steward:drafts";
+/** Desktop chat-list sidebar preference. */
+const RAIL_OPEN_KEY = "domusd:steward:railOpen";
 /** The draft slot for a chat that doesn't exist yet. */
 const NEW_DRAFT = "__new__";
 
@@ -90,7 +101,7 @@ const NEW_DRAFT = "__new__";
 function Starters({ onPick }: { onPick: (prompt: string) => void }) {
   return (
     <div className="flex min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto mt-auto w-full max-w-[640px] px-4 pb-4 sm:px-0 md:mb-auto md:pb-0">
+      <div className="mx-auto mt-auto w-full max-w-[720px] px-4 pb-4 sm:px-0 md:mb-auto md:pb-0">
         <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-ink">
           Ask the steward
         </h2>
@@ -229,7 +240,7 @@ function ThreadPane({
     <div className="min-h-0 flex-1 overflow-hidden">
       <Loading
         rows={4}
-        className="mx-auto max-w-[640px] px-4 pt-6 sm:px-0 [&>*]:h-14"
+        className="mx-auto max-w-[720px] px-4 pt-6 sm:px-0 [&>*]:h-14"
         label="Loading chat"
       />
     </div>
@@ -372,9 +383,20 @@ function Workspace() {
   const drafts = useDrafts();
   const attachments = useAttachments();
   const [railOpen, setRailOpen] = useState(false);
+  const [desktopRailPref, setDesktopRailPref] = useState(
+    () => readString(RAIL_OPEN_KEY) !== "false",
+  );
   const [pending, setPending] = useState<Pending | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(
+    () => writeString(RAIL_OPEN_KEY, desktopRailPref ? "true" : "false"),
+    [desktopRailPref],
+  );
+  // Never pin both SessionRail and ChangesPanel simultaneously on desktop —
+  // letting Changes take the side-rail slot keeps Chat and Diff roomy (~50/50).
+  const desktopRailOpen = desktopRailPref && !changesOpen;
 
   const sessions = useQuery(agentSessionsQuery);
   const list = useMemo(
@@ -392,9 +414,29 @@ function Workspace() {
   const detail = selected === undefined ? undefined : session.data;
   const running = detail?.running === true;
   const run = useLiveRun(detail);
-  const changes = useMemo(
-    () => (detail === undefined ? [] : configChanges(detail.messages, run)),
+  const proposalIds = useMemo(
+    () =>
+      detail === undefined ? [] : proposalIdsFromChat(detail.messages, run),
     [detail, run],
+  );
+  const resolvedProposals = useQueries({
+    queries: proposalIds.map((id) => agentProposalQuery(id)),
+    combine: (results) => {
+      const map = new Map<string, AgentConfigProposal>();
+      for (const q of results) {
+        if (q.data !== undefined) {
+          map.set(q.data.id, q.data);
+        }
+      }
+      return map;
+    },
+  });
+  const changes = useMemo(
+    () =>
+      detail === undefined
+        ? []
+        : configChanges(detail.messages, run, resolvedProposals),
+    [detail, run, resolvedProposals],
   );
 
   const open = (id: string | undefined) =>
@@ -469,6 +511,7 @@ function Workspace() {
         content,
         model: steward.model,
         reasoningEffort: steward.reasoningEffort,
+        autonomy: steward.autonomy,
         attachments: files.map(toWire),
         // Show the new session straight away; the run follows over SSE.
         onSession: (id) => {
@@ -529,8 +572,9 @@ function Workspace() {
   return (
     <div
       className={cx(
-        "relative grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)]",
-        changesOpen && "xl:grid-cols-[220px_minmax(380px,1fr)_minmax(0,1.3fr)]",
+        "relative grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden",
+        desktopRailOpen && "lg:grid-cols-[232px_minmax(0,1fr)]",
+        changesOpen && "xl:grid-cols-[minmax(440px,1fr)_minmax(440px,1.15fr)]",
       )}
     >
       {railOpen && (
@@ -546,6 +590,7 @@ function Workspace() {
         list={list}
         selected={selected}
         open={railOpen}
+        desktopOpen={desktopRailOpen}
         onPick={() => setRailOpen(false)}
         onNew={newSession}
         onRename={(sessionId, next) =>
@@ -572,6 +617,24 @@ function Workspace() {
             ) : (
               <PanelLeft className="size-4" />
             )}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="hidden lg:inline-flex"
+            aria-label={desktopRailOpen ? "Hide chats" : "Show chats"}
+            aria-expanded={desktopRailOpen}
+            title={desktopRailOpen ? "Hide chats" : "Show chats"}
+            onClick={() => {
+              if (changesOpen) {
+                setChangesOpen(false);
+                setDesktopRailPref(true);
+              } else {
+                setDesktopRailPref((value) => !value);
+              }
+            }}
+          >
+            <PanelLeft className="size-4" />
           </Button>
           <h1 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
             {title}
@@ -601,8 +664,9 @@ function Workspace() {
           <Button
             variant="ghost"
             size="icon"
-            className="lg:hidden"
+            className={cx(desktopRailOpen && "lg:hidden")}
             aria-label="New chat"
+            title="New chat"
             onClick={newSession}
           >
             <Plus className="size-4" />
@@ -622,7 +686,7 @@ function Workspace() {
 
         <div className="shrink-0 px-3 pt-1 pb-3 sm:px-6">
           <PromptInput
-            className="mx-auto max-w-[640px]"
+            className="mx-auto max-w-[720px]"
             value={draft}
             onChange={(text) => drafts.set(draftKey, text)}
             onSubmit={() => submit(draft, attached)}

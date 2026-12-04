@@ -398,11 +398,22 @@ diffs-container {
 
   & [data-streamdown="table-wrapper"] {
     border-radius: 6px;
+    overflow-x: auto;
+  }
+
+  & [data-streamdown="table"] {
+    overflow-wrap: normal;
+    word-break: normal;
   }
 
   & [data-streamdown="table-header-cell"] {
     font-weight: 600;
     color: var(--ink);
+    white-space: nowrap;
+  }
+
+  & [data-streamdown="table-cell"]:first-child {
+    white-space: nowrap;
   }
 
   & :is([data-streamdown="unordered-list"], [data-streamdown="ordered-list"]) {

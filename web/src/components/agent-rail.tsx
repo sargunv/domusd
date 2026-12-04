@@ -262,6 +262,7 @@ export function SessionRail({
   list,
   selected,
   open,
+  desktopOpen,
   onPick,
   onNew,
   onRename,
@@ -270,7 +271,10 @@ export function SessionRail({
   sessions: UseQueryResult<unknown>;
   list: readonly AgentSessionSummary[];
   selected: string | undefined;
+  /** Mobile drawer visibility. */
   open: boolean;
+  /** Desktop pinned rail visibility (hidden when collapsed or inspecting Changes). */
+  desktopOpen: boolean;
   onPick: () => void;
   onNew: () => void;
   onRename: (id: string, title: string) => void;
@@ -281,8 +285,9 @@ export function SessionRail({
     <aside
       aria-label="Chats"
       className={cx(
-        "absolute inset-y-0 left-0 z-30 w-[min(17rem,85%)] flex-col border-r border-line bg-surface shadow-[8px_0_24px_-12px_rgb(0_0_0/0.2)] lg:static lg:z-auto lg:flex lg:w-auto lg:shadow-none",
+        "absolute inset-y-0 left-0 z-30 w-[min(17rem,85%)] flex-col border-r border-line bg-surface shadow-[8px_0_24px_-12px_rgb(0_0_0/0.2)] lg:static lg:z-auto lg:w-auto lg:shadow-none",
         open ? "flex" : "hidden",
+        desktopOpen ? "lg:flex" : "lg:hidden",
       )}
     >
       <div className="shrink-0 border-b border-line p-2">

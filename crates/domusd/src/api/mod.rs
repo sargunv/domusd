@@ -80,6 +80,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
             get(agent::stream_agent_session),
         )
         .route("/agent/triage", post(agent::run_agent_triage))
+        .route("/agent/proposals/{id}", get(agent::get_agent_proposal))
         .route("/matter/status", get(entities::get_matter_status))
         .layer(middleware::from_fn(auth::require_member_middleware));
 
@@ -87,6 +88,14 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
     let admin_routes = Router::new()
         .route("/config/reload", post(config::reload_config))
         .route("/config/rollback", post(config::rollback_config))
+        .route(
+            "/agent/proposals/{id}/apply",
+            post(agent::apply_agent_proposal),
+        )
+        .route(
+            "/agent/proposals/{id}/dismiss",
+            post(agent::dismiss_agent_proposal),
+        )
         .route(
             "/matter/commissioning-window",
             post(entities::open_matter_commissioning_window),
@@ -193,11 +202,16 @@ mod tests {
     use super::*;
 
     async fn test_app() -> (Router, Store, PathBuf) {
+        let (app, _rt, store, dir) = test_app_with_git_mode("readonly").await;
+        (app, store, dir)
+    }
+
+    async fn test_app_with_git_mode(git_mode: &str) -> (Router, KernelRuntime, Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("domusd-api-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("domusd.toml"),
-            "name = \"Test Home\"\ngit_mode = \"readonly\"\n",
+            format!("name = \"Test Home\"\ngit_mode = \"{git_mode}\"\n"),
         )
         .unwrap();
         let store = Store::open_in_memory().await.unwrap();
@@ -218,7 +232,8 @@ mod tests {
         )
         .await
         .unwrap();
-        (build_router(rt, None), store, dir)
+        let app = build_router(rt.clone(), None);
+        (app, rt, store, dir)
     }
 
     async fn status(app: &Router, method: Method, uri: &str, token: Option<&str>) -> StatusCode {
@@ -383,5 +398,224 @@ mod tests {
         assert_eq!(rejected_ext.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autonomy_resolution_defaults_to_propose_and_clamps_non_admins() {
+        use domus_agent::AgentAutonomy;
+
+        assert_eq!(
+            agent::resolve_effective_autonomy(None, AgentAutonomy::Direct, UserRole::Admin),
+            AgentAutonomy::Propose
+        );
+        assert_eq!(
+            agent::resolve_effective_autonomy(
+                Some(AgentAutonomy::Direct),
+                AgentAutonomy::Direct,
+                UserRole::Member
+            ),
+            AgentAutonomy::Propose
+        );
+        assert_eq!(
+            agent::resolve_effective_autonomy(
+                Some(AgentAutonomy::Direct),
+                AgentAutonomy::Propose,
+                UserRole::Admin
+            ),
+            AgentAutonomy::Propose
+        );
+        assert_eq!(
+            agent::resolve_effective_autonomy(
+                Some(AgentAutonomy::Direct),
+                AgentAutonomy::Direct,
+                UserRole::Admin
+            ),
+            AgentAutonomy::Direct
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_proposals_enforce_rbac_stale_check_and_readonly() {
+        use domus_agent::{AgentAutonomy, KernelBackend};
+        use domus_store::ConfigProposalStatus;
+
+        let (app, rt, store, dir) = test_app_with_git_mode("embedded").await;
+        let guest = store
+            .create_api_key("Guest", UserRole::Guest, "admin", None)
+            .await
+            .unwrap();
+        let member = store
+            .create_api_key("Member", UserRole::Member, "admin", None)
+            .await
+            .unwrap();
+        let admin = store
+            .create_api_key("Admin", UserRole::Admin, "admin", None)
+            .await
+            .unwrap();
+
+        let proposed = KernelBackend::edit_config_file(
+            &rt,
+            "domusd.toml".to_string(),
+            "name = \"Test Home\"".to_string(),
+            "name = \"Updated Home\"".to_string(),
+            "chore(config): rename home".to_string(),
+            AgentAutonomy::Propose,
+        )
+        .await
+        .unwrap();
+        assert!(!proposed.applied);
+        let pid = proposed.proposal_id.expect("proposal_id");
+
+        // RBAC: Guest 403 on read; Member 200 on read, 403 on apply/dismiss.
+        assert_eq!(
+            status(
+                &app,
+                Method::GET,
+                &format!("/api/v1/agent/proposals/{pid}"),
+                Some(&guest.token)
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::GET,
+                &format!("/api/v1/agent/proposals/{pid}"),
+                Some(&member.token)
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid}/apply"),
+                Some(&member.token)
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid}/dismiss"),
+                Some(&member.token)
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // Create a second proposal against the same base before applying the first.
+        let proposed2 = KernelBackend::edit_config_file(
+            &rt,
+            "domusd.toml".to_string(),
+            "name = \"Test Home\"".to_string(),
+            "name = \"Competing Home\"".to_string(),
+            "chore(config): competing rename".to_string(),
+            AgentAutonomy::Propose,
+        )
+        .await
+        .unwrap();
+        let pid2 = proposed2.proposal_id.expect("proposal_id 2");
+
+        // Admin applies first proposal -> 200 OK with commit hash.
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid}/apply"),
+                Some(&admin.token)
+            )
+            .await,
+            StatusCode::OK
+        );
+        let rec = store.get_config_proposal(pid).await.unwrap().unwrap();
+        assert_eq!(rec.status, ConfigProposalStatus::Applied);
+        assert!(rec.commit_hash.is_some());
+
+        // Re-applying or dismissing an applied proposal -> 409 Conflict.
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid}/apply"),
+                Some(&admin.token)
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid}/dismiss"),
+                Some(&admin.token)
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+
+        // Second proposal is now stale (base_sha256 mismatch) -> 409 Conflict; dismiss succeeds -> 200.
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid2}/apply"),
+                Some(&admin.token)
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{pid2}/dismiss"),
+                Some(&admin.token)
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Readonly mode rejects apply with 409 and direct writes do not create orphan proposals.
+        let (ro_app, ro_rt, _ro_store, ro_dir) = test_app_with_git_mode("readonly").await;
+        let ro_direct = KernelBackend::write_config_file(
+            &ro_rt,
+            "domusd.toml".to_string(),
+            "name = \"Dry Run\"\ngit_mode = \"readonly\"\n".to_string(),
+            "chore: dry run".to_string(),
+            AgentAutonomy::Direct,
+        )
+        .await
+        .unwrap();
+        assert!(!ro_direct.applied);
+        assert!(ro_direct.proposal_id.is_none());
+
+        let ro_prop = KernelBackend::write_config_file(
+            &ro_rt,
+            "domusd.toml".to_string(),
+            "name = \"Proposed RO\"\ngit_mode = \"readonly\"\n".to_string(),
+            "chore: propose ro".to_string(),
+            AgentAutonomy::Propose,
+        )
+        .await
+        .unwrap();
+        let ro_pid = ro_prop.proposal_id.expect("ro proposal_id");
+        assert_eq!(
+            status(
+                &ro_app,
+                Method::POST,
+                &format!("/api/v1/agent/proposals/{ro_pid}/apply"),
+                Some("bootstrap-secret")
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        let _ = std::fs::remove_dir_all(&ro_dir);
     }
 }

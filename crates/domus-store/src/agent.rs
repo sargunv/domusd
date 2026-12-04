@@ -4,7 +4,8 @@ use uuid::Uuid;
 
 use crate::{
     AgentAttachment, AgentMessagePart, AgentMessageRecord, AgentSessionDetail, AgentSessionSummary,
-    AgentToolCallRecord, Store, StoreError, parse_dt, parse_uuid,
+    AgentToolCallRecord, ConfigProposalRecord, ConfigProposalStatus, Store, StoreError, parse_dt,
+    parse_uuid,
 };
 
 impl Store {
@@ -251,5 +252,125 @@ impl Store {
             attachments: attachments.to_vec(),
             created_at: now,
         })
+    }
+
+    pub async fn create_config_proposal(
+        &self,
+        path: &str,
+        commit_message: &str,
+        old_content: &str,
+        new_content: &str,
+        base_sha256: &str,
+        simulation_actions: i64,
+    ) -> Result<ConfigProposalRecord, StoreError> {
+        let id = Uuid::now_v7();
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        sqlx::query(
+            "INSERT INTO agent_proposals
+             (id, path, commit_message, old_content, new_content, base_sha256, simulation_actions, status, commit_hash, created_at, resolved_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)",
+        )
+        .bind(id.to_string())
+        .bind(path)
+        .bind(commit_message)
+        .bind(old_content)
+        .bind(new_content)
+        .bind(base_sha256)
+        .bind(simulation_actions)
+        .bind(&ts)
+        .execute(&self.pool)
+        .await?;
+        Ok(ConfigProposalRecord {
+            id,
+            path: path.to_string(),
+            commit_message: commit_message.to_string(),
+            old_content: old_content.to_string(),
+            new_content: new_content.to_string(),
+            base_sha256: base_sha256.to_string(),
+            simulation_actions,
+            status: ConfigProposalStatus::Pending,
+            commit_hash: None,
+            created_at: now,
+            resolved_at: None,
+        })
+    }
+
+    pub async fn get_config_proposal(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<ConfigProposalRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, path, commit_message, old_content, new_content, base_sha256,
+                    simulation_actions, status, commit_hash, created_at, resolved_at
+             FROM agent_proposals WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id_s: String = row.get("id");
+        let status_s: String = row.get("status");
+        let created_s: String = row.get("created_at");
+        let resolved_s: Option<String> = row.get("resolved_at");
+        Ok(Some(ConfigProposalRecord {
+            id: parse_uuid(&id_s)?,
+            path: row.get("path"),
+            commit_message: row.get("commit_message"),
+            old_content: row.get("old_content"),
+            new_content: row.get("new_content"),
+            base_sha256: row.get("base_sha256"),
+            simulation_actions: row.get("simulation_actions"),
+            status: ConfigProposalStatus::parse(&status_s)?,
+            commit_hash: row.get("commit_hash"),
+            created_at: parse_dt(&created_s)?,
+            resolved_at: resolved_s.as_deref().map(parse_dt).transpose()?,
+        }))
+    }
+
+    pub async fn mark_config_proposal_applied(
+        &self,
+        id: Uuid,
+        commit_hash: Option<&str>,
+    ) -> Result<Option<(ConfigProposalRecord, bool)>, StoreError> {
+        let now = Utc::now().to_rfc3339();
+        let res = sqlx::query(
+            "UPDATE agent_proposals
+             SET status = 'applied', commit_hash = ?, resolved_at = ?
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(commit_hash)
+        .bind(&now)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        let changed = res.rows_affected() > 0;
+        Ok(self
+            .get_config_proposal(id)
+            .await?
+            .map(|rec| (rec, changed)))
+    }
+
+    pub async fn mark_config_proposal_dismissed(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(ConfigProposalRecord, bool)>, StoreError> {
+        let now = Utc::now().to_rfc3339();
+        let res = sqlx::query(
+            "UPDATE agent_proposals
+             SET status = 'dismissed', resolved_at = ?
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(&now)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        let changed = res.rows_affected() > 0;
+        Ok(self
+            .get_config_proposal(id)
+            .await?
+            .map(|rec| (rec, changed)))
     }
 }

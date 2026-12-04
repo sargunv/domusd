@@ -152,3 +152,47 @@ pub struct AgentSessionDetail {
     pub updated_at: DateTime<Utc>,
     pub messages: Vec<AgentMessageRecord>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigProposalStatus {
+    Pending,
+    Applied,
+    Dismissed,
+}
+
+impl ConfigProposalStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Applied => "applied",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, StoreError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" => Ok(Self::Pending),
+            "applied" => Ok(Self::Applied),
+            "dismissed" => Ok(Self::Dismissed),
+            other => Err(StoreError::InvalidData(format!(
+                "invalid proposal status '{other}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigProposalRecord {
+    pub id: Uuid,
+    pub path: String,
+    pub commit_message: String,
+    pub old_content: String,
+    pub new_content: String,
+    pub base_sha256: String,
+    pub simulation_actions: i64,
+    pub status: ConfigProposalStatus,
+    pub commit_hash: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+}

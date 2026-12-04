@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -7,9 +7,11 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use domus_core::{
     DiscoveredDevice, DriverHealth, EntityView, ExplainReport, KernelEvent, TraceSpan, TraitValue,
+    ValueQuality,
 };
 use domus_store::{
-    AgentAttachment, AgentMessagePart, AgentMessageRecord, AgentToolCallRecord, ToolPartStatus,
+    AgentAttachment, AgentMessagePart, AgentMessageRecord, AgentToolCallRecord,
+    ConfigProposalStatus, ToolPartStatus,
 };
 use futures_util::StreamExt;
 use rig_agent::AgentBuilder;
@@ -49,17 +51,24 @@ pub struct AgentConfig {
 pub struct AgentRunOptions {
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub autonomy: Option<AgentAutonomy>,
     pub attachments: Vec<AgentAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WriteConfigOutcome {
     pub applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<Uuid>,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_message: Option<String>,
     pub commit_hash: Option<String>,
     pub simulation_actions: usize,
     pub simulation_errors: Vec<String>,
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposed_content: Option<String>,
 }
@@ -98,6 +107,14 @@ pub trait KernelBackend: Send + Sync + 'static {
         commit_message: String,
         autonomy: AgentAutonomy,
     ) -> BoxFuture<'_, Result<WriteConfigOutcome>>;
+    fn edit_config_file(
+        &self,
+        rel_path: String,
+        old_text: String,
+        new_text: String,
+        commit_message: String,
+        autonomy: AgentAutonomy,
+    ) -> BoxFuture<'_, Result<WriteConfigOutcome>>;
     fn acquire_agent_lease(
         &self,
         entity_id: String,
@@ -107,6 +124,10 @@ pub trait KernelBackend: Send + Sync + 'static {
         autonomy: AgentAutonomy,
     ) -> BoxFuture<'_, Result<String>>;
     fn rollback_config(&self, autonomy: AgentAutonomy) -> BoxFuture<'_, Result<RollbackOutcome>>;
+    fn get_proposal_status(
+        &self,
+        id: Uuid,
+    ) -> BoxFuture<'_, Option<(ConfigProposalStatus, Option<String>)>>;
 }
 
 #[derive(Debug, Error)]
@@ -124,6 +145,115 @@ fn truncate_str(s: &str, max_bytes: usize) -> String {
     format!("{}...(truncated)", &s[..end])
 }
 
+/// Applies a single unique exact-text replacement to `source`.
+/// Returns an informative error if `old_text` matches 0 times or more than once.
+pub fn apply_surgical_edit(source: &str, old_text: &str, new_text: &str) -> Result<String> {
+    if old_text.is_empty() {
+        anyhow::bail!("old_text must not be empty; use write_file to create or replace a file");
+    }
+    if old_text == new_text {
+        anyhow::bail!("old_text and new_text are identical; nothing to change");
+    }
+    let matches: Vec<usize> = source.match_indices(old_text).map(|(idx, _)| idx).collect();
+    match matches.as_slice() {
+        [] => {
+            anyhow::bail!(
+                "old_text was not found in the file. Use read_file or grep_files to inspect the exact current text (including whitespace and indentation)."
+            )
+        }
+        [idx] => {
+            let mut updated = String::with_capacity(source.len() - old_text.len() + new_text.len());
+            updated.push_str(&source[..*idx]);
+            updated.push_str(new_text);
+            updated.push_str(&source[*idx + old_text.len()..]);
+            Ok(updated)
+        }
+        many => {
+            let lines: Vec<String> = many
+                .iter()
+                .take(8)
+                .map(|&idx| (source[..idx].bytes().filter(|&b| b == b'\n').count() + 1).to_string())
+                .collect();
+            anyhow::bail!(
+                "old_text matched {} places (starting at lines {}). Include more surrounding lines so the match is unique.",
+                many.len(),
+                lines.join(", ")
+            )
+        }
+    }
+}
+
+/// Produces a compact unified diff preview between `old_content` and `new_content`
+/// with 3 lines of surrounding context for LLM feedback. Output is byte-capped at
+/// `max_bytes` (which may truncate mid-hunk for large edits; the UI renders full
+/// diffs from stored proposal/commit contents).
+pub fn unified_diff(path: &str, old_content: &str, new_content: &str, max_bytes: usize) -> String {
+    let old_lines: Vec<&str> = old_content.lines().collect();
+    let new_lines: Vec<&str> = new_content.lines().collect();
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while prefix + suffix < old_lines.len()
+        && prefix + suffix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_changed_end = old_lines.len().saturating_sub(suffix);
+    let new_changed_end = new_lines.len().saturating_sub(suffix);
+    if prefix == old_changed_end && prefix == new_changed_end {
+        return String::new();
+    }
+
+    const CTX: usize = 3;
+    let ctx_before_start = prefix.saturating_sub(CTX);
+    let ctx_after_end_old = (old_changed_end + CTX).min(old_lines.len());
+    let ctx_after_end_new = (new_changed_end + CTX).min(new_lines.len());
+
+    let old_hunk_len = ctx_after_end_old.saturating_sub(ctx_before_start);
+    let new_hunk_len = ctx_after_end_new.saturating_sub(ctx_before_start);
+    let old_start_1 = if old_hunk_len == 0 {
+        ctx_before_start
+    } else {
+        ctx_before_start + 1
+    };
+    let new_start_1 = if new_hunk_len == 0 {
+        ctx_before_start
+    } else {
+        ctx_before_start + 1
+    };
+
+    let mut out = format!(
+        "--- a/{path}\n+++ b/{path}\n@@ -{old_start_1},{old_hunk_len} +{new_start_1},{new_hunk_len} @@\n"
+    );
+    for line in &old_lines[ctx_before_start..prefix] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &old_lines[prefix..old_changed_end] {
+        out.push('-');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &new_lines[prefix..new_changed_end] {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &old_lines[old_changed_end..ctx_after_end_old] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    truncate_str(&out, max_bytes)
+}
+
 #[derive(Clone)]
 struct ToolRecorder {
     calls: Arc<Mutex<Vec<AgentToolCallRecord>>>,
@@ -138,8 +268,8 @@ impl ToolRecorder {
 
     async fn record(&self, tool: &str, arguments: Value, result: &Result<String, ToolErr>) {
         let (ok, text) = match result {
-            Ok(s) => (true, truncate_str(s, 2000)),
-            Err(e) => (false, truncate_str(&e.0, 1000)),
+            Ok(s) => (true, truncate_str(s, 12000)),
+            Err(e) => (false, truncate_str(&e.0, 1200)),
         };
         self.calls.lock().await.push(AgentToolCallRecord {
             tool: tool.to_string(),
@@ -158,6 +288,34 @@ impl ToolRecorder {
 struct EmptyArgs {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct QueryEntitiesArgs {
+    /// Optional case-insensitive substring matched against entity id, name, room, tags, or trait kinds.
+    query: Option<String>,
+    /// Optional room id filter (e.g. "kitchen", "living_room").
+    room: Option<String>,
+    /// Optional source driver filter (e.g. "lifx", "smarthq", "lutron_leap", "home_assistant").
+    driver: Option<String>,
+    /// Optional observed quality filter: "ok", "unavailable", "stale", or "no_reading".
+    quality: Option<String>,
+    /// Maximum entities to return (default 50, max 200).
+    limit: Option<usize>,
+    /// Zero-based pagination offset (default 0).
+    offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct QueryDiscoveryArgs {
+    /// Optional case-insensitive substring matched against name, external_id, driver, manufacturer, model, or suggested traits.
+    query: Option<String>,
+    /// Optional exact driver filter (e.g. "smarthq", "lifx", "home_assistant").
+    driver: Option<String>,
+    /// Maximum devices to return (default 50, max 200).
+    limit: Option<usize>,
+    /// Zero-based pagination offset (default 0).
+    offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct EntityIdArgs {
     /// Logical entity id (e.g. "bedroom.lamp", "living_room.air_quality").
     entity_id: String,
@@ -172,22 +330,56 @@ struct EventsTracesArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct ReadConfigArgs {
+struct ReadFileArgs {
     /// Relative path inside the declarative config directory (e.g. "domusd.toml",
     /// "topology/home.toml", "automations/grow_lights.star", "dashboards/home.star").
     path: String,
+    /// Optional 1-based starting line number (default 1).
+    offset: Option<usize>,
+    /// Optional maximum number of lines to return (default 200, max 500).
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct WriteConfigArgs {
+struct GrepFilesArgs {
+    /// Substring to search for across declarative config files.
+    query: String,
+    /// Optional file path or directory prefix (e.g. "topology/home.toml" or "automations/").
+    path: Option<String>,
+    /// Case-sensitive match when true (default false).
+    case_sensitive: Option<bool>,
+    /// Maximum matching lines to return (default 50, max 200).
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct EditFileArgs {
     /// Relative path inside the declarative config directory
     /// ("domusd.toml", "topology/<name>.toml", "automations/<name>.star",
     /// or "dashboards/<name>.star").
     path: String,
-    /// Full file contents to validate, simulate, and (in direct mode) commit & reload.
+    /// Exact existing text to find and replace (must match uniquely in the file).
+    old_text: String,
+    /// Replacement text.
+    new_text: String,
+    /// Concise Conventional Commit message describing the change.
+    commit_message: String,
+    /// When true, validate, simulate, and attach an approval proposal without applying immediately.
+    dry_run: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct WriteFileArgs {
+    /// Relative path inside the declarative config directory
+    /// ("domusd.toml", "topology/<name>.toml", "automations/<name>.star",
+    /// or "dashboards/<name>.star").
+    path: String,
+    /// Full file contents to validate, simulate, and propose or commit.
     content: String,
     /// Concise Conventional Commit message describing the change.
     commit_message: String,
+    /// When true, validate, simulate, and attach an approval proposal without applying immediately.
+    dry_run: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -207,32 +399,160 @@ fn schema_json<T: JsonSchema>() -> Value {
     serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| json!({}))
 }
 
-struct ListEntitiesTool {
+fn entity_overall_quality(entity: &EntityView) -> &'static str {
+    if entity.observed.is_empty() {
+        return "no_reading";
+    }
+    if entity
+        .observed
+        .values()
+        .any(|o| o.quality == ValueQuality::Unavailable)
+    {
+        return "unavailable";
+    }
+    if entity
+        .observed
+        .values()
+        .any(|o| o.quality == ValueQuality::Stale)
+    {
+        return "stale";
+    }
+    "ok"
+}
+
+fn summarize_entity(entity: &EntityView) -> Value {
+    let observed: BTreeMap<String, Value> = entity
+        .observed
+        .iter()
+        .map(|(k, obs)| {
+            (
+                format!("{k:?}").to_ascii_lowercase(),
+                json!({
+                    "value": obs.value,
+                    "quality": obs.quality,
+                    "driver": obs.source_driver,
+                    "last_reported": obs.last_reported,
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "id": entity.id,
+        "name": entity.name,
+        "room": entity.room,
+        "tags": entity.tags,
+        "declared_traits": entity.declared_traits,
+        "quality": entity_overall_quality(entity),
+        "observed": observed,
+        "active_leases": entity.active_leases.len(),
+        "matter_expose": entity.matter_expose,
+    })
+}
+
+struct QueryEntitiesTool {
     backend: Arc<dyn KernelBackend>,
     rec: ToolRecorder,
 }
 
-impl Tool for ListEntitiesTool {
-    const NAME: &'static str = "list_entities";
-    type Args = EmptyArgs;
+impl Tool for QueryEntitiesTool {
+    const NAME: &'static str = "query_entities";
+    type Args = QueryEntitiesArgs;
     type Output = String;
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "List all declared rooms and entities with their observed traits and active leases."
+        "Search, filter, and paginate declared rooms and entities with observed state summaries. Use explain_entity for full lease/override details on one entity."
             .to_string()
     }
     fn parameters(&self) -> Value {
         schema_json::<Self::Args>()
     }
-    async fn call(&self, _ctx: &mut ToolContext, _args: Self::Args) -> Result<String, ToolErr> {
+    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<String, ToolErr> {
+        let limit = args.limit.unwrap_or(50).clamp(1, 200);
+        let offset = args.offset.unwrap_or(0);
+        let q = args
+            .query
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let room_f = args
+            .room
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let driver_f = args
+            .driver
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let quality_f = args
+            .quality
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let arg_val = json!({
+            "query": args.query,
+            "room": args.room,
+            "driver": args.driver,
+            "quality": args.quality,
+            "limit": limit,
+            "offset": offset,
+        });
+
         let (entities, rooms) = self.backend.list_entities().await;
+        let total = entities.len();
+        let filtered: Vec<Value> = entities
+            .iter()
+            .filter(|e| {
+                if let Some(ref rf) = room_f
+                    && e.room.to_ascii_lowercase() != *rf
+                {
+                    return false;
+                }
+                if let Some(ref df) = driver_f
+                    && !e
+                        .observed
+                        .values()
+                        .any(|o| o.source_driver.to_ascii_lowercase() == *df)
+                {
+                    return false;
+                }
+                if let Some(ref qf) = quality_f
+                    && entity_overall_quality(e) != qf.as_str()
+                {
+                    return false;
+                }
+                if let Some(ref needle) = q {
+                    let hay = format!(
+                        "{} {} {} {} {:?}",
+                        e.id,
+                        e.name,
+                        e.room,
+                        e.tags.join(" "),
+                        e.declared_traits
+                    )
+                    .to_ascii_lowercase();
+                    if !hay.contains(needle) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .map(summarize_entity)
+            .collect();
+
+        let matched = filtered.len();
+        let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
         let out = serde_json::to_string_pretty(&json!({
+            "total": total,
+            "matched": matched,
+            "offset": offset,
+            "limit": limit,
             "rooms": rooms,
-            "entities": entities,
+            "entities": page,
         }))
         .map_err(|e| ToolErr(e.to_string()));
-        self.rec.record(Self::NAME, json!({}), &out).await;
+        self.rec.record(Self::NAME, arg_val, &out).await;
         out
     }
 }
@@ -249,7 +569,7 @@ impl Tool for ExplainEntityTool {
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "Explain why an entity is in its current state: observed value, winning lease, suppressed leases, and convergence."
+        "Explain why an entity is in its current state: observed value, winning override/lease, suppressed intents, and convergence."
             .to_string()
     }
     fn parameters(&self) -> Value {
@@ -292,45 +612,114 @@ impl Tool for ListDriversTool {
     }
 }
 
-struct ListDiscoveryTool {
+struct QueryDiscoveryTool {
     backend: Arc<dyn KernelBackend>,
     rec: ToolRecorder,
 }
 
-impl Tool for ListDiscoveryTool {
-    const NAME: &'static str = "list_discovery";
-    type Args = EmptyArgs;
+impl Tool for QueryDiscoveryTool {
+    const NAME: &'static str = "query_discovery";
+    type Args = QueryDiscoveryArgs;
     type Output = String;
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "List unadopted devices waiting in the discovery inbox (returns first 50 plus total count)."
+        "Search, filter, and paginate unadopted devices in the discovery inbox (native drivers sorted before home_assistant, with per-driver counts)."
             .to_string()
     }
     fn parameters(&self) -> Value {
         schema_json::<Self::Args>()
     }
-    async fn call(&self, _ctx: &mut ToolContext, _args: Self::Args) -> Result<String, ToolErr> {
-        let devices = self.backend.list_discovery().await;
+    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<String, ToolErr> {
+        let limit = args.limit.unwrap_or(50).clamp(1, 200);
+        let offset = args.offset.unwrap_or(0);
+        let q = args
+            .query
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let driver_f = args
+            .driver
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let arg_val = json!({
+            "query": args.query,
+            "driver": args.driver,
+            "limit": limit,
+            "offset": offset,
+        });
+
+        let mut devices = self.backend.list_discovery().await;
         let total = devices.len();
-        let sample: Vec<_> = devices.into_iter().take(50).collect();
+        let mut driver_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for d in &devices {
+            *driver_counts.entry(d.driver.clone()).or_insert(0) += 1;
+        }
+        // Native drivers first, then alphabetical by driver, name, external_id.
+        devices.sort_by(|a, b| {
+            let a_ha = a.driver == "home_assistant";
+            let b_ha = b.driver == "home_assistant";
+            a_ha.cmp(&b_ha)
+                .then_with(|| a.driver.cmp(&b.driver))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+                .then_with(|| a.external_id.cmp(&b.external_id))
+        });
+
+        let filtered: Vec<DiscoveredDevice> = devices
+            .into_iter()
+            .filter(|d| {
+                if let Some(ref df) = driver_f
+                    && d.driver.to_ascii_lowercase() != *df
+                {
+                    return false;
+                }
+                if let Some(ref needle) = q {
+                    let hay = format!(
+                        "{} {} {} {} {} {:?}",
+                        d.name,
+                        d.external_id,
+                        d.driver,
+                        d.manufacturer.as_deref().unwrap_or(""),
+                        d.model.as_deref().unwrap_or(""),
+                        d.suggested_traits,
+                    )
+                    .to_ascii_lowercase();
+                    if !hay.contains(needle) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        let matched = filtered.len();
+        let page: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
         let out = serde_json::to_string_pretty(&json!({
             "total": total,
-            "devices": sample,
+            "matched": matched,
+            "offset": offset,
+            "limit": limit,
+            "driver_counts": driver_counts,
+            "devices": page,
         }))
         .map_err(|e| ToolErr(e.to_string()));
-        self.rec.record(Self::NAME, json!({}), &out).await;
+        self.rec.record(Self::NAME, arg_val, &out).await;
         out
     }
 }
 
-struct ListEventsAndTracesTool {
+struct QueryEventsTool {
     backend: Arc<dyn KernelBackend>,
     rec: ToolRecorder,
 }
 
-impl Tool for ListEventsAndTracesTool {
-    const NAME: &'static str = "list_events_and_traces";
+impl Tool for QueryEventsTool {
+    const NAME: &'static str = "query_events";
     type Args = EventsTracesArgs;
     type Output = String;
     type Error = ToolErr;
@@ -368,94 +757,275 @@ impl Tool for ListEventsAndTracesTool {
     }
 }
 
-struct ListConfigFilesTool {
+struct ListFilesTool {
     backend: Arc<dyn KernelBackend>,
     rec: ToolRecorder,
 }
 
-impl Tool for ListConfigFilesTool {
-    const NAME: &'static str = "list_config_files";
+impl Tool for ListFilesTool {
+    const NAME: &'static str = "list_files";
     type Args = EmptyArgs;
     type Output = String;
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "List all declarative config files (domusd.toml, topology/*.toml, automations/*.star, dashboards/*.star)."
+        "List all declarative config files (domusd.toml, topology/*.toml, automations/*.star, dashboards/*.star) with line counts."
             .to_string()
     }
     fn parameters(&self) -> Value {
         schema_json::<Self::Args>()
     }
     async fn call(&self, _ctx: &mut ToolContext, _args: Self::Args) -> Result<String, ToolErr> {
-        let out = self
-            .backend
-            .list_config_files()
-            .await
-            .and_then(|files| Ok(serde_json::to_string_pretty(&files)?))
-            .map_err(|e| ToolErr(e.to_string()));
+        let out = match self.backend.list_config_files().await {
+            Ok(files) => {
+                let mut entries = Vec::with_capacity(files.len());
+                for path in files {
+                    let (lines, bytes) = match self.backend.read_config_file(path.clone()).await {
+                        Ok(text) => (text.lines().count(), text.len()),
+                        Err(_) => (0, 0),
+                    };
+                    entries.push(json!({ "path": path, "lines": lines, "bytes": bytes }));
+                }
+                serde_json::to_string_pretty(&entries).map_err(|e| ToolErr(e.to_string()))
+            }
+            Err(e) => Err(ToolErr(e.to_string())),
+        };
         self.rec.record(Self::NAME, json!({}), &out).await;
         out
     }
 }
 
-struct ReadConfigFileTool {
+struct ReadFileTool {
     backend: Arc<dyn KernelBackend>,
     rec: ToolRecorder,
 }
 
-impl Tool for ReadConfigFileTool {
-    const NAME: &'static str = "read_config_file";
-    type Args = ReadConfigArgs;
+impl Tool for ReadFileTool {
+    const NAME: &'static str = "read_file";
+    type Args = ReadFileArgs;
     type Output = String;
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "Read the contents of a declarative config, automation, or dashboard file (secrets are never accessible)."
+        "Read a line-numbered slice of a declarative config, automation, or dashboard file (secrets are never accessible). Supports 1-based offset and limit (default 200 lines)."
             .to_string()
     }
     fn parameters(&self) -> Value {
         schema_json::<Self::Args>()
     }
     async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<String, ToolErr> {
-        let arg_val = json!({ "path": args.path });
+        let offset = args.offset.unwrap_or(1).max(1);
+        let limit = args.limit.unwrap_or(200).clamp(1, 500);
+        let arg_val = json!({
+            "path": args.path,
+            "offset": offset,
+            "limit": limit,
+        });
+        let out = match self.backend.read_config_file(args.path.clone()).await {
+            Ok(raw) => {
+                let all_lines: Vec<&str> = raw.lines().collect();
+                let total_lines = all_lines.len();
+                let start_idx = (offset - 1).min(total_lines);
+                let end_idx = (start_idx + limit).min(total_lines);
+                let mut numbered = String::new();
+                for (i, line) in all_lines[start_idx..end_idx].iter().enumerate() {
+                    let line_no = start_idx + i + 1;
+                    numbered.push_str(&format!("{line_no:>4} | {line}\n"));
+                }
+                let truncated = end_idx < total_lines;
+                serde_json::to_string_pretty(&json!({
+                    "path": args.path,
+                    "total_lines": total_lines,
+                    "start_line": if start_idx < end_idx { start_idx + 1 } else { offset },
+                    "end_line": end_idx,
+                    "truncated": truncated,
+                    "content": numbered,
+                }))
+                .map_err(|e| ToolErr(e.to_string()))
+            }
+            Err(e) => Err(ToolErr(e.to_string())),
+        };
+        self.rec.record(Self::NAME, arg_val, &out).await;
+        out
+    }
+}
+
+struct GrepFilesTool {
+    backend: Arc<dyn KernelBackend>,
+    rec: ToolRecorder,
+}
+
+impl Tool for GrepFilesTool {
+    const NAME: &'static str = "grep_files";
+    type Args = GrepFilesArgs;
+    type Output = String;
+    type Error = ToolErr;
+
+    fn description(&self) -> String {
+        "Search for text across declarative config files (or one file/directory prefix), returning file:line matches."
+            .to_string()
+    }
+    fn parameters(&self) -> Value {
+        schema_json::<Self::Args>()
+    }
+    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<String, ToolErr> {
+        let query = args.query.trim().to_string();
+        if query.is_empty() {
+            let err = Err(ToolErr("query must not be empty".to_string()));
+            self.rec
+                .record(Self::NAME, json!({ "query": args.query }), &err)
+                .await;
+            return err;
+        }
+        let case_sensitive = args.case_sensitive.unwrap_or(false);
+        let limit = args.limit.unwrap_or(50).clamp(1, 200);
+        let path_filter = args
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let arg_val = json!({
+            "query": query,
+            "path": path_filter,
+            "case_sensitive": case_sensitive,
+            "limit": limit,
+        });
+        let needle = if case_sensitive {
+            query.clone()
+        } else {
+            query.to_ascii_lowercase()
+        };
+
+        let out = match self.backend.list_config_files().await {
+            Ok(files) => {
+                let targets: Vec<String> = files
+                    .into_iter()
+                    .filter(|f| match path_filter.as_deref() {
+                        Some(pf) => f == pf || f.starts_with(pf),
+                        None => true,
+                    })
+                    .collect();
+                let mut matches = Vec::new();
+                let mut total_matches = 0usize;
+                for file in targets {
+                    let Ok(content) = self.backend.read_config_file(file.clone()).await else {
+                        continue;
+                    };
+                    for (idx, line) in content.lines().enumerate() {
+                        let matched = if case_sensitive {
+                            line.contains(&needle)
+                        } else {
+                            line.to_ascii_lowercase().contains(&needle)
+                        };
+                        if matched {
+                            total_matches += 1;
+                            if matches.len() < limit {
+                                matches.push(json!({
+                                    "path": file,
+                                    "line": idx + 1,
+                                    "text": truncate_str(line, 240),
+                                }));
+                            }
+                        }
+                    }
+                }
+                serde_json::to_string_pretty(&json!({
+                    "query": query,
+                    "total_matches": total_matches,
+                    "truncated": total_matches > matches.len(),
+                    "matches": matches,
+                }))
+                .map_err(|e| ToolErr(e.to_string()))
+            }
+            Err(e) => Err(ToolErr(e.to_string())),
+        };
+        self.rec.record(Self::NAME, arg_val, &out).await;
+        out
+    }
+}
+
+struct EditFileTool {
+    backend: Arc<dyn KernelBackend>,
+    autonomy: AgentAutonomy,
+    rec: ToolRecorder,
+}
+
+impl Tool for EditFileTool {
+    const NAME: &'static str = "edit_file";
+    type Args = EditFileArgs;
+    type Output = String;
+    type Error = ToolErr;
+
+    fn description(&self) -> String {
+        "Surgically replace one unique exact text snippet in a declarative config file, validate, simulate 24h, and either attach an approval diff card (propose/dry_run) or commit & hot-reload (direct mode)."
+            .to_string()
+    }
+    fn parameters(&self) -> Value {
+        schema_json::<Self::Args>()
+    }
+    async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<String, ToolErr> {
+        let effective = if args.dry_run.unwrap_or(false) {
+            AgentAutonomy::Propose
+        } else {
+            self.autonomy
+        };
+        let arg_val = json!({
+            "path": args.path,
+            "commit_message": args.commit_message,
+            "dry_run": args.dry_run.unwrap_or(false),
+        });
         let out = self
             .backend
-            .read_config_file(args.path)
+            .edit_config_file(
+                args.path,
+                args.old_text,
+                args.new_text,
+                args.commit_message,
+                effective,
+            )
             .await
+            .and_then(|res| Ok(serde_json::to_string_pretty(&res)?))
             .map_err(|e| ToolErr(e.to_string()));
         self.rec.record(Self::NAME, arg_val, &out).await;
         out
     }
 }
 
-struct WriteConfigFileTool {
+struct WriteFileTool {
     backend: Arc<dyn KernelBackend>,
     autonomy: AgentAutonomy,
     rec: ToolRecorder,
 }
 
-impl Tool for WriteConfigFileTool {
-    const NAME: &'static str = "write_config_file";
-    type Args = WriteConfigArgs;
+impl Tool for WriteFileTool {
+    const NAME: &'static str = "write_file";
+    type Args = WriteFileArgs;
     type Output = String;
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "Validate, simulate against historical events, and (in direct autonomy mode) commit and hot-reload a declarative config, Starlark automation, or Starlark dashboard file."
+        "Create a new declarative config/automation/dashboard file or replace an entire file. Prefer edit_file for targeted changes to existing files."
             .to_string()
     }
     fn parameters(&self) -> Value {
         schema_json::<Self::Args>()
     }
     async fn call(&self, _ctx: &mut ToolContext, args: Self::Args) -> Result<String, ToolErr> {
+        let effective = if args.dry_run.unwrap_or(false) {
+            AgentAutonomy::Propose
+        } else {
+            self.autonomy
+        };
         let arg_val = json!({
             "path": args.path,
             "commit_message": args.commit_message,
             "bytes": args.content.len(),
+            "dry_run": args.dry_run.unwrap_or(false),
         });
         let out = self
             .backend
-            .write_config_file(args.path, args.content, args.commit_message, self.autonomy)
+            .write_config_file(args.path, args.content, args.commit_message, effective)
             .await
             .and_then(|res| Ok(serde_json::to_string_pretty(&res)?))
             .map_err(|e| ToolErr(e.to_string()));
@@ -492,7 +1062,8 @@ impl Tool for AcquireLeaseTool {
         });
         let out = if self.autonomy != AgentAutonomy::Direct {
             Err(ToolErr(
-                "acquire_lease is disabled in propose autonomy mode".to_string(),
+                "control_device is disabled in review/propose mode (switch the composer toggle to Apply directly)"
+                    .to_string(),
             ))
         } else {
             let parsed: Result<TraitValue, ToolErr> = serde_json::from_value(args.desired)
@@ -539,7 +1110,7 @@ impl Tool for RollbackConfigTool {
     async fn call(&self, _ctx: &mut ToolContext, _args: Self::Args) -> Result<String, ToolErr> {
         let out = if self.autonomy != AgentAutonomy::Direct {
             Err(ToolErr(
-                "rollback_config is disabled in propose autonomy mode".to_string(),
+                "rollback_config is disabled in review/propose mode".to_string(),
             ))
         } else {
             self.backend
@@ -555,7 +1126,7 @@ impl Tool for RollbackConfigTool {
 
 pub const TRIAGE_PROMPT: &str = "\
 Perform a concise system health triage of this home. \
-Inspect driver health (`list_drivers`), declared entities (`list_entities`), and recent events/traces (`list_events_and_traces`). \
+Inspect driver health (`list_drivers`), declared entities (`query_entities`), and recent events/traces (`query_events`). \
 Report: (1) any degraded/auth_expired/unreachable drivers or read-only shadow bridges, (2) any unavailable or stale sensors/entities (like dead batteries), \
 (3) any active overrides or limit denials, and (4) clear, prioritized next actions.";
 
@@ -581,21 +1152,177 @@ Keep dashboards scannable: group into 4-8 balanced cards (by room or by function
 fn build_preamble(autonomy: AgentAutonomy) -> String {
     let mode_note = match autonomy {
         AgentAutonomy::Direct => {
-            "Config edits via `write_config_file` validate, simulate, commit to Git, and hot-reload immediately. Every edit is reversible via `rollback_config`."
+            "Direct mode: `edit_file` and `write_file` validate, simulate 24h, commit to Git, and hot-reload immediately (or pass `dry_run: true` to attach an approval card first). Every commit is reversible via `rollback_config`."
         }
         AgentAutonomy::Propose => {
-            "Proposal mode: `write_config_file` validates and simulates changes without applying them to disk; present the validated result clearly."
+            "Review mode (approval required): `edit_file` and `write_file` validate and simulate 24h without touching disk, and attach an interactive rich diff + Apply button directly in the chat UI. Call `edit_file`/`write_file` to propose changes instead of pasting manual markdown diffs."
         }
     };
     format!(
         "You are the embedded steward for `domusd`, a declarative local-first home automation system.\n\
          Always ground answers in live tool calls—never guess entity IDs, states, or config contents.\n\
+         Tooling tips:\n\
+         - Use `grep_files` and `read_file(path, offset, limit)` to inspect only the lines you need.\n\
+         - Prefer `edit_file(path, old_text, new_text, commit_message)` for targeted edits to existing files; use `write_file` only for new files or full rewrites.\n\
+         - Use `query_discovery` and `query_entities` with `query`/`driver`/`room`/`quality` filters instead of scanning everything.\n\
+         - In topology TOML, prefer inline dotted traits matching the surrounding file style (e.g. `traits.switchable = {{ driver = \"...\", device = \"...\" }}`).\n\
          Use plain, human-friendly language (say \"override\" or \"paused automation\", never jargon like \"lease\" or \"arbitrator\").\n\
          Starlark Automations (`automations/*.star`): define pure `reconcile(world, clock)` and/or `on_event(event, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, or `alert(...)`. Builtins: `param(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
          {DASHBOARD_DSL_GUIDE}\n\
          {mode_note}\n\
+         History may include `[Tools executed in this turn: ...]` notes summarizing prior tool calls and proposal outcomes; never echo those bracketed notes in your own replies.\n\
          Keep responses concise, concrete, and formatted in clean Markdown."
     )
+}
+
+type ProposalStatusMap = HashMap<Uuid, (ConfigProposalStatus, Option<String>)>;
+
+fn extract_proposal_id(result: &str) -> Option<Uuid> {
+    let v = serde_json::from_str::<Value>(result).ok()?;
+    let pid = v.get("proposal_id")?.as_str()?;
+    Uuid::parse_str(pid).ok()
+}
+
+fn collect_history_proposal_ids(messages: &[AgentMessageRecord]) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    for m in messages {
+        if m.role != "assistant" {
+            continue;
+        }
+        for part in &m.parts {
+            if let AgentMessagePart::ToolCall {
+                result: Some(res), ..
+            } = part
+                && let Some(id) = extract_proposal_id(res)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        for tc in &m.tool_calls {
+            if let Some(id) = extract_proposal_id(&tc.result)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// Builds a compact factual summary of tool calls performed in a prior assistant
+/// turn (including current live proposal statuses) so subsequent turns know what
+/// was already read, queried, edited, applied, or dismissed.
+fn format_assistant_history(
+    m: &AgentMessageRecord,
+    proposal_statuses: &ProposalStatusMap,
+) -> String {
+    let mut entries = Vec::new();
+    for part in &m.parts {
+        if let AgentMessagePart::ToolCall {
+            tool,
+            arguments,
+            status,
+            result,
+            ..
+        } = part
+        {
+            let ok = *status == ToolPartStatus::Ok;
+            entries.push(summarize_tool_call(
+                tool,
+                arguments,
+                ok,
+                result.as_deref().unwrap_or(""),
+                proposal_statuses,
+            ));
+        }
+    }
+    if entries.is_empty() {
+        for tc in &m.tool_calls {
+            entries.push(summarize_tool_call(
+                &tc.tool,
+                &tc.arguments,
+                tc.ok,
+                &tc.result,
+                proposal_statuses,
+            ));
+        }
+    }
+    if entries.is_empty() {
+        return m.content.clone();
+    }
+    let summary = entries.join("; ");
+    if m.content.trim().is_empty() {
+        format!("[Tools executed in this turn: {summary}]")
+    } else {
+        format!("[Tools executed in this turn: {summary}]\n\n{}", m.content)
+    }
+}
+
+fn short_hash(hash: &str) -> String {
+    hash.chars().take(7).collect()
+}
+
+fn summarize_tool_call(
+    tool: &str,
+    args: &Value,
+    ok: bool,
+    result: &str,
+    proposal_statuses: &ProposalStatusMap,
+) -> String {
+    let arg_gist = args
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter(|(k, v)| {
+                    !v.is_null() && *k != "content" && *k != "old_text" && *k != "new_text"
+                })
+                .map(|(k, v)| match v {
+                    Value::String(s) => format!("{k}={:?}", truncate_str(s, 48)),
+                    other => format!("{k}={}", truncate_str(&other.to_string(), 32)),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let status_note = if !ok {
+        format!("error: {}", truncate_str(result, 80))
+    } else if let Ok(v) = serde_json::from_str::<Value>(result) {
+        if let Some(pid) = v.get("proposal_id").and_then(Value::as_str) {
+            match Uuid::parse_str(pid)
+                .ok()
+                .and_then(|id| proposal_statuses.get(&id))
+            {
+                Some((ConfigProposalStatus::Applied, Some(hash))) => {
+                    format!(
+                        "proposed proposal_id={pid} (APPLIED by user, commit {})",
+                        short_hash(hash)
+                    )
+                }
+                Some((ConfigProposalStatus::Applied, None)) => {
+                    format!("proposed proposal_id={pid} (APPLIED by user)")
+                }
+                Some((ConfigProposalStatus::Dismissed, _)) => {
+                    format!("proposed proposal_id={pid} (DISMISSED by user)")
+                }
+                Some((ConfigProposalStatus::Pending, _)) => {
+                    format!("proposed proposal_id={pid} (pending user approval)")
+                }
+                None => format!("proposed proposal_id={pid}"),
+            }
+        } else if let Some(hash) = v.get("commit_hash").and_then(Value::as_str) {
+            format!("committed {}", short_hash(hash))
+        } else {
+            "ok".to_string()
+        }
+    } else {
+        "ok".to_string()
+    };
+    if arg_gist.is_empty() {
+        format!("{tool}() -> {status_note}")
+    } else {
+        format!("{tool}({arg_gist}) -> {status_note}")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -857,6 +1584,12 @@ pub async fn run_agent_turn_stream<F>(
 where
     F: FnMut(AgentStreamEvent) + Send,
 {
+    let effective_autonomy = match (cfg.autonomy, options.autonomy) {
+        (AgentAutonomy::Propose, _) => AgentAutonomy::Propose,
+        (AgentAutonomy::Direct, Some(requested)) => requested,
+        (AgentAutonomy::Direct, None) => AgentAutonomy::Direct,
+    };
+
     let active_model = options
         .model
         .as_deref()
@@ -870,8 +1603,8 @@ where
     let rec = ToolRecorder::new();
 
     let mut builder = AgentBuilder::new(model)
-        .preamble(build_preamble(cfg.autonomy))
-        .tool(ListEntitiesTool {
+        .preamble(build_preamble(effective_autonomy))
+        .tool(QueryEntitiesTool {
             backend: backend.clone(),
             rec: rec.clone(),
         })
@@ -883,25 +1616,34 @@ where
             backend: backend.clone(),
             rec: rec.clone(),
         })
-        .tool(ListDiscoveryTool {
+        .tool(QueryDiscoveryTool {
             backend: backend.clone(),
             rec: rec.clone(),
         })
-        .tool(ListEventsAndTracesTool {
+        .tool(QueryEventsTool {
             backend: backend.clone(),
             rec: rec.clone(),
         })
-        .tool(ListConfigFilesTool {
+        .tool(ListFilesTool {
             backend: backend.clone(),
             rec: rec.clone(),
         })
-        .tool(ReadConfigFileTool {
+        .tool(ReadFileTool {
             backend: backend.clone(),
             rec: rec.clone(),
         })
-        .tool(WriteConfigFileTool {
+        .tool(GrepFilesTool {
             backend: backend.clone(),
-            autonomy: cfg.autonomy,
+            rec: rec.clone(),
+        })
+        .tool(EditFileTool {
+            backend: backend.clone(),
+            autonomy: effective_autonomy,
+            rec: rec.clone(),
+        })
+        .tool(WriteFileTool {
+            backend: backend.clone(),
+            autonomy: effective_autonomy,
             rec: rec.clone(),
         });
 
@@ -914,16 +1656,16 @@ where
         builder = builder.additional_params(json!({ "reasoning_effort": effort }));
     }
 
-    if cfg.autonomy == AgentAutonomy::Direct {
+    if effective_autonomy == AgentAutonomy::Direct {
         builder = builder
             .tool(AcquireLeaseTool {
                 backend: backend.clone(),
-                autonomy: cfg.autonomy,
+                autonomy: effective_autonomy,
                 rec: rec.clone(),
             })
             .tool(RollbackConfigTool {
-                backend,
-                autonomy: cfg.autonomy,
+                backend: backend.clone(),
+                autonomy: effective_autonomy,
                 rec: rec.clone(),
             });
     }
@@ -933,11 +1675,18 @@ where
     let start = prior_messages
         .len()
         .saturating_sub(MAX_LLM_HISTORY_MESSAGES);
-    let history: Vec<Message> = prior_messages[start..]
+    let history_slice = &prior_messages[start..];
+    let mut proposal_statuses = ProposalStatusMap::new();
+    for pid in collect_history_proposal_ids(history_slice) {
+        if let Some(status) = backend.get_proposal_status(pid).await {
+            proposal_statuses.insert(pid, status);
+        }
+    }
+    let history: Vec<Message> = history_slice
         .iter()
         .map(|m| {
             if m.role == "assistant" {
-                Message::assistant(m.content.clone())
+                Message::assistant(format_assistant_history(m, &proposal_statuses))
             } else {
                 build_user_message(&m.content, &m.attachments)
             }
@@ -1018,7 +1767,7 @@ where
                     .map(|c| c.to_text("[image]"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let preview = truncate_str(&text, 4000);
+                let preview = truncate_str(&text, 12000);
                 let id = tool_result.call.to_string();
                 let tool = tool_result.name.to_string();
                 let ok = !tool_result.is_error;
@@ -1134,5 +1883,68 @@ mod tests {
         assert!(validate_declarative_rel_path("/etc/passwd").is_err());
         assert!(validate_declarative_rel_path(".git/config").is_err());
         assert!(validate_declarative_rel_path("secrets.env").is_err());
+    }
+
+    #[test]
+    fn surgical_edit_replaces_unique_and_rejects_ambiguous() {
+        let src = "a = 1\nb = 2\nc = 3\n";
+        let edited = apply_surgical_edit(src, "b = 2", "b = 42").unwrap();
+        assert_eq!(edited, "a = 1\nb = 42\nc = 3\n");
+        assert!(apply_surgical_edit(src, "missing", "x").is_err());
+        assert!(apply_surgical_edit("x\nx\n", "x", "y").is_err());
+        assert!(apply_surgical_edit(src, "b = 2", "b = 2").is_err());
+    }
+
+    #[test]
+    fn unified_diff_includes_context_and_changes() {
+        let old = "line1\nline2\nline3\nold_val\nline5\n";
+        let new = "line1\nline2\nline3\nnew_val\nadded\nline5\n";
+        let d = unified_diff("topology/home.toml", old, new, 4096);
+        assert!(d.contains("--- a/topology/home.toml"));
+        assert!(d.contains("+++ b/topology/home.toml"));
+        assert!(d.contains("-old_val\n+new_val\n+added\n"));
+        assert!(d.contains(" line3\n"));
+        assert!(d.contains(" line5\n"));
+    }
+
+    #[test]
+    fn assistant_history_preserves_prior_tool_calls() {
+        let pid = Uuid::now_v7();
+        let msg = AgentMessageRecord {
+            id: Uuid::now_v7(),
+            role: "assistant".into(),
+            content: "Looks good.".into(),
+            thinking: String::new(),
+            tool_calls: Vec::new(),
+            parts: vec![AgentMessagePart::ToolCall {
+                id: "c1".into(),
+                tool: "edit_file".into(),
+                arguments: json!({
+                    "path": "topology/home.toml",
+                    "old_text": "secret_long_text",
+                    "new_text": "replacement",
+                    "commit_message": "feat: add oven light"
+                }),
+                status: ToolPartStatus::Ok,
+                result: Some(format!(r#"{{"proposal_id":"{pid}","applied":false}}"#)),
+            }],
+            attachments: Vec::new(),
+            created_at: Utc::now(),
+        };
+        let mut statuses = ProposalStatusMap::new();
+        statuses.insert(
+            pid,
+            (ConfigProposalStatus::Applied, Some("8093d27abcdef".into())),
+        );
+        let rendered = format_assistant_history(&msg, &statuses);
+        assert!(rendered.contains("edit_file("));
+        assert!(rendered.contains(&format!("proposal_id={pid}")));
+        assert!(rendered.contains("APPLIED by user, commit 8093d27"));
+        assert!(!rendered.contains("secret_long_text"));
+        assert!(rendered.ends_with("Looks good."));
+
+        statuses.insert(pid, (ConfigProposalStatus::Dismissed, None));
+        let rendered_dismissed = format_assistant_history(&msg, &statuses);
+        assert!(rendered_dismissed.contains("DISMISSED by user"));
     }
 }

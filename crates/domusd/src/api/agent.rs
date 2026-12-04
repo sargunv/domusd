@@ -2,18 +2,20 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use domus_agent::{
     AgentAutonomy, AgentRunOptions, AgentStreamEvent, TRIAGE_PROMPT, generate_session_title,
 };
-use domus_store::AgentAttachment;
+use domus_store::{AgentAttachment, UserRole};
 use futures_util::stream;
 use serde::Deserialize;
 
+use super::auth::AuthPrincipal;
 use super::error::{ApiError, ApiResult, parse_uuid_param};
+use crate::agent_backend::ProposalApplyError;
 use crate::runtime::KernelRuntime;
 
 #[derive(Deserialize)]
@@ -33,6 +35,8 @@ pub struct SendMessageRequest {
     model: Option<String>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    autonomy: Option<AgentAutonomy>,
     #[serde(default)]
     attachments: Vec<AgentAttachment>,
 }
@@ -235,7 +239,26 @@ pub async fn delete_agent_session(
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
+pub(crate) fn resolve_effective_autonomy(
+    requested: Option<AgentAutonomy>,
+    server: AgentAutonomy,
+    role: UserRole,
+) -> AgentAutonomy {
+    // Default to approval/propose mode unless the caller explicitly requests
+    // direct mode AND both the server policy and the user's role allow it.
+    let requested = requested.unwrap_or(AgentAutonomy::Propose);
+    if requested == AgentAutonomy::Direct
+        && server == AgentAutonomy::Direct
+        && role == UserRole::Admin
+    {
+        AgentAutonomy::Direct
+    } else {
+        AgentAutonomy::Propose
+    }
+}
+
 pub async fn send_agent_message(
+    Extension(principal): Extension<AuthPrincipal>,
     State(rt): State<KernelRuntime>,
     Path(id): Path<String>,
     Json(req): Json<SendMessageRequest>,
@@ -283,9 +306,13 @@ pub async fn send_agent_message(
         )
         .await?;
 
+    let effective_autonomy =
+        resolve_effective_autonomy(req.autonomy, agent_cfg.autonomy, principal.role);
+
     let run_options = AgentRunOptions {
         model: req.model,
         reasoning_effort: req.reasoning_effort,
+        autonomy: Some(effective_autonomy),
         attachments: req.attachments,
     };
 
@@ -438,7 +465,10 @@ pub async fn run_agent_triage(State(rt): State<KernelRuntime>) -> ApiResult<impl
             session.id,
             Vec::new(),
             TRIAGE_PROMPT.to_string(),
-            AgentRunOptions::default(),
+            AgentRunOptions {
+                autonomy: Some(AgentAutonomy::Propose),
+                ..AgentRunOptions::default()
+            },
         )
         .await
         .map_err(|err| ApiError::internal(err.to_string()))?;
@@ -450,4 +480,92 @@ pub async fn run_agent_triage(State(rt): State<KernelRuntime>) -> ApiResult<impl
             "user_message": user_msg,
         })),
     ))
+}
+
+pub async fn get_agent_proposal(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let proposal_id = parse_uuid_param(&id, "proposal id")?;
+    let proposal = rt
+        .store
+        .get_config_proposal(proposal_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+    let current_matches_base = rt.proposal_base_matches(&proposal);
+    Ok(Json(serde_json::json!({
+        "id": proposal.id,
+        "path": proposal.path,
+        "commit_message": proposal.commit_message,
+        "old_content": proposal.old_content,
+        "new_content": proposal.new_content,
+        "simulation_actions": proposal.simulation_actions,
+        "status": proposal.status,
+        "commit_hash": proposal.commit_hash,
+        "created_at": proposal.created_at,
+        "resolved_at": proposal.resolved_at,
+        "current_matches_base": current_matches_base,
+    })))
+}
+
+pub async fn apply_agent_proposal(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let proposal_id = parse_uuid_param(&id, "proposal id")?;
+    let (proposal, outcome) =
+        rt.apply_config_proposal(proposal_id)
+            .await
+            .map_err(|err| match err {
+                ProposalApplyError::NotFound => ApiError::not_found("proposal not found"),
+                ProposalApplyError::BadRequest(msg) => ApiError::bad_request(msg),
+                ProposalApplyError::Conflict(msg) => ApiError::conflict(msg),
+                ProposalApplyError::Internal(msg) => ApiError::internal(msg),
+            })?;
+    Ok(Json(serde_json::json!({
+        "proposal": {
+            "id": proposal.id,
+            "path": proposal.path,
+            "commit_message": proposal.commit_message,
+            "old_content": proposal.old_content,
+            "new_content": proposal.new_content,
+            "simulation_actions": proposal.simulation_actions,
+            "status": proposal.status,
+            "commit_hash": proposal.commit_hash,
+            "created_at": proposal.created_at,
+            "resolved_at": proposal.resolved_at,
+            "current_matches_base": false,
+        },
+        "outcome": outcome,
+    })))
+}
+
+pub async fn dismiss_agent_proposal(
+    State(rt): State<KernelRuntime>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let proposal_id = parse_uuid_param(&id, "proposal id")?;
+    let proposal = rt
+        .dismiss_config_proposal(proposal_id)
+        .await
+        .map_err(|err| match err {
+            ProposalApplyError::NotFound => ApiError::not_found("proposal not found"),
+            ProposalApplyError::BadRequest(msg) => ApiError::bad_request(msg),
+            ProposalApplyError::Conflict(msg) => ApiError::conflict(msg),
+            ProposalApplyError::Internal(msg) => ApiError::internal(msg),
+        })?;
+    let current_matches_base = rt.proposal_base_matches(&proposal);
+    Ok(Json(serde_json::json!({
+        "id": proposal.id,
+        "path": proposal.path,
+        "commit_message": proposal.commit_message,
+        "old_content": proposal.old_content,
+        "new_content": proposal.new_content,
+        "simulation_actions": proposal.simulation_actions,
+        "status": proposal.status,
+        "commit_hash": proposal.commit_hash,
+        "created_at": proposal.created_at,
+        "resolved_at": proposal.resolved_at,
+        "current_matches_base": current_matches_base,
+    })))
 }
