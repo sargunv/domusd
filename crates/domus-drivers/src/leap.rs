@@ -14,8 +14,10 @@ use chrono::Utc;
 use domus_core::{
     ButtonPress, DiscoveredDevice, DriverHealth, DriverStatus, TraitKind, TraitValue, ValueQuality,
 };
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::net::TcpStream;
@@ -84,6 +86,27 @@ pub fn leap_subscribe(url: &str, tag: &str) -> String {
             "ClientTag": tag,
             "Url": url
         }
+    })
+    .to_string()
+}
+
+/// Build a LEAP `ReadRequest` for a single zone's current status.
+pub fn leap_read_zone_status(zone_href: &str, tag: &str) -> String {
+    json!({
+        "CommuniqueType": "ReadRequest",
+        "Header": {
+            "ClientTag": tag,
+            "Url": format!("{}/status", zone_href.trim_end_matches('/'))
+        }
+    })
+    .to_string()
+}
+
+/// Build a LEAP keepalive `ReadRequest` (`/server/1/status/ping`).
+pub fn leap_ping(tag: &str) -> String {
+    json!({
+        "CommuniqueType": "ReadRequest",
+        "Header": { "ClientTag": tag, "Url": "/server/1/status/ping" }
     })
     .to_string()
 }
@@ -183,15 +206,86 @@ pub fn parse_leap_frame(line: &str) -> Option<LeapEvent> {
     None
 }
 
+/// Verifies the Lutron Caseta Smart Bridge TLS certificate by exact DER pin
+/// against `ca_cert_file`. Caseta L-BDG2 bridges present their self-signed CA
+/// certificate (`BasicConstraints: CA:TRUE`, no IP SAN) as the TLS end-entity
+/// certificate, which `rustls`'s strict WebPKI verifier rejects with
+/// `CaUsedAsEndEntity`.
+#[derive(Debug)]
+struct PinnedLutronCertVerifier {
+    pinned_certs: Vec<Vec<u8>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for PinnedLutronCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        if self
+            .pinned_certs
+            .iter()
+            .any(|pin| pin.as_slice() == end_entity.as_ref())
+        {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 fn load_leap_tls_config(opts: &LutronLeapOptions) -> anyhow::Result<Arc<ClientConfig>> {
-    let mut roots = RootCertStore::empty();
+    let mut pinned_certs = Vec::new();
     let mut ca_reader = BufReader::new(
         File::open(&opts.ca_cert_file)
             .with_context(|| format!("opening Lutron CA cert {}", opts.ca_cert_file))?,
     );
     for cert in rustls_pemfile::certs(&mut ca_reader) {
         let cert: CertificateDer<'static> = cert.context("parsing Lutron CA cert")?;
-        roots.add(cert).context("adding Lutron CA cert")?;
+        pinned_certs.push(cert.as_ref().to_vec());
+    }
+    if pinned_certs.is_empty() {
+        anyhow::bail!("no certificates found in {}", opts.ca_cert_file);
     }
 
     let mut cert_reader = BufReader::new(
@@ -210,13 +304,18 @@ fn load_leap_tls_config(opts: &LutronLeapOptions) -> anyhow::Result<Arc<ClientCo
         .context("parsing Lutron client key")?
         .ok_or_else(|| anyhow::anyhow!("no private key found in {}", opts.client_key_file))?;
 
-    let cfg =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .context("configuring Lutron LEAP TLS protocol versions")?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(certs, key)
-            .context("building Lutron LEAP mTLS config")?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(PinnedLutronCertVerifier {
+        pinned_certs,
+        provider: provider.clone(),
+    });
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("configuring Lutron LEAP TLS protocol versions")?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_auth_cert(certs, key)
+        .context("building Lutron LEAP mTLS config")?;
     Ok(Arc::new(cfg))
 }
 
@@ -297,12 +396,30 @@ pub fn spawn_lutron_leap_driver(
 
                             let mut lines = AsyncBufReader::new(reader).lines();
                             let mut seq: u64 = 1;
+                            let mut ping_ticker = tokio::time::interval(Duration::from_secs(60));
+                            ping_ticker.tick().await;
                             loop {
                                 tokio::select! {
+                                    _ = ping_ticker.tick() => {
+                                        seq += 1;
+                                        let ping = leap_ping(&format!("ping-{seq}"));
+                                        if writer.write_all(format!("{ping}\r\n").as_bytes()).await.is_err() {
+                                            break;
+                                        }
+                                    }
                                     line_res = lines.next_line() => {
                                         match line_res {
                                             Ok(Some(line)) => {
                                                 if let Some(ev) = parse_leap_frame(&line) {
+                                                    if let LeapEvent::ZonesList(ref zones) = ev {
+                                                        for (href, _) in zones {
+                                                            seq += 1;
+                                                            let req = leap_read_zone_status(href, &format!("init-st-{seq}"));
+                                                            if writer.write_all(format!("{req}\r\n").as_bytes()).await.is_err() {
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
                                                     handle_leap_event(ev, &tx).await;
                                                 }
                                             }
