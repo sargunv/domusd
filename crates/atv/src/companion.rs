@@ -4,7 +4,8 @@
 //! `TVSystemStatus` push events), and app listing/launching.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::ops::{BitAnd, BitOr};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -19,6 +20,7 @@ use crate::hap::srp::{PairSetupState, PairVerifyState};
 use crate::hap::tlv8::{check_tlv_error, read_tlv};
 use crate::hap::{HapCipher, HapCredentials};
 use crate::opack::{self, OpackValue};
+use crate::rti::{self, TextInputSession};
 
 const FRAME_PS_START: u8 = 3;
 const FRAME_PS_NEXT: u8 = 4;
@@ -33,6 +35,8 @@ const MSG_REQUEST: u64 = 2;
 const MSG_RESPONSE: u64 = 3;
 
 const MAX_COMPANION_FRAME: usize = 2 * 1024 * 1024;
+const TOUCHPAD_MAX_COORD: u16 = 1000;
+const TOUCHPAD_STEP_MS: u64 = 16;
 
 /// Remote control HID buttons supported by Companion Link (`_hidC`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +98,70 @@ pub enum MediaControlCommand {
     Pause = 2,
     NextTrack = 3,
     PreviousTrack = 4,
+    GetVolume = 5,
+    SetVolume = 6,
+    SkipBy = 7,
+    FastForwardBegin = 8,
+    FastForwardEnd = 9,
+    RewindBegin = 10,
+    RewindEnd = 11,
+    GetCaptionSettings = 12,
+    SetCaptionSettings = 13,
+}
+
+/// Bitflags reported by Companion `_iMC` (`_mcF`) indicating available media controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MediaControlFlags(pub u64);
+
+impl MediaControlFlags {
+    pub const NO_CONTROLS: Self = Self(0x0000);
+    pub const PLAY: Self = Self(0x0001);
+    pub const PAUSE: Self = Self(0x0002);
+    pub const NEXT_TRACK: Self = Self(0x0004);
+    pub const PREVIOUS_TRACK: Self = Self(0x0008);
+    pub const FAST_FORWARD: Self = Self(0x0010);
+    pub const REWIND: Self = Self(0x0020);
+    pub const VOLUME: Self = Self(0x0100);
+    pub const SKIP_FORWARD: Self = Self(0x0200);
+    pub const SKIP_BACKWARD: Self = Self(0x0400);
+
+    pub const fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl From<u64> for MediaControlFlags {
+    fn from(bits: u64) -> Self {
+        Self(bits)
+    }
+}
+
+impl BitOr for MediaControlFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitAnd for MediaControlFlags {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
 }
 
 /// Touchpad phase for Companion `_hidT` events.
@@ -141,10 +209,21 @@ pub struct AppInfo {
     pub name: String,
 }
 
+/// User profile / account available on Apple TV (`FetchUserAccountsEvent`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserAccount {
+    pub account_id: String,
+    pub name: String,
+}
+
 /// Async push events emitted by a live Companion Link session.
 #[derive(Debug, Clone)]
 pub enum CompanionEvent {
     PowerState(PowerState),
+    MediaControlFlags(MediaControlFlags),
+    TextInputStarted(TextInputSession),
+    TextInputUpdated(TextInputSession),
+    TextInputStopped,
     Event { name: String },
     Disconnected(String),
 }
@@ -335,12 +414,16 @@ enum OutboundFrame {
 }
 
 /// Live encrypted Companion Link client for remote buttons, touch/swipe,
-/// power state, and app launching.
+/// RTI keyboard sessions, volume/media controls, power state, accounts, and
+/// app launching.
 #[derive(Clone)]
 pub struct CompanionClient {
     tx: mpsc::Sender<OutboundFrame>,
     events_tx: broadcast::Sender<CompanionEvent>,
     started_at: Instant,
+    text_input: Arc<StdMutex<Option<TextInputSession>>>,
+    media_control_flags: Arc<StdMutex<MediaControlFlags>>,
+    session_id: Arc<StdMutex<Option<u64>>>,
     _task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
@@ -414,6 +497,9 @@ impl CompanionClient {
         let (tx, mut rx) = mpsc::channel::<OutboundFrame>(64);
         let (events_tx, _) = broadcast::channel(64);
         let events_bg = events_tx.clone();
+        let text_input: Arc<StdMutex<Option<TextInputSession>>> = Arc::new(StdMutex::new(None));
+        let media_control_flags: Arc<StdMutex<MediaControlFlags>> =
+            Arc::new(StdMutex::new(MediaControlFlags::NO_CONTROLS));
 
         let (mut rd, mut wr) = stream.into_split();
         let out_cipher = Arc::new(Mutex::new(HapCipher::new_12byte_nonce(out_key, in_key)));
@@ -424,6 +510,8 @@ impl CompanionClient {
 
         let pending_reader = pending.clone();
         let events_reader = events_bg.clone();
+        let text_input_reader = text_input.clone();
+        let mcf_reader = media_control_flags.clone();
         let reader_task = tokio::spawn(async move {
             let mut in_cipher = in_cipher;
             let err_msg: String = loop {
@@ -472,17 +560,102 @@ impl CompanionClient {
                                 .unwrap_or_default()
                                 .to_string();
                             debug!(event = %name, "Companion event received");
-                            if name == "TVSystemStatus"
-                                && let Some(st) = msg
-                                    .get("_c")
-                                    .and_then(|c| c.get("state"))
-                                    .and_then(OpackValue::as_u64)
-                            {
-                                let _ = events_reader.send(CompanionEvent::PowerState(
-                                    PowerState::from_companion_state(st),
-                                ));
-                            } else {
-                                let _ = events_reader.send(CompanionEvent::Event { name });
+                            let content = msg.get("_c");
+                            match name.as_str() {
+                                "TVSystemStatus" | "SystemStatus" => {
+                                    if let Some(st) = content
+                                        .and_then(|c| c.get("state"))
+                                        .and_then(OpackValue::as_u64)
+                                    {
+                                        let _ = events_reader.send(CompanionEvent::PowerState(
+                                            PowerState::from_companion_state(st),
+                                        ));
+                                    } else {
+                                        let _ = events_reader.send(CompanionEvent::Event { name });
+                                    }
+                                }
+                                "_iMC" => {
+                                    if let Some(raw_flags) = content
+                                        .and_then(|c| c.get("_mcF"))
+                                        .and_then(OpackValue::as_u64)
+                                    {
+                                        let flags = MediaControlFlags::from_bits(raw_flags);
+                                        *mcf_reader.lock().unwrap_or_else(|e| e.into_inner()) =
+                                            flags;
+                                        let _ = events_reader
+                                            .send(CompanionEvent::MediaControlFlags(flags));
+                                    } else {
+                                        let _ = events_reader.send(CompanionEvent::Event { name });
+                                    }
+                                }
+                                "_tiStarted" => {
+                                    if let Some(ti_bytes) = content
+                                        .and_then(|c| c.get("_tiD"))
+                                        .and_then(OpackValue::as_bytes)
+                                    {
+                                        match rti::parse_rti_payload(ti_bytes) {
+                                            Ok(payload) => {
+                                                let session = {
+                                                    let mut slot = text_input_reader
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    let merged = payload.merge_into(slot.as_ref());
+                                                    if let Some(ref s) = merged {
+                                                        *slot = Some(s.clone());
+                                                    }
+                                                    merged
+                                                };
+                                                if let Some(s) = session {
+                                                    let _ = events_reader
+                                                        .send(CompanionEvent::TextInputStarted(s));
+                                                }
+                                            }
+                                            Err(err) => {
+                                                debug!(error = %err, "failed to parse _tiStarted _tiD");
+                                            }
+                                        }
+                                    } else {
+                                        let _ = events_reader.send(CompanionEvent::Event { name });
+                                    }
+                                }
+                                "_tiC" => {
+                                    if let Some(ti_bytes) = content
+                                        .and_then(|c| c.get("_tiD"))
+                                        .and_then(OpackValue::as_bytes)
+                                    {
+                                        match rti::parse_rti_payload(ti_bytes) {
+                                            Ok(payload) => {
+                                                let session = {
+                                                    let mut slot = text_input_reader
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    let merged = payload.merge_into(slot.as_ref());
+                                                    if let Some(ref s) = merged {
+                                                        *slot = Some(s.clone());
+                                                    }
+                                                    merged
+                                                };
+                                                if let Some(s) = session {
+                                                    let _ = events_reader
+                                                        .send(CompanionEvent::TextInputUpdated(s));
+                                                }
+                                            }
+                                            Err(err) => {
+                                                debug!(error = %err, "failed to parse _tiC _tiD");
+                                            }
+                                        }
+                                    } else {
+                                        let _ = events_reader.send(CompanionEvent::Event { name });
+                                    }
+                                }
+                                "_tiStopped" => {
+                                    *text_input_reader.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        None;
+                                    let _ = events_reader.send(CompanionEvent::TextInputStopped);
+                                }
+                                _ => {
+                                    let _ = events_reader.send(CompanionEvent::Event { name });
+                                }
                             }
                         }
                         _ => {}
@@ -556,10 +729,13 @@ impl CompanionClient {
             tx,
             events_tx,
             started_at: Instant::now(),
+            text_input,
+            media_control_flags,
+            session_id: Arc::new(StdMutex::new(None)),
             _task: Arc::new(Mutex::new(Some(writer_task))),
         };
 
-        // 3. Companion Link session setup (exact tvOS 17–26 sequence)
+        // 3. Companion Link session setup (exact tvOS 17–26+ sequence)
         let client_id = creds.client_id_str();
         let rp_id = client_id
             .replace('-', "")
@@ -589,15 +765,15 @@ impl CompanionClient {
             .request(
                 "_touchStart",
                 OpackValue::dict([
-                    ("_height", OpackValue::from(1000.0f64)),
+                    ("_height", OpackValue::from(f64::from(TOUCHPAD_MAX_COORD))),
                     ("_tFl", OpackValue::from(0u64)),
-                    ("_width", OpackValue::from(1000.0f64)),
+                    ("_width", OpackValue::from(f64::from(TOUCHPAD_MAX_COORD))),
                 ]),
             )
             .await;
 
         let local_sid: u32 = rand::rng().random();
-        let _ = client
+        if let Ok(resp) = client
             .request(
                 "_sessionStart",
                 OpackValue::dict([
@@ -605,7 +781,15 @@ impl CompanionClient {
                     ("_sid", OpackValue::from(u64::from(local_sid))),
                 ]),
             )
-            .await;
+            .await
+            && let Some(remote_sid) = resp
+                .get("_c")
+                .and_then(|c| c.get("_sid"))
+                .and_then(OpackValue::as_u64)
+        {
+            let combined_sid = (remote_sid << 32) | u64::from(local_sid);
+            *client.session_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(combined_sid);
+        }
 
         // Required on tvOS 17+ before FetchAttentionState responds.
         let _ = client
@@ -615,6 +799,22 @@ impl CompanionClient {
             )
             .await;
 
+        // Subscribe to Remote Text Input sessions and parse any already-focused field.
+        if let Ok(resp) = client
+            .request("_tiStart", OpackValue::Dict(Vec::new()))
+            .await
+            && let Some(ti_bytes) = resp
+                .get("_c")
+                .and_then(|c| c.get("_tiD"))
+                .and_then(OpackValue::as_bytes)
+            && let Ok(session) = rti::parse_text_input_session(ti_bytes)
+        {
+            *client.text_input.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.clone());
+            let _ = client
+                .events_tx
+                .send(CompanionEvent::TextInputStarted(session));
+        }
+
         let _ = client
             .send_event(
                 "_interest",
@@ -623,6 +823,7 @@ impl CompanionClient {
                     OpackValue::Array(vec![
                         OpackValue::from("_iMC"),
                         OpackValue::from("TVSystemStatus"),
+                        OpackValue::from("SystemStatus"),
                     ]),
                 )]),
             )
@@ -634,6 +835,65 @@ impl CompanionClient {
 
     pub fn subscribe(&self) -> broadcast::Receiver<CompanionEvent> {
         self.events_tx.subscribe()
+    }
+
+    /// Return the currently active RTI keyboard session, if a text field is focused.
+    pub fn current_text_input(&self) -> Option<TextInputSession> {
+        self.text_input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Return the most recently observed Companion media control capability flags (`_iMC`).
+    pub fn media_control_flags(&self) -> MediaControlFlags {
+        *self
+            .media_control_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Gracefully tear down the Companion session (`_interest`, `_sessionStop`,
+    /// `_touchStop`, `_tiStop`) and stop the background I/O tasks.
+    pub async fn disconnect(&self) -> Result<()> {
+        let _ = self
+            .send_event(
+                "_interest",
+                OpackValue::dict([(
+                    "_deregEvents",
+                    OpackValue::Array(vec![
+                        OpackValue::from("_iMC"),
+                        OpackValue::from("TVSystemStatus"),
+                        OpackValue::from("SystemStatus"),
+                    ]),
+                )]),
+            )
+            .await;
+
+        let sid = *self.session_id.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sid) = sid {
+            let _ = self
+                .request(
+                    "_sessionStop",
+                    OpackValue::dict([
+                        ("_srvT", OpackValue::from("com.apple.tvremoteservices")),
+                        ("_sid", OpackValue::from(sid)),
+                    ]),
+                )
+                .await;
+        }
+        let _ = self
+            .request(
+                "_touchStop",
+                OpackValue::dict([("_i", OpackValue::from(1u64))]),
+            )
+            .await;
+        let _ = self.request("_tiStop", OpackValue::Dict(Vec::new())).await;
+
+        if let Some(handle) = self._task.lock().await.take() {
+            handle.abort();
+        }
+        Ok(())
     }
 
     async fn request(&self, identifier: &str, content: OpackValue) -> Result<OpackValue> {
@@ -662,10 +922,25 @@ impl CompanionClient {
             .map_err(|_| anyhow::anyhow!("Companion client disconnected"))
     }
 
-    /// Press and release a remote control HID button.
+    // -----------------------------------------------------------------------
+    // Remote HID buttons & touchpad gestures
+    // -----------------------------------------------------------------------
+
+    /// Press and release a remote control HID button (30 ms hold).
     pub async fn press_button(&self, button: RemoteButton) -> Result<()> {
+        self.press_button_with_duration(button, 30).await
+    }
+
+    /// Press a remote control HID button, hold it for `hold_ms`, and release it.
+    pub async fn press_button_with_duration(
+        &self,
+        button: RemoteButton,
+        hold_ms: u64,
+    ) -> Result<()> {
         self.hid_command(true, button).await?;
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        if hold_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+        }
         self.hid_command(false, button).await
     }
 
@@ -690,21 +965,306 @@ impl CompanionClient {
             OpackValue::dict([
                 ("_ns", OpackValue::from(ns)),
                 ("_tFg", OpackValue::from(1u64)),
-                ("_cx", OpackValue::from(u64::from(x.min(1000)))),
+                (
+                    "_cx",
+                    OpackValue::from(u64::from(x.min(TOUCHPAD_MAX_COORD))),
+                ),
                 ("_tPh", OpackValue::from(action as u64)),
-                ("_cy", OpackValue::from(u64::from(y.min(1000)))),
+                (
+                    "_cy",
+                    OpackValue::from(u64::from(y.min(TOUCHPAD_MAX_COORD))),
+                ),
             ]),
         )
         .await
     }
 
-    /// Send a Companion media control command (`Play`, `Pause`, `NextTrack`, `PreviousTrack`).
+    /// Perform an interpolated touchpad swipe from `(start_x, start_y)` to
+    /// `(end_x, end_y)` (clamped to `0..=1000`) over `duration_ms` milliseconds.
+    pub async fn swipe(
+        &self,
+        start_x: u16,
+        start_y: u16,
+        end_x: u16,
+        end_y: u16,
+        duration_ms: u64,
+    ) -> Result<()> {
+        let sx = f64::from(start_x.min(TOUCHPAD_MAX_COORD));
+        let sy = f64::from(start_y.min(TOUCHPAD_MAX_COORD));
+        let ex = f64::from(end_x.min(TOUCHPAD_MAX_COORD));
+        let ey = f64::from(end_y.min(TOUCHPAD_MAX_COORD));
+
+        self.touch(sx as u16, sy as u16, TouchAction::Press).await?;
+
+        if duration_ms > 0 {
+            let steps = (duration_ms / TOUCHPAD_STEP_MS).max(1);
+            let step_delay = Duration::from_millis(duration_ms / steps);
+            for step in 1..steps {
+                tokio::time::sleep(step_delay).await;
+                let t = (step as f64) / (steps as f64);
+                let cx = (sx + (ex - sx) * t).clamp(0.0, f64::from(TOUCHPAD_MAX_COORD)) as u16;
+                let cy = (sy + (ey - sy) * t).clamp(0.0, f64::from(TOUCHPAD_MAX_COORD)) as u16;
+                self.touch(cx, cy, TouchAction::Hold).await?;
+            }
+            tokio::time::sleep(step_delay).await;
+        }
+
+        self.touch(ex as u16, ey as u16, TouchAction::Release).await
+    }
+
+    /// Send a touchpad click (Select down/up + `TouchAction::Click`).
+    pub async fn click(&self) -> Result<()> {
+        self.hid_command(true, RemoteButton::Select).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        self.hid_command(false, RemoteButton::Select).await?;
+        self.touch(TOUCHPAD_MAX_COORD, TOUCHPAD_MAX_COORD, TouchAction::Click)
+            .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Companion RTI Keyboard (`_tiStart`, `_tiStop`, `_tiC`)
+    // -----------------------------------------------------------------------
+
+    /// Resync the RTI keyboard session (`_tiStop` + `_tiStart`) and return the
+    /// current [`TextInputSession`], if a text field is focused on the Apple TV.
+    pub async fn text_input_refresh(&self) -> Result<Option<TextInputSession>> {
+        let _ = self.request("_tiStop", OpackValue::Dict(Vec::new())).await;
+        let resp = self
+            .request("_tiStart", OpackValue::Dict(Vec::new()))
+            .await?;
+
+        let maybe_session = match resp
+            .get("_c")
+            .and_then(|c| c.get("_tiD"))
+            .and_then(OpackValue::as_bytes)
+        {
+            Some(ti_bytes) => Some(rti::parse_text_input_session(ti_bytes)?),
+            None => None,
+        };
+
+        let had_session = {
+            let mut slot = self.text_input.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = slot.is_some();
+            *slot = maybe_session.clone();
+            prev
+        };
+
+        match (&maybe_session, had_session) {
+            (Some(s), false) => {
+                let _ = self
+                    .events_tx
+                    .send(CompanionEvent::TextInputStarted(s.clone()));
+            }
+            (Some(s), true) => {
+                let _ = self
+                    .events_tx
+                    .send(CompanionEvent::TextInputUpdated(s.clone()));
+            }
+            (None, true) => {
+                let _ = self.events_tx.send(CompanionEvent::TextInputStopped);
+            }
+            (None, false) => {}
+        }
+
+        Ok(maybe_session)
+    }
+
+    async fn active_rti_uuid(&self) -> Result<Vec<u8>> {
+        if let Some(session) = self.current_text_input() {
+            return Ok(session.session_uuid);
+        }
+        if let Some(session) = self.text_input_refresh().await? {
+            return Ok(session.session_uuid);
+        }
+        bail!("no active Apple TV text input session")
+    }
+
+    async fn send_rti_operations(&self, rti_data: Vec<u8>) -> Result<()> {
+        self.send_event(
+            "_tiC",
+            OpackValue::dict([
+                ("_tiV", OpackValue::from(1u64)),
+                ("_tiD", OpackValue::from(rti_data)),
+            ]),
+        )
+        .await
+    }
+
+    /// Insert `text` into the currently focused Apple TV text field via RTI `_tiC`.
+    pub async fn text_input_insert(&self, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let uuid = self.active_rti_uuid().await?;
+        let payload = rti::encode_rti_insert(&uuid, text)?;
+        self.send_rti_operations(payload).await?;
+        if let Some(ref mut session) = *self.text_input.lock().unwrap_or_else(|e| e.into_inner()) {
+            session.text.push_str(text);
+        }
+        Ok(())
+    }
+
+    /// Delete `count` characters backward in the currently focused Apple TV text field.
+    pub async fn text_input_delete_backward(&self, count: usize) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let uuid = self.active_rti_uuid().await?;
+        let payload = rti::encode_rti_delete_backward(&uuid, count)?;
+        self.send_rti_operations(payload).await?;
+        if let Some(ref mut session) = *self.text_input.lock().unwrap_or_else(|e| e.into_inner()) {
+            for _ in 0..count {
+                if session.text.pop().is_none() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear all text in the currently focused Apple TV text field (`textToAssert = ""`).
+    pub async fn text_input_clear(&self) -> Result<()> {
+        let uuid = self.active_rti_uuid().await?;
+        let payload = rti::encode_rti_clear(&uuid)?;
+        self.send_rti_operations(payload).await?;
+        if let Some(ref mut session) = *self.text_input.lock().unwrap_or_else(|e| e.into_inner()) {
+            session.text.clear();
+        }
+        Ok(())
+    }
+
+    /// Replace the contents of the currently focused Apple TV text field with `text`.
+    /// Resyncs the RTI session first (matching `pyatv`), clears existing text, and
+    /// inserts `text` if non-empty.
+    pub async fn text_input_set(&self, text: &str) -> Result<()> {
+        let session = self
+            .text_input_refresh()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no active Apple TV text input session"))?;
+        let clear_payload = rti::encode_rti_clear(&session.session_uuid)?;
+        self.send_rti_operations(clear_payload).await?;
+        if !text.is_empty() {
+            let insert_payload = rti::encode_rti_insert(&session.session_uuid, text)?;
+            self.send_rti_operations(insert_payload).await?;
+        }
+        if let Some(ref mut cached) = *self.text_input.lock().unwrap_or_else(|e| e.into_inner()) {
+            cached.text = text.to_string();
+        }
+        Ok(())
+    }
+
+    /// Submit the currently focused Apple TV text field (inserts `"\n"` via RTI `_tiC`).
+    pub async fn text_input_submit(&self) -> Result<()> {
+        let uuid = self.active_rti_uuid().await?;
+        let payload = rti::encode_rti_submit(&uuid)?;
+        self.send_rti_operations(payload).await
+    }
+
+    // -----------------------------------------------------------------------
+    // Media control, volume, captions, power, apps, and user accounts
+    // -----------------------------------------------------------------------
+
+    /// Send a Companion media control command (`_mcc`).
     pub async fn media_control(&self, cmd: MediaControlCommand) -> Result<()> {
         self.request(
             "_mcc",
             OpackValue::dict([("_mcc", OpackValue::from(cmd as u64))]),
         )
         .await?;
+        Ok(())
+    }
+
+    /// Query the current volume level (`0.0..=1.0`) via Companion `_mcc` (`GetVolume`).
+    pub async fn get_volume(&self) -> Result<f32> {
+        let resp = self
+            .request(
+                "_mcc",
+                OpackValue::dict([(
+                    "_mcc",
+                    OpackValue::from(MediaControlCommand::GetVolume as u64),
+                )]),
+            )
+            .await?;
+        let vol = resp
+            .get("_c")
+            .and_then(|c| c.get("_vol"))
+            .and_then(OpackValue::as_f64)
+            .ok_or_else(|| anyhow::anyhow!("Companion GetVolume response missing `_vol`"))?;
+        if !vol.is_finite() {
+            bail!("Companion GetVolume returned non-finite volume");
+        }
+        Ok((vol as f32).clamp(0.0, 1.0))
+    }
+
+    /// Set the volume level (`0.0..=1.0`) via Companion `_mcc` (`SetVolume`).
+    /// Rejects non-finite (`NaN` / `±Inf`) values.
+    pub async fn set_volume(&self, level: f32) -> Result<()> {
+        if !level.is_finite() {
+            bail!("volume level must be finite (got {level})");
+        }
+        let clamped = f64::from(level).clamp(0.0, 1.0);
+        self.request(
+            "_mcc",
+            OpackValue::dict([
+                (
+                    "_mcc",
+                    OpackValue::from(MediaControlCommand::SetVolume as u64),
+                ),
+                ("_vol", OpackValue::Float(clamped)),
+            ]),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Skip playback forward (positive) or backward (negative) by `seconds` via
+    /// Companion `_mcc` (`SkipBy`). Rejects non-finite values.
+    pub async fn skip_by(&self, seconds: f64) -> Result<()> {
+        if !seconds.is_finite() {
+            bail!("skip interval must be finite (got {seconds})");
+        }
+        self.request(
+            "_mcc",
+            OpackValue::dict([
+                ("_mcc", OpackValue::from(MediaControlCommand::SkipBy as u64)),
+                ("_skpS", OpackValue::Float(seconds)),
+            ]),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Query caption/subtitle settings via Companion `_mcc` (`GetCaptionSettings`).
+    pub async fn get_caption_settings(&self) -> Result<OpackValue> {
+        let resp = self
+            .request(
+                "_mcc",
+                OpackValue::dict([(
+                    "_mcc",
+                    OpackValue::from(MediaControlCommand::GetCaptionSettings as u64),
+                )]),
+            )
+            .await?;
+        Ok(resp
+            .get("_c")
+            .cloned()
+            .unwrap_or_else(|| OpackValue::Dict(Vec::new())))
+    }
+
+    /// Update caption/subtitle settings via Companion `_mcc` (`SetCaptionSettings`).
+    /// `settings` must be an [`OpackValue::Dict`] of caption parameters.
+    pub async fn set_caption_settings(&self, settings: OpackValue) -> Result<()> {
+        let OpackValue::Dict(mut entries) = settings else {
+            bail!("caption settings must be an OPACK dictionary");
+        };
+        entries.insert(
+            0,
+            (
+                OpackValue::from("_mcc"),
+                OpackValue::from(MediaControlCommand::SetCaptionSettings as u64),
+            ),
+        );
+        self.request("_mcc", OpackValue::Dict(entries)).await?;
         Ok(())
     }
 
@@ -761,5 +1321,49 @@ impl CompanionClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// List user accounts / profiles available on the Apple TV.
+    pub async fn account_list(&self) -> Result<Vec<UserAccount>> {
+        let resp = self
+            .request("FetchUserAccountsEvent", OpackValue::Dict(Vec::new()))
+            .await?;
+        let mut accounts = Vec::new();
+        if let Some(map) = resp.get("_c").and_then(OpackValue::as_string_map) {
+            for (account_id, name) in map {
+                accounts.push(UserAccount { account_id, name });
+            }
+        }
+        Ok(accounts)
+    }
+
+    /// Switch the active Apple TV user profile by `account_id`.
+    pub async fn switch_account(&self, account_id: &str) -> Result<()> {
+        self.request(
+            "SwitchUserAccountEvent",
+            OpackValue::dict([("SwitchAccountID", OpackValue::from(account_id))]),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_control_flags_bitops() {
+        let flags =
+            MediaControlFlags::PLAY | MediaControlFlags::VOLUME | MediaControlFlags::SKIP_FORWARD;
+        assert!(flags.contains(MediaControlFlags::PLAY));
+        assert!(flags.contains(MediaControlFlags::VOLUME));
+        assert!(flags.contains(MediaControlFlags::SKIP_FORWARD));
+        assert!(!flags.contains(MediaControlFlags::PAUSE));
+        assert_eq!(flags.bits(), 0x0301);
+        assert_eq!(
+            (flags & MediaControlFlags::VOLUME).bits(),
+            MediaControlFlags::VOLUME.bits()
+        );
     }
 }

@@ -5,20 +5,22 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use plist::{Dictionary, Value as PlistValue};
 use rand::{Rng, RngExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::hap::srp::{PairSetupState, PairVerifyState};
 use crate::hap::tlv8::{check_tlv_error, read_tlv};
 use crate::hap::{HapCredentials, HapStream};
-use crate::mrp::{self, MrpCommand, NowPlaying, NowPlayingTracker};
+use crate::mrp::{self, Artwork, MrpCommand, MrpVolumeState, NowPlaying, NowPlayingTracker};
 
 const AIRPLAY_PAIR_UA: &str = "AirPlay/320.20";
 const AIRPLAY_RTSP_UA: &str = "AirPlay/550.10";
@@ -430,14 +432,26 @@ async fn read_data_frame(stream: &mut HapStream) -> Result<DataFrame> {
     })
 }
 
+enum OutboundMrp {
+    Send(Vec<u8>),
+    Request {
+        identifier: String,
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<Vec<u8>>>,
+    },
+}
+
 /// Active AirPlay 2 + Tunneled MRP client.
 ///
 /// Maintains the RTSP `/feedback` keepalive, the EventChannel responder, and the
-/// encrypted DataStreamChannel decoding live MRP `NowPlaying` state and sending
-/// playback commands.
+/// encrypted DataStreamChannel decoding live MRP `NowPlaying`, artwork, and volume
+/// state and sending playback commands.
 pub struct AirPlayMrpClient {
-    cmd_tx: mpsc::Sender<Vec<u8>>,
+    cmd_tx: mpsc::Sender<OutboundMrp>,
     now_playing_rx: watch::Receiver<NowPlaying>,
+    artwork_rx: watch::Receiver<Option<Artwork>>,
+    volume_rx: watch::Receiver<MrpVolumeState>,
+    queue_location: Arc<AtomicU32>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -619,8 +633,12 @@ impl AirPlayMrpClient {
             port, event_port, data_port, "AirPlay 2 + tunneled MRP channels established"
         );
 
-        let (cmd_tx, mut cmd_rx) = mpsc::channel::<Vec<u8>>(32);
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<OutboundMrp>(32);
         let (now_playing_tx, now_playing_rx) = watch::channel(NowPlaying::default());
+        let (artwork_tx, artwork_rx) = watch::channel(None);
+        let (volume_tx, volume_rx) = watch::channel(MrpVolumeState::default());
+        let queue_location = Arc::new(AtomicU32::new(0));
+        let queue_location_bg = queue_location.clone();
 
         // Background EventChannel task: reply 200 OK to any incoming event notifications.
         let event_task = tokio::spawn(async move {
@@ -668,12 +686,13 @@ impl AirPlayMrpClient {
             }
         });
 
-        // Background DataStreamChannel task: MRP startup + NowPlaying decode + outbound commands.
+        // Background DataStreamChannel task: MRP startup + NowPlaying/artwork/volume decode + outbound commands.
         let unique_id = creds.client_id_str();
         let client_name_owned = client_name.to_string();
         let data_task = tokio::spawn(async move {
             let mut seqno: u64 = rand::rng().random_range(0x1_0000_0000u64..=0x1_FFFF_FFFFu64);
             let mut tracker = NowPlayingTracker::default();
+            let mut pending: HashMap<String, oneshot::Sender<Result<Vec<u8>>>> = HashMap::new();
 
             // Send MRP startup handshake sequence.
             let startup_msgs = [
@@ -710,14 +729,32 @@ impl AirPlayMrpClient {
                                 {
                                     match mrp::unframe_mrp_messages(raw_mrp) {
                                         Ok(msgs) => {
-                                            let mut changed = false;
+                                            let mut np_changed = false;
+                                            let mut art_changed = false;
+                                            let mut vol_changed = false;
                                             for m in msgs {
-                                                if tracker.apply_message(m) {
-                                                    changed = true;
+                                                if let Some(id) = mrp::extract_message_identifier(m)
+                                                    && let Some(waiter) = pending.remove(&id)
+                                                {
+                                                    let _ = waiter.send(Ok(m.to_vec()));
                                                 }
+                                                let upd = tracker.apply_message_detailed(m);
+                                                np_changed |= upd.now_playing_changed;
+                                                art_changed |= upd.artwork_changed;
+                                                vol_changed |= upd.volume_changed;
                                             }
-                                            if changed {
+                                            queue_location_bg.store(
+                                                tracker.active_queue_location(),
+                                                Ordering::Relaxed,
+                                            );
+                                            if np_changed {
                                                 let _ = now_playing_tx.send(tracker.current());
+                                            }
+                                            if art_changed {
+                                                let _ = artwork_tx.send(tracker.artwork());
+                                            }
+                                            if vol_changed {
+                                                let _ = volume_tx.send(tracker.volume());
                                             }
                                         }
                                         Err(err) => {
@@ -740,29 +777,56 @@ impl AirPlayMrpClient {
                         }
                     }
                     maybe_cmd = cmd_rx.recv() => {
-                        let Some(mrp_bytes) = maybe_cmd else {
+                        let Some(cmd) = maybe_cmd else {
                             break;
+                        };
+                        let (mrp_bytes, pending_id) = match cmd {
+                            OutboundMrp::Send(bytes) => (bytes, None),
+                            OutboundMrp::Request {
+                                identifier,
+                                bytes,
+                                reply,
+                            } => {
+                                pending.insert(identifier.clone(), reply);
+                                (bytes, Some(identifier))
+                            }
                         };
                         match encode_mrp_data_frame(seqno, &mrp_bytes) {
                             Ok(frame) => {
                                 seqno = seqno.wrapping_add(1);
                                 if let Err(err) = data_stream.write_all_encrypted(&frame).await {
                                     warn!(error = %err, "AirPlay DataStream command send failed");
+                                    if let Some(id) = pending_id
+                                        && let Some(waiter) = pending.remove(&id)
+                                    {
+                                        let _ = waiter.send(Err(err));
+                                    }
                                     break;
                                 }
                             }
                             Err(err) => {
                                 warn!(error = %err, "AirPlay DataStream command encode failed");
+                                if let Some(id) = pending_id
+                                    && let Some(waiter) = pending.remove(&id)
+                                {
+                                    let _ = waiter.send(Err(err));
+                                }
                             }
                         }
                     }
                 }
+            }
+            for (_, waiter) in pending.drain() {
+                let _ = waiter.send(Err(anyhow!("AirPlay DataStream closed")));
             }
         });
 
         Ok(Self {
             cmd_tx,
             now_playing_rx,
+            artwork_rx,
+            volume_rx,
+            queue_location,
             tasks: vec![event_task, feedback_task, data_task],
         })
     }
@@ -777,11 +841,84 @@ impl AirPlayMrpClient {
         self.now_playing_rx.borrow().clone()
     }
 
+    /// Subscribe to live cover [`Artwork`] updates decoded from tunneled MRP.
+    pub fn artwork_watch(&self) -> watch::Receiver<Option<Artwork>> {
+        self.artwork_rx.clone()
+    }
+
+    /// Return the latest cached cover [`Artwork`], if available.
+    pub fn artwork(&self) -> Option<Artwork> {
+        self.artwork_rx.borrow().clone()
+    }
+
+    /// Actively request cover [`Artwork`] for the current queue item via MRP
+    /// `PLAYBACK_QUEUE_REQUEST_MESSAGE` (useful when tvOS omits inline artwork
+    /// until requested with target dimensions, e.g. `600.0 x 600.0` or `-1.0 x 400.0`).
+    pub async fn fetch_artwork(&self, width: f64, height: f64) -> Result<Option<Artwork>> {
+        let location = self.queue_location.load(Ordering::Relaxed);
+        let (identifier, bytes) = mrp::encode_playback_queue_request(location, width, height)?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(OutboundMrp::Request {
+                identifier,
+                bytes,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow!("AirPlay MRP session closed"))?;
+        let resp = tokio::time::timeout(Duration::from_secs(5), reply_rx)
+            .await
+            .context("timed out waiting for MRP PlaybackQueueRequest artwork response")?
+            .map_err(|_| anyhow!("AirPlay MRP dropped artwork response"))??;
+        let mut art = mrp::parse_artwork_from_message(&resp);
+        if let Some(ref mut a) = art
+            && a.mime_type.is_none()
+        {
+            a.mime_type = self.now_playing_rx.borrow().artwork_mime_type.clone();
+        }
+        Ok(art)
+    }
+
+    /// Subscribe to live MRP volume availability and level updates.
+    pub fn volume_watch(&self) -> watch::Receiver<MrpVolumeState> {
+        self.volume_rx.clone()
+    }
+
+    /// Return the latest MRP volume state.
+    pub fn volume(&self) -> MrpVolumeState {
+        self.volume_rx.borrow().clone()
+    }
+
+    /// Set the Apple TV / AirPlay output volume (`0.0..=1.0`) via MRP `SET_VOLUME_MESSAGE`.
+    /// Rejects non-finite values and requires an observed `output_device_uid`.
+    pub async fn set_volume(&self, level: f32) -> Result<()> {
+        let uid = self
+            .volume_rx
+            .borrow()
+            .output_device_uid
+            .clone()
+            .ok_or_else(|| anyhow!("MRP output device UID is not yet known"))?;
+        let bytes = mrp::encode_set_volume(&uid, level)?;
+        self.cmd_tx
+            .send(OutboundMrp::Send(bytes))
+            .await
+            .map_err(|_| anyhow!("AirPlay MRP session closed"))
+    }
+
     /// Send an MRP playback command (`Play`, `Pause`, `Stop`, `NextTrack`, `Seek`, etc.).
     pub async fn send_command(&self, cmd: MrpCommand) -> Result<()> {
+        match cmd {
+            MrpCommand::SkipForward(s) | MrpCommand::SkipBackward(s) if !s.is_finite() => {
+                bail!("MRP skip interval must be finite (got {s})");
+            }
+            MrpCommand::SeekToPosition(p) if !p.is_finite() => {
+                bail!("MRP seek position must be finite (got {p})");
+            }
+            _ => {}
+        }
         let bytes = mrp::encode_send_command(cmd);
         self.cmd_tx
-            .send(bytes)
+            .send(OutboundMrp::Send(bytes))
             .await
             .map_err(|_| anyhow!("AirPlay MRP session closed"))
     }
@@ -790,7 +927,7 @@ impl AirPlayMrpClient {
     pub async fn wake(&self) -> Result<()> {
         let bytes = mrp::encode_wake_device();
         self.cmd_tx
-            .send(bytes)
+            .send(OutboundMrp::Send(bytes))
             .await
             .map_err(|_| anyhow!("AirPlay MRP session closed"))
     }
@@ -798,6 +935,13 @@ impl AirPlayMrpClient {
     /// Check whether the underlying MRP data channel is still alive.
     pub fn is_alive(&self) -> bool {
         !self.cmd_tx.is_closed() && self.tasks.iter().all(|t| !t.is_finished())
+    }
+
+    /// Stop all background AirPlay/MRP tasks immediately.
+    pub fn disconnect(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
     }
 }
 

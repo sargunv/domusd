@@ -395,7 +395,13 @@ pub fn spawn_apple_tv_driver(
                                                     emit_snapshot(&target_c, &shared_c, &tx_c).await;
                                                 }
                                             }
-                                            Ok(CompanionEvent::Event { .. }) => {}
+                                            Ok(
+                                                CompanionEvent::Event { .. }
+                                                | CompanionEvent::MediaControlFlags(_)
+                                                | CompanionEvent::TextInputStarted(_)
+                                                | CompanionEvent::TextInputUpdated(_)
+                                                | CompanionEvent::TextInputStopped,
+                                            ) => {}
                                             Ok(CompanionEvent::Disconnected(reason)) => {
                                                 warn!(
                                                     target = %target_c.id,

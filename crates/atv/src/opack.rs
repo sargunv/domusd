@@ -79,6 +79,15 @@ impl OpackValue {
         }
     }
 
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Float(f) if f.is_finite() => Some(*f),
+            Self::Int(i) => Some(*i as f64),
+            Self::Uint(u) => Some(*u as f64),
+            _ => None,
+        }
+    }
+
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
@@ -135,6 +144,12 @@ impl From<u64> for OpackValue {
 impl From<f64> for OpackValue {
     fn from(v: f64) -> Self {
         Self::Float(v)
+    }
+}
+
+impl From<f32> for OpackValue {
+    fn from(v: f32) -> Self {
+        Self::Float(f64::from(v))
     }
 }
 
@@ -566,5 +581,26 @@ mod tests {
         let (decoded, rest) = unpack(&bytes).unwrap();
         assert!(rest.is_empty());
         assert_eq!(decoded, dict);
+    }
+
+    #[test]
+    fn roundtrip_negative_floats_and_signed_ints() {
+        let msg = OpackValue::dict([
+            ("_skpS", OpackValue::from(-15.5f64)),
+            ("_vol", OpackValue::from(0.75f32)),
+            ("neg", OpackValue::from(-42i64)),
+        ]);
+        let bytes = pack(&msg);
+        let (decoded, rest) = unpack(&bytes).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            decoded.get("_skpS").and_then(OpackValue::as_f64),
+            Some(-15.5)
+        );
+        assert_eq!(decoded.get("_vol").and_then(OpackValue::as_f64), Some(0.75));
+        assert_eq!(
+            decoded.get("neg").and_then(OpackValue::as_u64),
+            Some((-42i64) as u64)
+        );
     }
 }
