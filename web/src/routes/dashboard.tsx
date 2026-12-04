@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import { ArrowRight, Eye, Lightbulb, Sparkles, Unplug } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Tabs } from "radix-ui";
+import { useMemo } from "react";
 
 import { PowerToggle } from "../components/controls";
 import { DeviceLink } from "../components/device-link";
@@ -38,8 +39,8 @@ import { dashboardsQuery, driversQuery, entitiesQuery } from "../lib/queries";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
-import { Segmented } from "../ui/segmented";
 import { Empty, ErrorState } from "../ui/state";
+import { TabBar, TabBarItem } from "../ui/tabs";
 
 function ScenePill({ scene }: { scene: Scene }) {
   const activate = useActivateScene();
@@ -526,11 +527,25 @@ function SkeletonHome() {
   );
 }
 
+export type DashboardSearch = { page?: string };
+
+export function validateDashboardSearch(
+  search: Record<string, unknown>,
+): DashboardSearch {
+  return {
+    page:
+      typeof search.page === "string" && search.page ? search.page : undefined,
+  };
+}
+
+const route = getRouteApi("/");
+
 export function DashboardRoute() {
+  const search = route.useSearch();
+  const navigate = route.useNavigate();
   const dashboards = useQuery(dashboardsQuery);
   const entities = useQuery(entitiesQuery);
   const drivers = useQuery(driversQuery);
-  const [pageId, setPageId] = useState<string | null>(null);
 
   const all = useMemo(() => entities.data?.entities ?? [], [entities.data]);
   const byId = useMemo(
@@ -540,7 +555,7 @@ export function DashboardRoute() {
   const rooms = useMemo(() => entities.data?.rooms ?? {}, [entities.data]);
   const unit = entities.data?.temperature_unit ?? "C";
   const pages = dashboards.data?.dashboards ?? [];
-  const page = pages.find((item) => item.id === pageId) ?? pages[0];
+  const page = pages.find((item) => item.id === search.page) ?? pages[0];
 
   const home = useMemo(
     () =>
@@ -576,6 +591,95 @@ export function DashboardRoute() {
     drivers.data.drivers.length > 0 &&
     controllable.length > 0 &&
     controllable.every((entity) => entity.read_only);
+  const multiPage = pages.length > 1 && page !== undefined;
+  const hasPageBar = home.scenes.length > 0 || home.chips.length > 0;
+
+  const pageBody = (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      {multiPage && hasPageBar && (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-line bg-bg px-3 py-2.5 md:px-4">
+          {home.scenes.length > 0 && (
+            <div className="no-scrollbar -my-1 flex min-w-0 items-center gap-1.5 overflow-x-auto py-1">
+              <Sparkles
+                className="mr-0.5 size-3.5 shrink-0 text-ink-3"
+                aria-label="Scenes"
+              />
+              {home.scenes.map((scene) => (
+                <ScenePill key={scene.id} scene={scene} />
+              ))}
+            </div>
+          )}
+          <div className="-mx-2 flex max-w-full flex-wrap items-center gap-y-0.5 md:mx-0">
+            {home.chips.map((chip) => (
+              <ReadingChip key={chip.key} chip={chip} />
+            ))}
+            <LitChip count={litCount} />
+          </div>
+        </div>
+      )}
+
+      <div className="grid gap-3 p-3 md:gap-4 md:p-4">
+        {noDrivers && <NoDriversBanner />}
+        {shadow && <ShadowBanner />}
+
+        {home.strips.length > 0 && (
+          <Shortcuts strips={home.strips} noDrivers={noDrivers} unit={unit} />
+        )}
+
+        {home.panels.length === 0 && home.strips.length === 0 && (
+          <Empty title="Nothing to show yet">
+            Declare entities in a TOML file under{" "}
+            <code className="font-mono text-[12px] text-ink">topology/</code>,
+            or add a Starlark dashboard under{" "}
+            <code className="font-mono text-[12px] text-ink">dashboards/</code>,
+            then reload from System.
+          </Empty>
+        )}
+
+        {home.panels.length > 0 && (
+          <div className="-mb-3 columns-1 gap-3 lg:columns-2 2xl:columns-3">
+            {home.panels.map((panel) => (
+              <PanelView key={panel.key} panel={panel} noDrivers={noDrivers} />
+            ))}
+          </div>
+        )}
+
+        {page === undefined && home.panels.length > 0 && (
+          <p className="text-[12px] text-ink-3">
+            Add a Starlark dashboard to choose which rooms, scenes and readings
+            appear.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  if (multiPage) {
+    return (
+      <Tabs.Root
+        value={page.id}
+        onValueChange={(next) => {
+          void navigate({
+            search: (prev) => ({
+              ...prev,
+              page: next === pages[0]?.id ? undefined : next,
+            }),
+            replace: true,
+          });
+        }}
+        className="flex h-full min-h-0 flex-col"
+      >
+        <TabBar label="Dashboards">
+          {pages.map((item) => (
+            <TabBarItem key={item.id} value={item.id}>
+              {item.title}
+            </TabBarItem>
+          ))}
+        </TabBar>
+        {pageBody}
+      </Tabs.Root>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -584,18 +688,6 @@ export function DashboardRoute() {
           <h1 className="mr-2 shrink-0 text-[19px] leading-none font-semibold tracking-[-0.015em] text-ink">
             {page?.title ?? "Home"}
           </h1>
-          {pages.length > 1 && page !== undefined && (
-            <Segmented
-              label="Dashboard"
-              value={page.id}
-              onValueChange={setPageId}
-              options={pages.map((item) => ({
-                value: item.id,
-                label: item.title,
-              }))}
-              className="mr-1.5"
-            />
-          )}
           {home.scenes.length > 0 && (
             <>
               <Sparkles
@@ -615,48 +707,7 @@ export function DashboardRoute() {
           <LitChip count={litCount} />
         </div>
       </header>
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="grid gap-3 p-3 md:gap-4 md:p-4">
-          {noDrivers && <NoDriversBanner />}
-          {shadow && <ShadowBanner />}
-
-          {home.strips.length > 0 && (
-            <Shortcuts strips={home.strips} noDrivers={noDrivers} unit={unit} />
-          )}
-
-          {home.panels.length === 0 && home.strips.length === 0 && (
-            <Empty title="Nothing to show yet">
-              Declare entities in a TOML file under{" "}
-              <code className="font-mono text-[12px] text-ink">topology/</code>,
-              or add a Starlark dashboard under{" "}
-              <code className="font-mono text-[12px] text-ink">
-                dashboards/
-              </code>
-              , then reload from System.
-            </Empty>
-          )}
-
-          {home.panels.length > 0 && (
-            <div className="-mb-3 columns-1 gap-3 lg:columns-2 2xl:columns-3">
-              {home.panels.map((panel) => (
-                <PanelView
-                  key={panel.key}
-                  panel={panel}
-                  noDrivers={noDrivers}
-                />
-              ))}
-            </div>
-          )}
-
-          {page === undefined && home.panels.length > 0 && (
-            <p className="text-[12px] text-ink-3">
-              Add a Starlark dashboard to choose which rooms, scenes and
-              readings appear.
-            </p>
-          )}
-        </div>
-      </div>
+      {pageBody}
     </div>
   );
 }

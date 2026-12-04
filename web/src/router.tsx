@@ -22,7 +22,7 @@ import { validateRootSearch } from "./lib/search";
 import { validateAgentSearch } from "./routes/agent-search";
 import { AutomationsRoute } from "./routes/automations";
 import { validateConfigSearch } from "./routes/config-search";
-import { DashboardRoute } from "./routes/dashboard";
+import { DashboardRoute, validateDashboardSearch } from "./routes/dashboard";
 import { DevicesRoute, validateDevicesSearch } from "./routes/devices";
 import { NotFound } from "./routes/not-found";
 import { SystemRoute, validateSystemSearch } from "./routes/system";
@@ -42,6 +42,7 @@ const rootRoute = createRootRouteWithContext<Context>()({
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  validateSearch: validateDashboardSearch,
   loader: ({ context }) => {
     void context.queryClient.prefetchQuery(dashboardsQuery);
     void context.queryClient.prefetchQuery(entitiesQuery);
