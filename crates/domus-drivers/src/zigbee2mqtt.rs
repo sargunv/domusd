@@ -77,6 +77,7 @@ pub fn spawn_zigbee2mqtt_driver(
         let devices_topic = format!("{base}/bridge/devices");
         let state_filter = format!("{base}/+");
         let avail_filter = format!("{base}/+/availability");
+        let action_filter = format!("{base}/+/action");
 
         loop {
             match eventloop.poll().await {
@@ -92,6 +93,10 @@ pub fn spawn_zigbee2mqtt_driver(
                             .is_ok()
                         && client
                             .subscribe(&avail_filter, QoS::AtLeastOnce)
+                            .await
+                            .is_ok()
+                        && client
+                            .subscribe(&action_filter, QoS::AtMostOnce)
                             .await
                             .is_ok();
                     let _ = tx
@@ -130,6 +135,18 @@ pub fn spawn_zigbee2mqtt_driver(
                                     quality,
                                 })
                                 .await;
+                        } else if let Some(dev_name) = rest.strip_suffix("/action") {
+                            let action = std::str::from_utf8(&p.payload).unwrap_or("").trim();
+                            if !action.is_empty() && !dev_name.starts_with("bridge") {
+                                let _ = tx
+                                    .send(DriverEvent::Observation {
+                                        driver: "zigbee2mqtt".to_string(),
+                                        external_device: dev_name.to_string(),
+                                        values: vec![parse_z2m_button_action(action)],
+                                        quality: ValueQuality::Ok,
+                                    })
+                                    .await;
+                            }
                         } else if !rest.starts_with("bridge")
                             && !rest.contains('/')
                             && let Some(values) = parse_z2m_state_payload(&p.payload)
@@ -200,6 +217,7 @@ pub fn parse_z2m_devices_payload(bytes: &[u8]) -> Vec<DiscoveredDevice> {
                     ("switch", _) => traits.push(TraitKind::Switchable),
                     (_, "contact") => traits.push(TraitKind::ContactSensor),
                     (_, "action") => traits.push(TraitKind::Button),
+                    (_, "power" | "energy") => traits.push(TraitKind::EnergyMeter),
                     (_, "temperature" | "humidity" | "co2") => traits.push(TraitKind::AirQuality),
                     _ => {}
                 }
@@ -219,6 +237,23 @@ pub fn parse_z2m_devices_payload(bytes: &[u8]) -> Vec<DiscoveredDevice> {
         });
     }
     out
+}
+
+fn parse_z2m_button_action(action: &str) -> TraitValue {
+    let lower = action.to_ascii_lowercase();
+    let press = if lower.contains("double") {
+        ButtonPress::Double
+    } else if lower.contains("hold") || lower.contains("long") {
+        ButtonPress::Long
+    } else if lower.contains("release") {
+        ButtonPress::Release
+    } else {
+        ButtonPress::Short
+    };
+    TraitValue::Button {
+        button_id: action.to_string(),
+        press,
+    }
 }
 
 pub fn parse_z2m_state_payload(bytes: &[u8]) -> Option<Vec<TraitValue>> {
@@ -256,19 +291,20 @@ pub fn parse_z2m_state_payload(bytes: &[u8]) -> Option<Vec<TraitValue>> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        let lower = action.to_ascii_lowercase();
-        let press = if lower.contains("double") {
-            ButtonPress::Double
-        } else if lower.contains("hold") || lower.contains("long") {
-            ButtonPress::Long
-        } else if lower.contains("release") {
-            ButtonPress::Release
-        } else {
-            ButtonPress::Short
-        };
-        out.push(TraitValue::Button {
-            button_id: action.to_string(),
-            press,
+        out.push(parse_z2m_button_action(action));
+    }
+    let power_w = map
+        .get("power")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite());
+    let energy_kwh = map
+        .get("energy")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite());
+    if power_w.is_some() || energy_kwh.is_some() {
+        out.push(TraitValue::EnergyMeter {
+            power_w,
+            energy_kwh,
         });
     }
     let temp_c = map
@@ -315,5 +351,18 @@ mod tests {
             button_id: "double".to_string(),
             press: ButtonPress::Double,
         }));
+        let plug_json = br#"{"state": "ON", "power": 24.5, "energy": 12.34}"#;
+        let vals = parse_z2m_state_payload(plug_json).unwrap();
+        assert!(vals.contains(&TraitValue::Switchable { on: true }));
+        assert!(vals.contains(&TraitValue::EnergyMeter {
+            power_w: Some(24.5),
+            energy_kwh: Some(12.34),
+        }));
+
+        let devices_json = br#"[{"friendly_name": "grow_plug", "type": "Router", "definition": {"vendor": "Third Reality", "model": "3RSP02028BZ", "exposes": [{"type": "switch"}, {"type": "numeric", "name": "power"}, {"type": "numeric", "name": "energy"}]}}]"#;
+        let devs = parse_z2m_devices_payload(devices_json);
+        assert_eq!(devs.len(), 1);
+        assert!(devs[0].suggested_traits.contains(&TraitKind::Switchable));
+        assert!(devs[0].suggested_traits.contains(&TraitKind::EnergyMeter));
     }
 }
