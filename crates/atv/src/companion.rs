@@ -957,26 +957,26 @@ impl CompanionClient {
         Ok(())
     }
 
-    /// Send a touchpad gesture coordinate (`x`, `y` in `0..=1000`).
+    /// Send a touchpad gesture coordinate (`x`, `y` in `0..=1000`) using the
+    /// client's monotonic clock for `_ns`.
     pub async fn touch(&self, x: u16, y: u16, action: TouchAction) -> Result<()> {
         let ns = self.started_at.elapsed().as_nanos() as u64;
-        self.send_event(
-            "_hidT",
-            OpackValue::dict([
-                ("_ns", OpackValue::from(ns)),
-                ("_tFg", OpackValue::from(1u64)),
-                (
-                    "_cx",
-                    OpackValue::from(u64::from(x.min(TOUCHPAD_MAX_COORD))),
-                ),
-                ("_tPh", OpackValue::from(action as u64)),
-                (
-                    "_cy",
-                    OpackValue::from(u64::from(y.min(TOUCHPAD_MAX_COORD))),
-                ),
-            ]),
-        )
-        .await
+        self.touch_at(x, y, action, ns).await
+    }
+
+    /// Send a touchpad gesture coordinate (`x`, `y` in `0..=1000`) with an
+    /// explicit monotonic timestamp in nanoseconds (`_ns`), matching iOS
+    /// `RPHIDTouchSession` so tvOS `rapportd` preserves exact inter-frame
+    /// gesture timing even across async queues or network jitter.
+    pub async fn touch_at(
+        &self,
+        x: u16,
+        y: u16,
+        action: TouchAction,
+        timestamp_ns: u64,
+    ) -> Result<()> {
+        self.send_event("_hidT", touch_event_content(x, y, action, timestamp_ns))
+            .await
     }
 
     /// Perform an interpolated touchpad swipe from `(start_x, start_y)` to
@@ -1348,6 +1348,22 @@ impl CompanionClient {
     }
 }
 
+fn touch_event_content(x: u16, y: u16, action: TouchAction, timestamp_ns: u64) -> OpackValue {
+    OpackValue::dict([
+        ("_ns", OpackValue::from(timestamp_ns)),
+        ("_tFg", OpackValue::from(1u64)),
+        (
+            "_cx",
+            OpackValue::from(u64::from(x.min(TOUCHPAD_MAX_COORD))),
+        ),
+        ("_tPh", OpackValue::from(action as u64)),
+        (
+            "_cy",
+            OpackValue::from(u64::from(y.min(TOUCHPAD_MAX_COORD))),
+        ),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1365,5 +1381,21 @@ mod tests {
             (flags & MediaControlFlags::VOLUME).bits(),
             MediaControlFlags::VOLUME.bits()
         );
+    }
+
+    #[test]
+    fn touch_event_content_clamps_and_roundtrips_opack() {
+        let content = touch_event_content(1500, 420, TouchAction::Hold, 15_000_000_000);
+        let packed = opack::pack(&content);
+        let (unpacked, rest) = opack::unpack(&packed).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            unpacked.get("_ns").and_then(OpackValue::as_u64),
+            Some(15_000_000_000)
+        );
+        assert_eq!(unpacked.get("_tFg").and_then(OpackValue::as_u64), Some(1));
+        assert_eq!(unpacked.get("_cx").and_then(OpackValue::as_u64), Some(1000));
+        assert_eq!(unpacked.get("_cy").and_then(OpackValue::as_u64), Some(420));
+        assert_eq!(unpacked.get("_tPh").and_then(OpackValue::as_u64), Some(3));
     }
 }
