@@ -302,6 +302,10 @@ fn toml_completions(
                     "Awair Element target (array `[[bridges.awair]]`)",
                 ),
                 (
+                    "bridges.tuya",
+                    "Local Tuya LAN target (array `[[bridges.tuya]]`)",
+                ),
+                (
                     "media_presets",
                     "Friendly `content_id` -> audio stream URI mappings",
                 ),
@@ -364,6 +368,15 @@ fn toml_completions(
             "ca_cert_file",
             "client_cert_file",
             "client_key_file",
+            "device_id",
+            "local_key_env",
+            "local_key_file",
+            "version",
+            "switch_dp",
+            "power_dp",
+            "power_scale",
+            "energy_dp",
+            "energy_scale",
         ]
     } else if rel_path == "domusd.toml" {
         &["name", "temperature_unit", "git_mode"]

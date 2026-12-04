@@ -24,10 +24,13 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+aes = "0.9.4"
+aes-gcm = "0.11.1"
 anyhow = "1.0"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", features = ["serde"] }
+cipher = "0.5.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }
 futures-util = "0.3.34"

@@ -253,7 +253,7 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
     ),
     (
         "driver",
-        "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, or `webos`.",
+        "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, `webos`, or `tuya`.",
     ),
     (
         "device",
@@ -309,6 +309,10 @@ pub(super) const KNOWN_DRIVERS: &[(&str, &str)] = &[
     ),
     ("lutron_leap", "Lutron Caséta LEAP TLS driver"),
     ("webos", "LG webOS TV LAN driver"),
+    (
+        "tuya",
+        "Native local Tuya LAN driver (TCP 6668, v3.3 / v3.4 / v3.5)",
+    ),
 ];
 
 pub(super) const METRIC_NAMES: &[(&str, &str)] = &[

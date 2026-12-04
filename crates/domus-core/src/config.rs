@@ -194,6 +194,61 @@ pub struct SonosTargetConfig {
     pub read_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TuyaTargetConfig {
+    pub id: String,
+    pub host: String,
+    #[serde(default = "default_tuya_port")]
+    pub port: u16,
+    pub device_id: String,
+    #[serde(default)]
+    pub local_key_env: Option<String>,
+    #[serde(default)]
+    pub local_key_file: Option<String>,
+    /// Tuya LAN protocol version: `"3.3"`, `"3.4"`, `"3.5"`, or `"auto"` (default).
+    #[serde(default = "default_tuya_version")]
+    pub version: String,
+    #[serde(default = "default_poll_secs")]
+    pub poll_interval_secs: u64,
+    /// Primary boolean DPS ID mapped to `switchable` for `device = "<id>"`.
+    #[serde(default = "default_tuya_switch_dp")]
+    pub switch_dp: String,
+    /// Optional numeric DPS ID mapped to `energy_meter.power_w`.
+    #[serde(default)]
+    pub power_dp: Option<String>,
+    /// Scale factor applied to `power_dp` (Tuya plugs commonly report tenths of a watt: `0.1`).
+    #[serde(default = "default_tuya_power_scale")]
+    pub power_scale: f64,
+    /// Optional numeric DPS ID mapped to `energy_meter.energy_kwh`.
+    #[serde(default)]
+    pub energy_dp: Option<String>,
+    /// Scale factor applied to `energy_dp` (default `0.01`).
+    #[serde(default = "default_tuya_energy_scale")]
+    pub energy_scale: f64,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+}
+
+fn default_tuya_port() -> u16 {
+    6668
+}
+
+fn default_tuya_version() -> String {
+    "auto".to_string()
+}
+
+fn default_tuya_switch_dp() -> String {
+    "1".to_string()
+}
+
+fn default_tuya_power_scale() -> f64 {
+    0.1
+}
+
+fn default_tuya_energy_scale() -> f64 {
+    0.01
+}
+
 fn default_mqtt_port() -> u16 {
     1883
 }
@@ -220,6 +275,8 @@ pub struct BridgesConfig {
     pub lutron_leap: Option<LutronLeapBridgeConfig>,
     #[serde(default)]
     pub sonos: Vec<SonosTargetConfig>,
+    #[serde(default)]
+    pub tuya: Vec<TuyaTargetConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

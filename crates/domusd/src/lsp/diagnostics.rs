@@ -304,6 +304,7 @@ fn diagnose_toml(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDiagno
                     "esphome",
                     "lutron_leap",
                     "webos",
+                    "tuya",
                     "mock",
                 ];
 

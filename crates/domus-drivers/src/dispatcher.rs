@@ -16,6 +16,7 @@ use crate::leap::{LeapCommandHandle, parse_zone_id};
 use crate::sonos::{
     SonosMediaCommand, SonosUuidMap, sonos_apply_media_player, sonos_transport_action,
 };
+use crate::tuya::{TuyaCommandHandle, parse_tuya_device_selector};
 use crate::webos::{WebOsCommand, WebOsCommandHandle};
 use crate::zigbee2mqtt::Z2mCommandHandle;
 use crate::{LifxBulbState, lifx_set_color_temp, lifx_set_power, parse_mac_bytes};
@@ -44,6 +45,7 @@ struct DispatcherState {
     esphome_targets: HashMap<String, (String, bool)>,
     esphome_native_targets: HashMap<String, (bool, EspHomeNativeHandle)>,
     webos_targets: HashMap<String, (bool, WebOsCommandHandle)>,
+    tuya_targets: HashMap<String, (bool, TuyaCommandHandle)>,
 }
 
 #[derive(Clone, Default)]
@@ -124,6 +126,11 @@ impl DriverDispatcher {
     pub async fn register_webos(&self, id: String, read_only: bool, handle: WebOsCommandHandle) {
         let mut st = self.state.write().await;
         st.webos_targets.insert(id, (read_only, handle));
+    }
+
+    pub async fn register_tuya(&self, id: String, read_only: bool, handle: TuyaCommandHandle) {
+        let mut st = self.state.write().await;
+        st.tuya_targets.insert(id, (read_only, handle));
     }
 
     pub async fn dispatch(
@@ -424,6 +431,26 @@ impl DriverDispatcher {
                         Ok(DispatchOutcome::Executed)
                     }
                     _ => anyhow::bail!("webos driver cannot actuate {desired:?}"),
+                }
+            }
+            "tuya" => {
+                let (target_id, dp_override) = parse_tuya_device_selector(external_device);
+                let target = {
+                    let st = self.state.read().await;
+                    st.tuya_targets.get(target_id).cloned()
+                };
+                let Some((read_only, handle)) = target else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                match desired {
+                    TraitValue::Switchable { on } => {
+                        handle.set_switch(dp_override, *on).await?;
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    _ => anyhow::bail!("tuya driver cannot actuate {desired:?}"),
                 }
             }
             _ => Ok(DispatchOutcome::DryRun),

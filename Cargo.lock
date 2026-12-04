@@ -1299,17 +1299,23 @@ dependencies = [
 name = "domus-drivers"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "anyhow",
  "base64 0.23.1",
  "chrono",
+ "cipher",
  "domus-core",
  "futures-util",
+ "hmac 0.13.0",
+ "rand 0.10.4",
  "reqwest 0.13.5",
  "rumqttc",
  "rustls",
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "snow",
  "thiserror 2.0.21",
  "tokio",

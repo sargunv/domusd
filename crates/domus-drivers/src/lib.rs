@@ -8,12 +8,14 @@
 //! - **LG webOS** local SSAP WebSocket (`ws://<host>:3000`).
 //! - **Lutron Caseta LEAP** mTLS client & protocol framing (port 8081).
 //! - **Sonos** local UPnP/SOAP LAN client (port 1400).
+//! - **Tuya** local LAN encrypted DPS client (TCP port 6668, v3.3 / v3.4 / v3.5).
 
 pub mod dispatcher;
 pub mod esphome;
 pub mod esphome_api;
 pub mod leap;
 pub mod sonos;
+pub mod tuya;
 pub mod webos;
 pub mod zigbee2mqtt;
 
@@ -32,6 +34,10 @@ pub use leap::{
 pub use sonos::{
     SonosDeviceTarget, SonosMediaCommand, SonosUuidMap, resolve_media_uri,
     sonos_apply_media_player, sonos_transport_action, spawn_sonos_drivers,
+};
+pub use tuya::{
+    TuyaCommandHandle, TuyaDeviceTarget, TuyaVersion, TuyaVersionPref, parse_tuya_device_selector,
+    parse_tuya_local_key, spawn_tuya_driver,
 };
 pub use webos::{
     WebOsCommand, WebOsCommandHandle, WebOsDeviceTarget, build_wol_packet, send_wake_on_lan,

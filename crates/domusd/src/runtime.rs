@@ -15,9 +15,10 @@ use domus_core::{
 };
 use domus_drivers::{
     AwairDeviceTarget, DispatchOutcome, DriverDispatcher, DriverEvent, EspHomeDeviceTarget,
-    EspHomeNativeTarget, LutronLeapOptions, SonosDeviceTarget, WebOsDeviceTarget,
-    Zigbee2MqttOptions, spawn_awair_pollers, spawn_esphome_drivers, spawn_esphome_native_driver,
-    spawn_lifx_poller, spawn_lutron_leap_driver, spawn_sonos_drivers, spawn_webos_drivers,
+    EspHomeNativeTarget, LutronLeapOptions, SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref,
+    WebOsDeviceTarget, Zigbee2MqttOptions, parse_tuya_local_key, spawn_awair_pollers,
+    spawn_esphome_drivers, spawn_esphome_native_driver, spawn_lifx_poller,
+    spawn_lutron_leap_driver, spawn_sonos_drivers, spawn_tuya_driver, spawn_webos_drivers,
     spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
@@ -252,7 +253,8 @@ impl KernelRuntime {
             || !config.bridges.esphome.is_empty()
             || !config.bridges.webos.is_empty()
             || config.bridges.lutron_leap.is_some()
-            || !config.bridges.sonos.is_empty();
+            || !config.bridges.sonos.is_empty()
+            || !config.bridges.tuya.is_empty();
         if !has_any {
             return;
         }
@@ -424,6 +426,65 @@ impl KernelRuntime {
                         .register_webos(t.id.clone(), t.read_only, cmd_handle)
                         .await;
                 }
+            }
+        }
+        if !config.bridges.tuya.is_empty() {
+            for t in &config.bridges.tuya {
+                let raw_key = t
+                    .local_key_file
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .or_else(|| {
+                        t.local_key_env
+                            .as_deref()
+                            .and_then(|var| std::env::var(var).ok())
+                    })
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                let Some(raw_key) = raw_key else {
+                    warn!(
+                        target = %t.id,
+                        env = t.local_key_env.as_deref().unwrap_or(""),
+                        "tuya target configured without local_key_env or local_key_file; skipping"
+                    );
+                    continue;
+                };
+                let local_key = match parse_tuya_local_key(&raw_key) {
+                    Ok(k) => k,
+                    Err(err) => {
+                        warn!(target = %t.id, error = %err, "invalid Tuya local_key; skipping");
+                        continue;
+                    }
+                };
+                let version = match TuyaVersionPref::parse(&t.version) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        warn!(target = %t.id, error = %err, "invalid Tuya protocol version; skipping");
+                        continue;
+                    }
+                };
+                let (task, handle) = spawn_tuya_driver(
+                    TuyaDeviceTarget {
+                        id: t.id.clone(),
+                        host: t.host.clone(),
+                        port: t.port,
+                        device_id: t.device_id.clone(),
+                        local_key,
+                        version,
+                        poll_interval_secs: t.poll_interval_secs,
+                        switch_dp: t.switch_dp.clone(),
+                        power_dp: t.power_dp.clone(),
+                        power_scale: t.power_scale,
+                        energy_dp: t.energy_dp.clone(),
+                        energy_scale: t.energy_scale,
+                    },
+                    dtx.clone(),
+                );
+                handles.push(task);
+                self.dispatcher
+                    .register_tuya(t.id.clone(), t.read_only, handle)
+                    .await;
             }
         }
         drop(dtx);
