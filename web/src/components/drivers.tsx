@@ -51,6 +51,10 @@ const BRIDGES = [
   "LG webOS",
   "Lutron Caséta",
   "Sonos",
+  "Tuya",
+  "Apple TV",
+  "Nest SDM",
+  "GE SmartHQ",
 ] as const;
 
 const DRIVER: Record<

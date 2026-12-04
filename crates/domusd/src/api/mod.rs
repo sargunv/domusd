@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod entities;
 mod error;
+mod integrations;
 mod users;
 
 use std::path::PathBuf;
@@ -100,6 +101,39 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
             get(users::list_api_keys).post(users::create_api_key),
         )
         .route("/api-keys/{id}", delete(users::revoke_api_key))
+        .route("/secrets", get(integrations::list_secrets))
+        .route(
+            "/secrets/{name}",
+            axum::routing::put(integrations::upsert_secret).delete(integrations::delete_secret),
+        )
+        .route(
+            "/integrations/apple-tv/discover",
+            get(integrations::discover_apple_tvs),
+        )
+        .route(
+            "/integrations/apple-tv/pair/start",
+            post(integrations::apple_tv_pair_start),
+        )
+        .route(
+            "/integrations/apple-tv/pair/finish",
+            post(integrations::apple_tv_pair_finish),
+        )
+        .route(
+            "/integrations/smarthq/login",
+            post(integrations::smarthq_login),
+        )
+        .route(
+            "/integrations/smarthq/mfa",
+            post(integrations::smarthq_mfa_submit),
+        )
+        .route(
+            "/integrations/nest/authorize",
+            post(integrations::nest_authorize),
+        )
+        .route(
+            "/integrations/nest/exchange",
+            post(integrations::nest_exchange),
+        )
         .layer(middleware::from_fn(auth::require_admin_middleware));
 
     let protected_api = Router::new()

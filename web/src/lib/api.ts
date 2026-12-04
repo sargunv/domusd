@@ -68,6 +68,9 @@ export type CommitMessageRequest = Schemas["CommitMessageRequest"];
 export type CommitMessageResponse = Schemas["CommitMessageResponse"];
 export type DiscoveryDraftRequest = Schemas["DiscoveryDraftRequest"];
 export type DiscoveryDraftResponse = Schemas["DiscoveryDraftResponse"];
+export type SecretRecord = Schemas["SecretRecord"];
+export type DiscoveredAppleTv = Schemas["DiscoveredAppleTv"];
+export type NestDiscoveredDevice = Schemas["NestDiscoveredDevice"];
 
 export const api = createClient<paths>({ baseUrl: "/" });
 

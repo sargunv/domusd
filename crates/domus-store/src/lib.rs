@@ -1,6 +1,7 @@
 mod agent;
 mod api_keys;
 mod models;
+mod secrets;
 mod telemetry;
 mod users;
 
@@ -16,8 +17,8 @@ use uuid::Uuid;
 pub use api_keys::{API_KEY_PREFIX, ct_eq};
 pub use models::{
     AgentAttachment, AgentMessagePart, AgentMessageRecord, AgentSessionDetail, AgentSessionSummary,
-    AgentToolCallRecord, ApiKeyRecord, CreatedApiKey, MetricPoint, ToolPartStatus, UserRecord,
-    UserRole,
+    AgentToolCallRecord, ApiKeyRecord, CreatedApiKey, MetricPoint, SecretRecord, ToolPartStatus,
+    UserRecord, UserRole,
 };
 
 #[derive(Debug, Error)]
@@ -346,5 +347,53 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn secrets_store_crud_and_validation() {
+        let store = Store::open_in_memory().await.unwrap();
+        assert!(store.list_secrets().await.unwrap().is_empty());
+
+        let rec = store
+            .set_secret("DOMUSD_SMARTHQ_REFRESH_TOKEN", "rt_abc", "SmartHQ token")
+            .await
+            .unwrap();
+        assert_eq!(rec.name, "DOMUSD_SMARTHQ_REFRESH_TOKEN");
+        assert_eq!(rec.description, "SmartHQ token");
+        assert_eq!(
+            store
+                .get_secret("DOMUSD_SMARTHQ_REFRESH_TOKEN")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("rt_abc")
+        );
+
+        // Rotating value preserves existing description when new description is empty.
+        let rec2 = store
+            .set_secret("DOMUSD_SMARTHQ_REFRESH_TOKEN", "rt_rotated", "")
+            .await
+            .unwrap();
+        assert_eq!(rec2.description, "SmartHQ token");
+        assert_eq!(
+            store
+                .load_all_secrets()
+                .await
+                .unwrap()
+                .get("DOMUSD_SMARTHQ_REFRESH_TOKEN")
+                .map(String::as_str),
+            Some("rt_rotated")
+        );
+
+        // Rejects invalid secret names.
+        assert!(store.set_secret("bad name!", "val", "").await.is_err());
+
+        assert!(
+            store
+                .delete_secret("DOMUSD_SMARTHQ_REFRESH_TOKEN")
+                .await
+                .unwrap()
+        );
+        assert!(store.list_secrets().await.unwrap().is_empty());
     }
 }

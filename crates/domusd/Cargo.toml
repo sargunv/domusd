@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+atv.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true

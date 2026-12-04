@@ -607,6 +607,134 @@ model RevokeApiKeyResponse {
   revoked: boolean;
 }
 
+model SecretRecord {
+  name: string;
+  description: string;
+  updated_at: utcDateTime;
+}
+
+model SecretsResponse {
+  secrets: SecretRecord[];
+}
+
+model UpsertSecretRequest {
+  value: string;
+  description?: string | null;
+  reload?: boolean;
+}
+
+model UpsertSecretResponse {
+  secret: SecretRecord;
+  reloaded: boolean;
+}
+
+model DeleteSecretResponse {
+  deleted: boolean;
+}
+
+model DiscoveredAppleTv {
+  name: string;
+  host: string;
+  ip?: string | null;
+  `model`?: string | null;
+  companion_port?: int32 | null;
+  airplay_port?: int32 | null;
+  device_id?: string | null;
+}
+
+model AppleTvDiscoverResponse {
+  devices: DiscoveredAppleTv[];
+}
+
+model AppleTvPairStartRequest {
+  host: string;
+  protocol: string;
+  port?: int32 | null;
+}
+
+model AppleTvPairStartResponse {
+  session_id: string;
+  protocol: string;
+  port: int32;
+}
+
+model AppleTvPairFinishRequest {
+  session_id: string;
+  pin: string;
+  secret_name: string;
+  client_name?: string | null;
+  target_id?: string | null;
+  host?: string | null;
+  configure_bridge?: boolean;
+  read_only?: boolean | null;
+}
+
+model AppleTvPairFinishResponse {
+  status: string;
+  protocol: string;
+  secret_name: string;
+  configured: boolean;
+}
+
+model SmartHqLoginRequest {
+  email: string;
+  password: string;
+  region?: string;
+  secret_name?: string;
+  configure_bridge?: boolean;
+  read_only?: boolean | null;
+}
+
+model SmartHqMfaRequest {
+  session_id: string;
+  code: string;
+  region?: string;
+  secret_name?: string;
+  configure_bridge?: boolean;
+  read_only?: boolean | null;
+}
+
+model SmartHqAuthResponse {
+  status: string;
+  secret_name?: string | null;
+  configured?: boolean | null;
+  session_id?: string | null;
+  method?: string | null;
+  methods?: string[] | null;
+}
+
+model NestAuthorizeRequest {
+  project_id: string;
+  client_id?: string | null;
+  client_secret?: string | null;
+  redirect_uri?: string;
+}
+
+model NestAuthorizeResponse {
+  authorize_url: string;
+  redirect_uri: string;
+}
+
+model NestExchangeRequest {
+  project_id: string;
+  redirect_uri?: string;
+  code_or_url: string;
+  configure_bridge?: boolean;
+  read_only?: boolean | null;
+}
+
+model NestDiscoveredDevice {
+  device_id: string;
+  device_type: string;
+  display_name: string;
+}
+
+model NestExchangeResponse {
+  status: string;
+  devices: NestDiscoveredDevice[];
+  configured: boolean;
+}
+
 model AuthStatusResponse {
   oidc_enabled: boolean;
   authenticated: boolean;
@@ -804,4 +932,41 @@ interface KernelApi {
   @delete @route("/api-keys/{id}") revokeApiKey(
     @path id: string,
   ): RevokeApiKeyResponse;
+
+  @get @route("/secrets") listSecrets(): SecretsResponse;
+  @put @route("/secrets/{name}") upsertSecret(
+    @path name: string,
+    @body body: UpsertSecretRequest,
+  ): UpsertSecretResponse;
+  @delete @route("/secrets/{name}") deleteSecret(
+    @path name: string,
+  ): DeleteSecretResponse;
+
+  @get
+  @route("/integrations/apple-tv/discover")
+  discoverAppleTvs(): AppleTvDiscoverResponse;
+  @post
+  @route("/integrations/apple-tv/pair/start")
+  appleTvPairStart(
+    @body body: AppleTvPairStartRequest,
+  ): AppleTvPairStartResponse;
+  @post
+  @route("/integrations/apple-tv/pair/finish")
+  appleTvPairFinish(
+    @body body: AppleTvPairFinishRequest,
+  ): AppleTvPairFinishResponse;
+
+  @post
+  @route("/integrations/smarthq/login")
+  smarthqLogin(@body body: SmartHqLoginRequest): SmartHqAuthResponse;
+  @post
+  @route("/integrations/smarthq/mfa")
+  smarthqMfa(@body body: SmartHqMfaRequest): SmartHqAuthResponse;
+
+  @post
+  @route("/integrations/nest/authorize")
+  nestAuthorize(@body body: NestAuthorizeRequest): NestAuthorizeResponse;
+  @post
+  @route("/integrations/nest/exchange")
+  nestExchange(@body body: NestExchangeRequest): NestExchangeResponse;
 }

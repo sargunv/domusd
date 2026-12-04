@@ -29,6 +29,7 @@ export const keys = {
   authStatus: ["auth", "status"] as const,
   users: ["users"] as const,
   apiKeys: ["api-keys"] as const,
+  secrets: ["secrets"] as const,
   matter: ["matter"] as const,
 };
 
@@ -228,6 +229,11 @@ export const usersQuery = queryOptions({
 export const apiKeysQuery = queryOptions({
   queryKey: keys.apiKeys,
   queryFn: ({ signal }) => unwrap(api.GET("/api/v1/api-keys", { signal })),
+});
+
+export const secretsQuery = queryOptions({
+  queryKey: keys.secrets,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/secrets", { signal })),
 });
 
 export const matterQuery = queryOptions({

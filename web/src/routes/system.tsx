@@ -4,6 +4,7 @@ import { Tabs } from "radix-ui";
 import { DiscoveryPanel } from "../components/discovery";
 import { DriversPanel } from "../components/drivers";
 import { EventLog } from "../components/events";
+import { IntegrationsPanel } from "../components/integrations";
 import { MatterPanel } from "../components/matter";
 import { TraceList } from "../components/traces";
 import { UsersPanel } from "../components/users";
@@ -11,6 +12,7 @@ import { TabBar, TabBarItem } from "../ui/tabs";
 
 const TABS = [
   { value: "drivers", label: "Drivers" },
+  { value: "integrations", label: "Integrations" },
   { value: "discovery", label: "Discovery" },
   { value: "events", label: "Events" },
   { value: "traces", label: "Traces" },
@@ -62,6 +64,9 @@ export function SystemRoute() {
       </TabBar>
       <Tabs.Content value="drivers" className={TAB_PANEL_CLASS}>
         <DriversPanel />
+      </Tabs.Content>
+      <Tabs.Content value="integrations" className={TAB_PANEL_CLASS}>
+        <IntegrationsPanel />
       </Tabs.Content>
       <Tabs.Content value="discovery" className={TAB_PANEL_CLASS}>
         <DiscoveryPanel />

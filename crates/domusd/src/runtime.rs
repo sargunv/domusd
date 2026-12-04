@@ -38,6 +38,28 @@ use crate::config_git::{
 };
 use crate::oidc::OidcAuth;
 
+#[derive(Default)]
+pub struct PairingSessions {
+    pub apple_tv: HashMap<String, (Instant, AppleTvPairingSession)>,
+    pub smarthq_mfa: HashMap<String, (Instant, domus_drivers::SmartHqMfaSession)>,
+}
+
+pub enum AppleTvPairingSession {
+    Companion(atv::CompanionPairing),
+    AirPlay(atv::AirPlayPairing),
+}
+
+impl PairingSessions {
+    pub fn prune_expired(&mut self) {
+        let ttl = std::time::Duration::from_secs(600);
+        let now = Instant::now();
+        self.apple_tv
+            .retain(|_, (created, _)| now.saturating_duration_since(*created) < ttl);
+        self.smarthq_mfa
+            .retain(|_, (created, _)| now.saturating_duration_since(*created) < ttl);
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ActionInvokeResult {
     pub action: String,
@@ -76,6 +98,8 @@ pub struct KernelRuntime {
     ha_cmd: Arc<RwLock<Option<HaCommandHandle>>>,
     /// Dispatches live hardware commands across native LAN drivers.
     pub dispatcher: DriverDispatcher,
+    /// Short-lived interactive pairing / MFA sessions for Web UI onboarding.
+    pub pairing_sessions: Arc<Mutex<PairingSessions>>,
     pub store: Store,
     pub events_tx: broadcast::Sender<KernelEvent>,
     pub prometheus: PrometheusHandle,
@@ -135,6 +159,7 @@ impl KernelRuntime {
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
             ha_cmd: Arc::new(RwLock::new(None)),
             dispatcher: DriverDispatcher::new(),
+            pairing_sessions: Arc::new(Mutex::new(PairingSessions::default())),
             store,
             events_tx,
             prometheus,
@@ -214,13 +239,17 @@ impl KernelRuntime {
         self.dispatcher.reset().await;
         *self.ha_cmd.write().await = None;
 
-        if let Some(ha_cfg) = &config.bridges.home_assistant {
-            let token = ha_cfg
-                .token_file
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
+        let db_secrets = self.store.load_all_secrets().await.unwrap_or_default();
+        let resolve_secret = |file: Option<&str>, env_var: Option<&str>| -> Option<String> {
+            file.and_then(|p| std::fs::read_to_string(p).ok())
+                .or_else(|| env_var.and_then(|k| db_secrets.get(k).cloned()))
+                .or_else(|| env_var.and_then(|k| std::env::var(k).ok()))
                 .map(|s| s.trim().to_string())
-                .or_else(|| std::env::var(&ha_cfg.token_env).ok());
+                .filter(|s| !s.is_empty())
+        };
+
+        if let Some(ha_cfg) = &config.bridges.home_assistant {
+            let token = resolve_secret(ha_cfg.token_file.as_deref(), Some(&ha_cfg.token_env));
 
             if let Some(token) = token.filter(|t| !t.is_empty()) {
                 let (tx, mut rx) = mpsc::channel(1024);
@@ -255,7 +284,10 @@ impl KernelRuntime {
             || !config.bridges.webos.is_empty()
             || config.bridges.lutron_leap.is_some()
             || !config.bridges.sonos.is_empty()
-            || !config.bridges.tuya.is_empty();
+            || !config.bridges.tuya.is_empty()
+            || !config.bridges.apple_tv.is_empty()
+            || config.bridges.nest_sdm.is_some()
+            || config.bridges.smarthq.is_some();
         if !has_any {
             return;
         }
@@ -301,11 +333,7 @@ impl KernelRuntime {
                 .await;
         }
         if let Some(z2m) = &config.bridges.zigbee2mqtt {
-            let password = z2m
-                .password_env
-                .as_deref()
-                .and_then(|env| std::env::var(env).ok())
-                .filter(|v| !v.is_empty());
+            let password = resolve_secret(None, z2m.password_env.as_deref());
             let (h, cmd) = spawn_zigbee2mqtt_driver(
                 Zigbee2MqttOptions {
                     broker_host: z2m.broker_host.clone(),
@@ -365,17 +393,7 @@ impl KernelRuntime {
         if !config.bridges.esphome.is_empty() {
             let mut http_targets = Vec::new();
             for t in &config.bridges.esphome {
-                let api_key = t
-                    .api_key_env
-                    .as_deref()
-                    .and_then(|var| std::env::var(var).ok())
-                    .or_else(|| {
-                        t.api_key_file
-                            .as_deref()
-                            .and_then(|p| std::fs::read_to_string(p).ok())
-                    })
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                let api_key = resolve_secret(t.api_key_file.as_deref(), t.api_key_env.as_deref());
 
                 if let Some(api_key_b64) = api_key {
                     let (task, handle) = spawn_esphome_native_driver(
@@ -431,17 +449,8 @@ impl KernelRuntime {
         }
         if !config.bridges.tuya.is_empty() {
             for t in &config.bridges.tuya {
-                let raw_key = t
-                    .local_key_file
-                    .as_deref()
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .or_else(|| {
-                        t.local_key_env
-                            .as_deref()
-                            .and_then(|var| std::env::var(var).ok())
-                    })
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                let raw_key =
+                    resolve_secret(t.local_key_file.as_deref(), t.local_key_env.as_deref());
 
                 let Some(raw_key) = raw_key else {
                     warn!(
@@ -494,11 +503,7 @@ impl KernelRuntime {
                               file: Option<&str>,
                               env_var: Option<&str>|
              -> Option<AppleTvCredentials> {
-                let raw = file
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .or_else(|| env_var.and_then(|v| std::env::var(v).ok()))
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())?;
+                let raw = resolve_secret(file, env_var)?;
                 match AppleTvCredentials::parse(&raw) {
                     Ok(c) => Some(c),
                     Err(err) => {
@@ -552,21 +557,15 @@ impl KernelRuntime {
             }
         }
         if let Some(nest) = &config.bridges.nest_sdm {
-            let load_secret = |file: Option<&str>, env_var: Option<&str>| -> Option<String> {
-                file.and_then(|p| std::fs::read_to_string(p).ok())
-                    .or_else(|| env_var.and_then(|v| std::env::var(v).ok()))
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            };
-            let client_id = load_secret(
+            let client_id = resolve_secret(
                 nest.client_id_file.as_deref(),
                 nest.client_id_env.as_deref(),
             );
-            let client_secret = load_secret(
+            let client_secret = resolve_secret(
                 nest.client_secret_file.as_deref(),
                 nest.client_secret_env.as_deref(),
             );
-            let refresh_token = load_secret(
+            let refresh_token = resolve_secret(
                 nest.refresh_token_file.as_deref(),
                 nest.refresh_token_env.as_deref(),
             );
@@ -599,17 +598,10 @@ impl KernelRuntime {
             }
         }
         if let Some(shq) = &config.bridges.smarthq {
-            let refresh_token = shq
-                .refresh_token_file
-                .as_deref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .or_else(|| {
-                    shq.refresh_token_env
-                        .as_deref()
-                        .and_then(|v| std::env::var(v).ok())
-                })
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
+            let refresh_token = resolve_secret(
+                shq.refresh_token_file.as_deref(),
+                shq.refresh_token_env.as_deref(),
+            );
             if let Some(refresh_token) = refresh_token {
                 let (task, handle) = spawn_smarthq_driver(
                     SmartHqOptions {
