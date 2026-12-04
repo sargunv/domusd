@@ -2,13 +2,34 @@ import type { DashboardPage, EntityView, TemperatureUnit } from "./api";
 import { deviceKind, humanize } from "./devices";
 import { findMetric, formatNumber, metricInfo, metricValue } from "./traits";
 
-/** One line in a panel: a device, or a widget whose target is missing. */
+/** One item in a panel: a device, action button, trigger button, or missing widget. */
 export type Row =
   | { kind: "entity"; key: string; entity: EntityView; label?: string | null }
+  | {
+      kind: "action";
+      key: string;
+      label: string;
+      action: string;
+      args?: Record<string, unknown>;
+    }
+  | {
+      kind: "trigger";
+      key: string;
+      label: string;
+      entityId: string;
+      action?: string | null;
+      readOnly: boolean;
+    }
   | { kind: "missing"; key: string; label: string; target?: string | null };
 
-/** A card in the column grid: a room, or a dashboard section of devices. */
-export type Panel = { key: string; title: string; rows: Row[] };
+/** A card in the column grid: a room, or a dashboard section of devices or buttons. */
+export type Panel = {
+  key: string;
+  title: string;
+  layout?: "card" | "grid";
+  columns?: number;
+  rows: Row[];
+};
 /** A section with `layout = "strip"`, drawn as one line of compact chips. */
 export type Strip = { key: string; title: string; rows: Row[] };
 export type Scene = { id: string; label: string };
@@ -98,7 +119,22 @@ export function fromPage(
   const panels: Panel[] = [];
   page.sections.forEach((section, sectionIndex) => {
     const strip = section.layout === "strip";
+    const grid = section.layout === "grid";
+    const columns = section.columns ?? undefined;
     let group: Panel | undefined;
+    const ensureGroup = () => {
+      if (group === undefined) {
+        group = {
+          key: `section:${sectionIndex}`,
+          title: section.title,
+          layout: grid ? "grid" : "card",
+          columns,
+          rows: [],
+        };
+        (strip ? strips : panels).push(group);
+      }
+      return group;
+    };
     section.widgets.forEach((widget, index) => {
       const key = `${sectionIndex}:${index}`;
       const entity = widget.entity_id
@@ -109,6 +145,41 @@ export function fromPage(
           scenes.push({
             id: widget.scene,
             label: widget.label ?? widget.scene,
+          });
+        }
+        return;
+      }
+      if (widget.type === "action_button") {
+        if (widget.action) {
+          ensureGroup().rows.push({
+            kind: "action",
+            key,
+            label: widget.label ?? widget.action,
+            action: widget.action,
+            args: widget.args,
+          });
+        }
+        return;
+      }
+      if (widget.type === "trigger_button") {
+        const targetGroup = ensureGroup();
+        const label =
+          widget.label ?? widget.action ?? widget.entity_id ?? "Trigger";
+        if (entity === undefined) {
+          targetGroup.rows.push({
+            kind: "missing",
+            key,
+            label,
+            target: widget.entity_id,
+          });
+        } else {
+          targetGroup.rows.push({
+            kind: "trigger",
+            key,
+            label,
+            entityId: entity.id,
+            action: widget.action ?? null,
+            readOnly: entity.read_only,
           });
         }
         return;
@@ -135,35 +206,28 @@ export function fromPage(
         });
         return;
       }
-      if (group === undefined) {
-        group = {
-          key: `section:${sectionIndex}`,
-          title: section.title,
-          rows: [],
-        };
-        (strip ? strips : panels).push(group);
-      }
+      const targetGroup = ensureGroup();
       const label = widget.label ?? widget.title ?? null;
       if (!ENTITY_WIDGETS.has(widget.type)) {
-        group.rows.push({
+        targetGroup.rows.push({
           kind: "missing",
           key,
           label: label ?? widget.type,
           target: `A ${widget.type} widget`,
         });
       } else if (entity === undefined) {
-        group.rows.push({
+        targetGroup.rows.push({
           kind: "missing",
           key,
           label: label ?? widget.entity_id ?? widget.type,
           target: widget.entity_id,
         });
       } else if (
-        !group.rows.some(
+        !targetGroup.rows.some(
           (row) => row.kind === "entity" && row.entity.id === entity.id,
         )
       ) {
-        group.rows.push({ kind: "entity", key, entity, label });
+        targetGroup.rows.push({ kind: "entity", key, entity, label });
       }
     });
   });

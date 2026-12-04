@@ -15,7 +15,7 @@ import {
   isLit,
   readout,
 } from "../lib/devices";
-import { useAcquireLease } from "../lib/mutations";
+import { useAcquireLease, useTriggerEntity } from "../lib/mutations";
 import { entitiesQuery, explainQuery } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import {
@@ -154,6 +154,65 @@ function ClimateStepper({
   );
 }
 
+function formatActionLabel(name: string): string {
+  return name
+    .replaceAll("_", " ")
+    .replace(/\bhdmi\b/gi, "HDMI")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function TriggerPad({ entity }: { entity: EntityView }) {
+  const trigger = useTriggerEntity();
+  const actions = entity.trigger_actions ?? [];
+  if (actions.length === 0) {
+    return (
+      <Field label="Trigger">
+        <ReadOnlyTip entity={entity}>
+          <Button
+            variant="subtle"
+            size="sm"
+            disabled={entity.read_only || trigger.isPending}
+            onClick={() =>
+              trigger.mutate({ entityId: entity.id, label: entity.name })
+            }
+          >
+            Trigger
+          </Button>
+        </ReadOnlyTip>
+      </Field>
+    );
+  }
+  return (
+    <div className="mt-1.5 grid gap-1.5">
+      <span className="text-[13px] text-ink-2">Actions</span>
+      <ReadOnlyTip entity={entity}>
+        <div className="flex flex-wrap gap-1.5">
+          {actions.map((action) => {
+            const label = formatActionLabel(action);
+            return (
+              <Button
+                key={action}
+                variant="subtle"
+                size="sm"
+                disabled={entity.read_only || trigger.isPending}
+                onClick={() =>
+                  trigger.mutate({
+                    entityId: entity.id,
+                    action,
+                    label: `${entity.name}: ${label}`,
+                  })
+                }
+              >
+                {label}
+              </Button>
+            );
+          })}
+        </div>
+      </ReadOnlyTip>
+    </div>
+  );
+}
+
 function Controls({
   entity,
   unit,
@@ -208,6 +267,9 @@ function Controls({
         <ClimateStepper entity={entity} unit={unit} options={options} />
       </Field>,
     );
+  }
+  if (traits.includes("trigger_only")) {
+    rows.push(<TriggerPad key="trigger_only" entity={entity} />);
   }
   if (rows.length === 0) {
     return null;

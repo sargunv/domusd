@@ -36,6 +36,16 @@ use crate::config_git::{
 };
 use crate::oidc::OidcAuth;
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActionInvokeResult {
+    pub action: String,
+    pub handled_by: Vec<String>,
+    pub immediate_actions: usize,
+    pub delayed_actions: usize,
+    pub shadow: bool,
+    pub trace_id: Uuid,
+}
+
 #[derive(Clone)]
 pub struct KernelRuntime {
     pub config_dir: PathBuf,
@@ -55,6 +65,9 @@ pub struct KernelRuntime {
     pub agent_runs: AgentRunRegistry,
     /// Deduplicates unchanged shadow-mode intent emissions per (automation, entity).
     last_shadow_intents: Arc<Mutex<HashMap<(String, String), TraitValue>>>,
+    /// Pending delayed intent tasks keyed by automation name, cancelled when a
+    /// newer invocation supersedes them or config reloads.
+    pending_delays: Arc<Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>>,
     /// Handles for native driver and HA bridge background tasks restarted on config reload.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// Optional Home Assistant `call_service` pass-through handle (active when `read_only = false`).
@@ -116,6 +129,7 @@ impl KernelRuntime {
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             agent_runs: AgentRunRegistry::new(),
             last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
+            pending_delays: Arc::new(Mutex::new(HashMap::new())),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
             ha_cmd: Arc::new(RwLock::new(None)),
             dispatcher: DriverDispatcher::new(),
@@ -659,6 +673,114 @@ impl KernelRuntime {
         }
     }
 
+    async fn cancel_pending_delays(&self, scope: &str) {
+        let mut map = self.pending_delays.lock().await;
+        if let Some(handles) = map.remove(scope) {
+            for h in handles {
+                h.abort();
+            }
+        }
+    }
+
+    async fn cancel_all_pending_delays(&self) {
+        let mut map = self.pending_delays.lock().await;
+        for (_, handles) in map.drain() {
+            for h in handles {
+                h.abort();
+            }
+        }
+    }
+
+    pub async fn invoke_action_api(
+        &self,
+        action: &str,
+        args: BTreeMap<String, serde_json::Value>,
+    ) -> Result<Option<ActionInvokeResult>> {
+        let now = Utc::now();
+        let trace_id = Uuid::now_v7();
+        let (snap, autos, lat, lon, config_gen) = {
+            let st = self.state.read().await;
+            (
+                st.snapshot(now),
+                st.config.automations.clone(),
+                st.config.location.latitude,
+                st.config.location.longitude,
+                st.config_generation,
+            )
+        };
+        let mut handled_by = Vec::new();
+        let mut immediate_actions = 0usize;
+        let mut delayed_actions = 0usize;
+        let mut all_shadow = true;
+
+        for auto in autos {
+            let started = Instant::now();
+            let path = auto.path.clone();
+            let source = auto.source.clone();
+            let act_owned = action.to_string();
+            let args_cloned = args.clone();
+            let snap_cloned = snap.clone();
+            let eval_res = tokio::task::spawn_blocking(move || {
+                ScriptEngine::eval_on_action(
+                    &path,
+                    &source,
+                    &act_owned,
+                    &args_cloned,
+                    &snap_cloned,
+                    now,
+                    lat,
+                    lon,
+                )
+            })
+            .await
+            .context("on_action blocking task panicked")?;
+
+            match eval_res {
+                Ok(Some(actions)) => {
+                    handled_by.push(auto.name.clone());
+                    if auto.mode == AutomationMode::Enforce {
+                        all_shadow = false;
+                    }
+                    let (imm, del) = self
+                        .apply_script_actions(
+                            &auto.name,
+                            auto.mode,
+                            config_gen,
+                            false,
+                            actions,
+                            now,
+                            trace_id,
+                            started.elapsed().as_micros() as i64,
+                        )
+                        .await;
+                    immediate_actions += imm;
+                    delayed_actions += del;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    anyhow::bail!(
+                        "automation '{}' failed on action '{}': {err}",
+                        auto.name,
+                        action
+                    );
+                }
+            }
+        }
+
+        if handled_by.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(ActionInvokeResult {
+            action: action.to_string(),
+            handled_by,
+            immediate_actions,
+            delayed_actions,
+            shadow: all_shadow,
+            trace_id,
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn apply_script_actions(
         &self,
@@ -670,9 +792,15 @@ impl KernelRuntime {
         now: chrono::DateTime<Utc>,
         trace_id: Uuid,
         eval_us: i64,
-    ) {
+    ) -> (usize, usize) {
         let mut events = Vec::new();
         let mut leases_changed = false;
+        let mut immediate_count = 0usize;
+        let mut delayed_count = 0usize;
+
+        if !replace_shadow_set && mode == AutomationMode::Enforce {
+            self.cancel_pending_delays(auto_name).await;
+        }
 
         if mode == AutomationMode::Shadow && replace_shadow_set {
             let mut next_shadow: BTreeMap<(String, TraitKind), TraitValue> = BTreeMap::new();
@@ -693,14 +821,22 @@ impl KernelRuntime {
             st.replace_shadow_intents(auto_name, config_gen, next_shadow);
         }
 
+        let mut new_delay_handles = Vec::new();
+
         for action in actions {
             match action {
                 ScriptAction::Intent {
                     entity_id,
                     desired,
                     reason,
+                    delay_ms,
                 } => {
                     if mode == AutomationMode::Shadow {
+                        if delay_ms.is_some_and(|ms| ms > 0) {
+                            delayed_count += 1;
+                        } else {
+                            immediate_count += 1;
+                        }
                         if !replace_shadow_set {
                             let mut st = self.state.write().await;
                             st.record_shadow_intent(
@@ -723,6 +859,10 @@ impl KernelRuntime {
                         if !changed {
                             continue;
                         }
+                        let shadow_reason = match delay_ms {
+                            Some(ms) if ms > 0 => format!("{reason} (after {ms}ms)"),
+                            _ => reason,
+                        };
                         events.push(KernelEvent {
                             id: Uuid::now_v7(),
                             trace_id,
@@ -731,11 +871,65 @@ impl KernelRuntime {
                                 automation: auto_name.to_string(),
                                 entity_id: entity_id.clone(),
                                 desired,
-                                reason,
+                                reason: shadow_reason,
                             },
                         });
                         counter!("domusd_shadow_intents_total").increment(1);
+                    } else if let Some(ms) = delay_ms.filter(|&ms| ms > 0) {
+                        delayed_count += 1;
+                        let rt = self.clone();
+                        let auto_owned = auto_name.to_string();
+                        let eid = entity_id.clone();
+                        let val = desired.clone();
+                        let rsn = reason.clone();
+                        let handle = tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            let fire_now = Utc::now();
+                            let m = {
+                                let mut st = rt.state.write().await;
+                                if st.config_generation != config_gen {
+                                    return;
+                                }
+                                st.apply_lease_request(
+                                    &eid,
+                                    format!("auto:{auto_owned}"),
+                                    LeasePriority::Automation,
+                                    val,
+                                    rsn,
+                                    None,
+                                    fire_now,
+                                    trace_id,
+                                )
+                            };
+                            if !m.events.is_empty()
+                                && let Err(err) = rt.sync_leases(fire_now).await
+                            {
+                                warn!(error = %err, "failed to persist leases after delayed intent");
+                            }
+                            let mut evs = m.events;
+                            evs.extend(
+                                rt.dispatch_commands_to_events(m.commands, fire_now, trace_id)
+                                    .await,
+                            );
+                            for ev in evs {
+                                rt.publish_event(ev).await;
+                            }
+                            rt.record_span(TraceSpan {
+                                trace_id,
+                                span_id: Uuid::now_v7(),
+                                parent_span_id: None,
+                                name: format!("script.{auto_owned}.delayed"),
+                                entity_id: Some(eid),
+                                started_at: fire_now,
+                                duration_us: 0,
+                                status: "ok".to_string(),
+                                attributes: json!({ "delay_ms": ms }),
+                            })
+                            .await;
+                        });
+                        new_delay_handles.push(handle.abort_handle());
                     } else {
+                        immediate_count += 1;
                         let m = {
                             let mut st = self.state.write().await;
                             st.apply_lease_request(
@@ -749,7 +943,9 @@ impl KernelRuntime {
                                 trace_id,
                             )
                         };
-                        leases_changed = true;
+                        if !m.events.is_empty() {
+                            leases_changed = true;
+                        }
                         events.extend(m.events);
                         events.extend(
                             self.dispatch_commands_to_events(m.commands, now, trace_id)
@@ -769,7 +965,7 @@ impl KernelRuntime {
                         } else {
                             "ok".to_string()
                         },
-                        attributes: json!({ "mode": mode }),
+                        attributes: json!({ "mode": mode, "delay_ms": delay_ms }),
                     })
                     .await;
                 }
@@ -781,6 +977,7 @@ impl KernelRuntime {
                     reason,
                     desired,
                 } => {
+                    immediate_count += 1;
                     if mode == AutomationMode::Shadow {
                         if !replace_shadow_set {
                             let mut st = self.state.write().await;
@@ -812,18 +1009,31 @@ impl KernelRuntime {
                                 &entity_id, owner, priority, desired, reason, ttl, now, trace_id,
                             )
                         };
-                        leases_changed = true;
+                        if !m.events.is_empty() {
+                            leases_changed = true;
+                        }
                         events.extend(m.events);
+                        events.extend(
+                            self.dispatch_commands_to_events(m.commands, now, trace_id)
+                                .await,
+                        );
                     }
                 }
                 ScriptAction::ReleaseLease { entity_id, owner } => {
+                    immediate_count += 1;
                     if mode == AutomationMode::Enforce {
                         let m = {
                             let mut st = self.state.write().await;
                             st.release_lease(&entity_id, &owner, now, trace_id)
                         };
-                        leases_changed = true;
+                        if !m.events.is_empty() {
+                            leases_changed = true;
+                        }
                         events.extend(m.events);
+                        events.extend(
+                            self.dispatch_commands_to_events(m.commands, now, trace_id)
+                                .await,
+                        );
                     }
                 }
                 ScriptAction::Alert {
@@ -831,6 +1041,7 @@ impl KernelRuntime {
                     title,
                     message,
                 } => {
+                    immediate_count += 1;
                     events.push(KernelEvent {
                         id: Uuid::now_v7(),
                         trace_id,
@@ -845,12 +1056,20 @@ impl KernelRuntime {
             }
         }
 
+        if !new_delay_handles.is_empty() {
+            self.pending_delays
+                .lock()
+                .await
+                .insert(auto_name.to_string(), new_delay_handles);
+        }
+
         if leases_changed && let Err(err) = self.sync_leases(now).await {
             warn!(error = %err, "failed to persist leases after script evaluation");
         }
         for ev in events {
             self.publish_event(ev).await;
         }
+        (immediate_count, delayed_count)
     }
 
     async fn tick_lease_expiry(&self) {
@@ -1101,6 +1320,7 @@ impl KernelRuntime {
             let mut st = self.state.write().await;
             st.reload_config(cfg.clone());
         }
+        self.cancel_all_pending_delays().await;
         self.last_shadow_intents.lock().await.clear();
         self.matter.reload_endpoints(&cfg).await;
         self.restart_native_drivers(&cfg).await;
@@ -1122,7 +1342,7 @@ impl KernelRuntime {
                     .entities
                     .get(&eid)
                     .and_then(|e| e.traits.get(&val.kind()))
-                    .map(|b| b.device.clone())
+                    .and_then(|b| b.resolve_device(&val))
             };
             let dry_run = if let Some(dev) = ext_device {
                 if drv == "home_assistant" {

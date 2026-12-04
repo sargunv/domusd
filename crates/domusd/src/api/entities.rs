@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use axum::Json;
@@ -11,7 +12,7 @@ use domus_core::{LeasePriority, TemperatureUnit, TraitValue};
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiError, ApiResult};
-use crate::runtime::KernelRuntime;
+use crate::runtime::{ActionInvokeResult, KernelRuntime};
 
 const MAX_LSP_WS_BYTES: usize = 768 * 1024;
 
@@ -152,6 +153,12 @@ pub async fn release_lease(
     }))
 }
 
+#[derive(Deserialize, Default)]
+pub struct InvokeActionRequest {
+    #[serde(default)]
+    args: BTreeMap<String, serde_json::Value>,
+}
+
 pub async fn activate_scene(
     State(rt): State<KernelRuntime>,
     Path(id): Path<String>,
@@ -165,6 +172,24 @@ pub async fn activate_scene(
         commands_emitted,
         trace_id: trace_id.to_string(),
     }))
+}
+
+pub async fn invoke_action(
+    State(rt): State<KernelRuntime>,
+    Path(action): Path<String>,
+    body: Option<Json<InvokeActionRequest>>,
+) -> ApiResult<Json<ActionInvokeResult>> {
+    let args = body.map(|Json(req)| req.args).unwrap_or_default();
+    let res = rt
+        .invoke_action_api(&action, args)
+        .await
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    match res {
+        Some(outcome) => Ok(Json(outcome)),
+        None => Err(ApiError::not_found(format!(
+            "no automation handles action '{action}'"
+        ))),
+    }
 }
 
 pub async fn list_dashboards(State(rt): State<KernelRuntime>) -> impl IntoResponse {

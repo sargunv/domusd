@@ -98,6 +98,7 @@ model EntityView {
   matter_expose: boolean;
   read_only: boolean;
   automation_wants: Record<unknown>;
+  trigger_actions?: string[];
 }
 
 model EntitiesResponse {
@@ -135,10 +136,25 @@ model MutationResponse {
   trace_id: string;
 }
 
+model InvokeActionRequest {
+  args?: Record<unknown>;
+}
+
+model ActionInvokeResult {
+  action: string;
+  handled_by: string[];
+  immediate_actions: int32;
+  delayed_actions: int32;
+  shadow: boolean;
+  trace_id: string;
+}
+
 model DashboardWidget {
   type: string;
   label?: string | null;
   scene?: string | null;
+  action?: string | null;
+  args?: Record<unknown>;
   entity_id?: string | null;
   room_id?: string | null;
   title?: string | null;
@@ -149,6 +165,7 @@ model DashboardWidget {
 model DashboardSection {
   title: string;
   layout?: string | null;
+  columns?: int32 | null;
   widgets: DashboardWidget[];
 }
 
@@ -627,6 +644,11 @@ interface KernelApi {
   @post @route("/scenes/{id}/activate") activateScene(
     @path id: string,
   ): MutationResponse;
+
+  @post @route("/actions/{action}") invokeAction(
+    @path action: string,
+    @body body?: InvokeActionRequest,
+  ): ActionInvokeResult;
 
   @get @route("/dashboards") listDashboards(): DashboardsResponse;
   @get @route("/automations") listAutomations(): AutomationsResponse;

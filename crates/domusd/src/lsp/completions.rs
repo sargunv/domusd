@@ -66,6 +66,12 @@ pub(super) fn compute_completions(
                 "detail": "Event-driven automation entrypoint",
                 "insertText": "def on_event(event, world, clock):\n    return []\n"
             }));
+            items.push(json!({
+                "label": "def on_action(action, args, world, clock):",
+                "kind": 15,
+                "detail": "User-invocable Starlark action entrypoint",
+                "insertText": "def on_action(action, args, world, clock):\n    return None\n"
+            }));
         }
         return items;
     }

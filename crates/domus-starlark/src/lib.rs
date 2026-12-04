@@ -39,6 +39,8 @@ pub enum ScriptAction {
         entity_id: String,
         desired: TraitValue,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delay_ms: Option<u64>,
     },
     AcquireLease {
         entity_id: String,
@@ -128,6 +130,8 @@ fn build_clock(now: DateTime<Utc>, lat: f64, lon: f64) -> ClockPayload {
     }
 }
 
+const MAX_INTENT_DELAY_MS: u64 = 300_000;
+
 fn opt_f64(val: Value<'_>) -> anyhow::Result<Option<f64>> {
     if val.is_none() {
         return Ok(None);
@@ -136,6 +140,34 @@ fn opt_f64(val: Value<'_>) -> anyhow::Result<Option<f64>> {
     json.as_f64()
         .map(Some)
         .ok_or_else(|| anyhow::anyhow!("expected number, got {json}"))
+}
+
+fn resolve_delay_ms(delay_ms: NoneOr<i64>, after_secs: Value<'_>) -> anyhow::Result<Option<u64>> {
+    let from_ms = match delay_ms.into_option() {
+        None => None,
+        Some(ms) if ms < 0 => anyhow::bail!("delay_ms must be non-negative (got {ms})"),
+        Some(ms) => Some(ms as u64),
+    };
+    let from_secs = match opt_f64(after_secs)? {
+        None => None,
+        Some(s) if !s.is_finite() || s < 0.0 => {
+            anyhow::bail!("after_secs must be a non-negative finite number (got {s})")
+        }
+        Some(s) => Some((s * 1000.0).round() as u64),
+    };
+    let total = match (from_ms, from_secs) {
+        (None, None) => None,
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+    };
+    if let Some(ms) = total {
+        if ms > MAX_INTENT_DELAY_MS {
+            anyhow::bail!("intent delay {ms}ms exceeds maximum ({MAX_INTENT_DELAY_MS}ms)");
+        }
+        return Ok((ms > 0).then_some(ms));
+    }
+    Ok(None)
 }
 
 #[starlark_module]
@@ -198,6 +230,26 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok(on)
     }
 
+    fn media_state<'v>(
+        world: Value<'v>,
+        entity_id: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&world.to_json()?)?;
+        let state = json
+            .get("entities")
+            .and_then(|e| e.get(entity_id))
+            .and_then(|ent| ent.get("observed"))
+            .and_then(|obs| obs.get("media_player"))
+            .and_then(|mp| mp.get("value"))
+            .and_then(|v| v.get("state"))
+            .and_then(serde_json::Value::as_str);
+        Ok(match state {
+            Some(s) => heap.alloc(s),
+            None => Value::new_none(),
+        })
+    }
+
     fn room_entities<'v>(
         world: Value<'v>,
         room_id: &str,
@@ -224,7 +276,10 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         #[starlark(default = NoneOr::None)] power: NoneOr<bool>,
         #[starlark(default = NoneType)] brightness_pct: Value<'v>,
         #[starlark(default = NoneOr::None)] kelvin: NoneOr<i32>,
+        #[starlark(default = NoneOr::None)] action: NoneOr<&str>,
         #[starlark(default = "automation")] reason: &str,
+        #[starlark(default = NoneOr::None)] delay_ms: NoneOr<i64>,
+        #[starlark(default = NoneType)] after_secs: Value<'v>,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         let desired = if let NoneOr::Other(on) = power {
@@ -233,14 +288,38 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
             serde_json::json!({ "kind": "dimmable", "brightness_pct": pct })
         } else if let NoneOr::Other(k) = kelvin {
             serde_json::json!({ "kind": "color_temp", "kelvin": k })
+        } else if let NoneOr::Other(act) = action {
+            serde_json::json!({ "kind": "trigger_only", "action": act })
         } else {
-            anyhow::bail!("intent() requires one of power, brightness_pct, or kelvin");
+            anyhow::bail!("intent() requires one of power, brightness_pct, kelvin, or action");
         };
+        let delay = resolve_delay_ms(delay_ms, after_secs)?;
         let payload = serde_json::json!({
             "action": "intent",
             "entity_id": entity_id,
             "desired": desired,
             "reason": reason,
+            "delay_ms": delay,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trigger<'v>(
+        entity_id: &str,
+        #[starlark(default = NoneOr::None)] action: NoneOr<&str>,
+        #[starlark(default = "trigger")] reason: &str,
+        #[starlark(default = NoneOr::None)] delay_ms: NoneOr<i64>,
+        #[starlark(default = NoneType)] after_secs: Value<'v>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let delay = resolve_delay_ms(delay_ms, after_secs)?;
+        let payload = serde_json::json!({
+            "action": "intent",
+            "entity_id": entity_id,
+            "desired": { "kind": "trigger_only", "action": action.into_option() },
+            "reason": reason,
+            "delay_ms": delay,
         });
         Ok(json_to_starlark(&payload, heap))
     }
@@ -348,12 +427,19 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         title: &str,
         widgets: Value<'v>,
         #[starlark(default = NoneOr::None)] layout: NoneOr<&str>,
+        #[starlark(default = NoneOr::None)] columns: NoneOr<i32>,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         let w: serde_json::Value = serde_json::from_str(&widgets.to_json()?)?;
+        let cols = match columns.into_option() {
+            None => None,
+            Some(c) if (1..=6).contains(&c) => Some(c as u8),
+            Some(c) => anyhow::bail!("section columns must be between 1 and 6 (got {c})"),
+        };
         let payload = serde_json::json!({
             "title": title,
             "layout": layout.into_option(),
+            "columns": cols,
             "widgets": w,
         });
         Ok(json_to_starlark(&payload, heap))
@@ -374,6 +460,45 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
             "type": "scene_button",
             "label": label,
             "scene": scene,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn action_button<'v>(
+        label: &str,
+        action: &str,
+        #[starlark(default = NoneType)] args: Value<'v>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let args_json: serde_json::Value = if args.is_none() {
+            serde_json::json!({})
+        } else {
+            let v: serde_json::Value = serde_json::from_str(&args.to_json()?)?;
+            if !v.is_object() {
+                anyhow::bail!("action_button() args must be a dict");
+            }
+            v
+        };
+        let payload = serde_json::json!({
+            "type": "action_button",
+            "label": label,
+            "action": action,
+            "args": args_json,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn trigger_button<'v>(
+        label: &str,
+        entity_id: &str,
+        #[starlark(default = NoneOr::None)] action: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "type": "trigger_button",
+            "label": label,
+            "entity_id": entity_id,
+            "action": action.into_option(),
         });
         Ok(json_to_starlark(&payload, heap))
     }
@@ -641,6 +766,63 @@ impl ScriptEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_on_action(
+        file: &str,
+        source: &str,
+        action: &str,
+        args: &BTreeMap<String, serde_json::Value>,
+        world: &EntitySnapshot,
+        now: DateTime<Utc>,
+        lat: f64,
+        lon: f64,
+    ) -> Result<Option<Vec<ScriptAction>>, ScriptError> {
+        let ast = Self::parse_module(file, source)?;
+        let globals = make_globals();
+        let args_json = serde_json::to_value(args).map_err(|e| ScriptError::Eval {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?;
+        let world_json = serde_json::to_value(world).map_err(|e| ScriptError::Eval {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?;
+        let clock_json =
+            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
+                file: file.to_string(),
+                message: e.to_string(),
+            })?;
+
+        Module::with_temp_heap(|module| {
+            let mut eval = prepare_evaluator(&module, file)?;
+            eval.eval_module(ast, &globals)
+                .map_err(|e| ScriptError::Eval {
+                    file: file.to_string(),
+                    message: e.to_string(),
+                })?;
+
+            let Some(func) = module.get("on_action") else {
+                return Ok(None);
+            };
+
+            let act_val = module.heap().alloc(action);
+            let args_val = json_to_starlark(&args_json, module.heap());
+            let w_val = json_to_starlark(&world_json, module.heap());
+            let c_val = json_to_starlark(&clock_json, module.heap());
+            let res = eval
+                .eval_function(func, &[act_val, args_val, w_val, c_val], &[])
+                .map_err(|e| ScriptError::Eval {
+                    file: file.to_string(),
+                    message: e.to_string(),
+                })?;
+
+            if res.is_none() {
+                return Ok(None);
+            }
+            decode_actions(file, res).map(Some)
+        })
+    }
+
     pub fn eval_dashboard(
         file: &str,
         source: &str,
@@ -748,10 +930,25 @@ fn decode_actions(file: &str, val: Value<'_>) -> Result<Vec<ScriptAction>, Scrip
                 let desired: TraitValue =
                     serde_json::from_value(obj.get("desired").cloned().unwrap_or_default())
                         .map_err(|e| parse_err(e.to_string()))?;
+                let delay_ms = match obj.get("delay_ms") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => {
+                        let ms = v.as_u64().ok_or_else(|| {
+                            parse_err(format!("delay_ms must be a non-negative integer, got {v}"))
+                        })?;
+                        if ms > MAX_INTENT_DELAY_MS {
+                            return Err(parse_err(format!(
+                                "delay_ms {ms} exceeds maximum ({MAX_INTENT_DELAY_MS})"
+                            )));
+                        }
+                        (ms > 0).then_some(ms)
+                    }
+                };
                 actions.push(ScriptAction::Intent {
                     entity_id: get_str("entity_id")?,
                     desired,
                     reason: get_str("reason")?,
+                    delay_ms,
                 });
             }
             "acquire_lease" => {
@@ -833,6 +1030,38 @@ fn validate_dashboard_refs(
                         return Err(ScriptError::ReturnShape {
                             file: file.to_string(),
                             message: format!("widget references unknown entity '{entity_id}'"),
+                        });
+                    }
+                }
+                DashboardWidget::ActionButton { action, .. } => {
+                    if action.trim().is_empty() {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: "action_button requires a non-empty action name".to_string(),
+                        });
+                    }
+                }
+                DashboardWidget::TriggerButton {
+                    entity_id, action, ..
+                } => {
+                    let Some(spec) = config.entities.get(entity_id) else {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!(
+                                "trigger_button references unknown entity '{entity_id}'"
+                            ),
+                        });
+                    };
+                    if let Some(binding) = spec.traits.get(&domus_core::TraitKind::TriggerOnly)
+                        && let Some(act) = action
+                        && !binding.actions.is_empty()
+                        && !binding.actions.contains_key(act)
+                    {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!(
+                                "trigger_button references unknown action '{act}' on '{entity_id}'"
+                            ),
                         });
                     }
                 }
@@ -1034,10 +1263,15 @@ fn apply_sim_actions(
                 entity_id,
                 desired,
                 reason,
+                delay_ms,
             } => {
+                let effective_ts = match delay_ms {
+                    Some(ms) if ms > 0 => ts + Duration::milliseconds(ms as i64),
+                    _ => ts,
+                };
                 if mode == AutomationMode::Shadow {
                     out.push(SimulatedAction {
-                        timestamp: ts,
+                        timestamp: effective_ts,
                         automation: auto_name.to_string(),
                         mode,
                         driver: state.driver_for(&entity_id, desired.kind()),
@@ -1053,7 +1287,7 @@ fn apply_sim_actions(
                         desired,
                         reason.clone(),
                         None,
-                        ts,
+                        effective_ts,
                         trace_id,
                     );
                     for (eid, drv, val) in m.commands {
@@ -1194,5 +1428,131 @@ mod tests {
                 a.entity_id == "bedroom.speaker" && a.description.contains("sleep_rain")
             })
         );
+    }
+
+    #[test]
+    fn evaluates_on_action_with_triggers_delays_and_media_state() {
+        let src = r#"
+def on_action(action, args, world, clock):
+    if action != "select_input":
+        return None
+    target = args.get("input", "")
+    if target != "ps5":
+        return []
+    steps = [
+        trigger("living_room.avstar", "input_1", reason = "select ps5"),
+        trigger("living_room.tv", "hdmi_3", delay_ms = 250),
+    ]
+    if media_state(world, "living_room.tv") != "playing":
+        steps.append(trigger("living_room.tv", "power_on", delay_ms = 500))
+        steps.append(trigger("living_room.tv", "hdmi_3", after_secs = 8))
+    return steps
+"#;
+        let snap = EntitySnapshot {
+            entities: BTreeMap::new(),
+            rooms: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            params: BTreeMap::new(),
+        };
+        let now = Utc.with_ymd_and_hms(2026, 6, 21, 20, 0, 0).unwrap();
+        let mut args = BTreeMap::new();
+        args.insert("input".into(), serde_json::json!("ps5"));
+
+        // Unhandled action returns None
+        let unhandled = ScriptEngine::eval_on_action(
+            "media.star",
+            src,
+            "other",
+            &args,
+            &snap,
+            now,
+            47.6,
+            -122.3,
+        )
+        .unwrap();
+        assert!(unhandled.is_none());
+
+        // Handled action returns ordered triggers with exact delay_ms values
+        let actions = ScriptEngine::eval_on_action(
+            "media.star",
+            src,
+            "select_input",
+            &args,
+            &snap,
+            now,
+            47.6,
+            -122.3,
+        )
+        .unwrap()
+        .expect("action should be handled");
+        assert_eq!(actions.len(), 4);
+        assert_eq!(
+            actions[0],
+            ScriptAction::Intent {
+                entity_id: "living_room.avstar".into(),
+                desired: TraitValue::TriggerOnly {
+                    action: Some("input_1".into()),
+                },
+                reason: "select ps5".into(),
+                delay_ms: None,
+            }
+        );
+        assert_eq!(
+            actions[1],
+            ScriptAction::Intent {
+                entity_id: "living_room.tv".into(),
+                desired: TraitValue::TriggerOnly {
+                    action: Some("hdmi_3".into()),
+                },
+                reason: "trigger".into(),
+                delay_ms: Some(250),
+            }
+        );
+        assert_eq!(
+            actions[3],
+            ScriptAction::Intent {
+                entity_id: "living_room.tv".into(),
+                desired: TraitValue::TriggerOnly {
+                    action: Some("hdmi_3".into()),
+                },
+                reason: "trigger".into(),
+                delay_ms: Some(8000),
+            }
+        );
+    }
+
+    #[test]
+    fn evaluates_dashboard_grid_action_and_trigger_buttons() {
+        let src = r#"
+def dashboard(world):
+    return page("Media Center", [
+        section("Inputs", [
+            action_button("PS5", "select_input", {"input": "ps5"}),
+            trigger_button("Power", "living_room.tv", "power_on"),
+        ], layout = "grid", columns = 5),
+    ])
+"#;
+        let snap = EntitySnapshot {
+            entities: BTreeMap::new(),
+            rooms: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            params: BTreeMap::new(),
+        };
+        let page = ScriptEngine::eval_dashboard("media.star", src, &snap).unwrap();
+        assert_eq!(page.id, "media_center");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(page.sections[0].layout.as_deref(), Some("grid"));
+        assert_eq!(page.sections[0].columns, Some(5));
+        assert_eq!(page.sections[0].widgets.len(), 2);
+        assert!(matches!(
+            &page.sections[0].widgets[0],
+            DashboardWidget::ActionButton { label, action, args }
+                if label == "PS5" && action == "select_input" && args.get("input") == Some(&serde_json::json!("ps5"))
+        ));
+        assert!(matches!(
+            &page.sections[0].widgets[1],
+            DashboardWidget::TriggerButton { label, entity_id, action }
+                if label == "Power" && entity_id == "living_room.tv" && action.as_deref() == Some("power_on")
+        ));
     }
 }

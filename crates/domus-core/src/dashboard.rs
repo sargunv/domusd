@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -12,9 +14,13 @@ pub struct DashboardPage {
 pub struct DashboardSection {
     pub title: String,
     /// Optional layout hint: `"card"` (default) renders as a card panel in the
-    /// responsive grid; `"strip"` renders as a compact horizontal chip bar.
+    /// responsive grid; `"strip"` renders as a compact horizontal chip bar;
+    /// `"grid"` renders widgets in a compact button grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    /// Optional preferred column count for `"grid"` layout sections (1..=6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u8>,
     pub widgets: Vec<DashboardWidget>,
 }
 
@@ -24,6 +30,18 @@ pub enum DashboardWidget {
     SceneButton {
         label: String,
         scene: String,
+    },
+    ActionButton {
+        label: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        args: BTreeMap<String, serde_json::Value>,
+    },
+    TriggerButton {
+        label: String,
+        entity_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
     },
     Toggle {
         label: Option<String>,

@@ -414,6 +414,7 @@ mod tests {
                 driver: "lifx".to_string(),
                 device: "d0:73:d5:00:00:01".to_string(),
                 endpoint: None,
+                actions: BTreeMap::new(),
             },
         );
         cfg.entities.insert(

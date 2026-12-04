@@ -167,6 +167,109 @@ export function useActivateScene() {
   });
 }
 
+export function useInvokeAction() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (input: {
+      action: string;
+      args?: Record<string, unknown>;
+      label?: string;
+    }) =>
+      unwrap(
+        api.POST("/api/v1/actions/{action}", {
+          params: { path: { action: input.action } },
+          body: input.args ? { args: input.args } : undefined,
+        }),
+      ),
+    onSuccess: (result, input) => {
+      const label = input.label ?? input.action;
+      if (result.shadow) {
+        toast({
+          tone: "info",
+          title: `${label} (shadow mode)`,
+          body: "Recorded in shadow mode; set automation mode to enforce to dispatch.",
+        });
+        return;
+      }
+      const parts: string[] = [];
+      if (result.immediate_actions > 0) {
+        parts.push(
+          result.immediate_actions === 1
+            ? "1 step sent"
+            : `${result.immediate_actions} steps sent`,
+        );
+      }
+      if (result.delayed_actions > 0) {
+        parts.push(
+          result.delayed_actions === 1
+            ? "1 follow-up scheduled"
+            : `${result.delayed_actions} follow-ups scheduled`,
+        );
+      }
+      toast({
+        tone: "ok",
+        title: label,
+        body: parts.length > 0 ? `${parts.join(", ")}.` : "Done.",
+      });
+    },
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't run ${input.label ?? input.action}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+export function useTriggerEntity() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (input: {
+      entityId: string;
+      action?: string | null;
+      label?: string;
+    }) => {
+      const body: AcquireLeaseRequest = {
+        owner: WEB_OWNER,
+        priority: "manual",
+        desired: {
+          kind: "trigger_only",
+          action: input.action ?? null,
+        },
+        reason: input.action
+          ? `Triggered ${input.action} from the web console`
+          : "Triggered from the web console",
+        ttl_seconds: null,
+      };
+      return unwrap(
+        api.POST("/api/v1/entities/{id}/leases", {
+          params: { path: { id: input.entityId } },
+          body,
+        }),
+      );
+    },
+    onSuccess: (result, input) => {
+      const label = input.label ?? input.action ?? input.entityId;
+      toast({
+        tone: "ok",
+        title: `${label} sent`,
+        body: summarize(result),
+      });
+    },
+    onError: (error, input) => {
+      const label = input.label ?? input.action ?? input.entityId;
+      toast({
+        tone: "fault",
+        title: `Couldn't trigger ${label}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
 export function useReloadConfig() {
   const invalidate = useInvalidateAll();
   return useMutation({

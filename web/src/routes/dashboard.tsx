@@ -25,10 +25,15 @@ import {
   fromTopology,
   type Chip,
   type Panel,
+  type Row,
   type Scene,
   type Strip,
 } from "../lib/home";
-import { useActivateScene } from "../lib/mutations";
+import {
+  useActivateScene,
+  useInvokeAction,
+  useTriggerEntity,
+} from "../lib/mutations";
 import { dashboardsQuery, driversQuery, entitiesQuery } from "../lib/queries";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
@@ -91,45 +96,252 @@ function LitChip({ count }: { count: number }) {
   );
 }
 
+const GRID_COLS: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-2",
+  3: "grid-cols-2 sm:grid-cols-3",
+  4: "grid-cols-2 sm:grid-cols-4",
+  5: "grid-cols-3 sm:grid-cols-5",
+  6: "grid-cols-3 sm:grid-cols-6",
+};
+
+function ActionTile({
+  row,
+  variant,
+}: {
+  row: Extract<Row, { kind: "action" }>;
+  variant: "grid" | "row" | "chip";
+}) {
+  const invoke = useInvokeAction();
+  const fire = () =>
+    invoke.mutate({
+      action: row.action,
+      args: row.args,
+      label: row.label,
+    });
+  if (variant === "chip") {
+    return (
+      <button
+        type="button"
+        disabled={invoke.isPending}
+        onClick={fire}
+        className={cx(
+          "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink pointer-coarse:h-11",
+          "hover:border-line-strong active:bg-subtle disabled:opacity-70",
+        )}
+      >
+        {invoke.isPending && <Dot tone="accent" size="sm" pulse />}
+        {row.label}
+      </button>
+    );
+  }
+  if (variant === "grid") {
+    return (
+      <button
+        type="button"
+        disabled={invoke.isPending}
+        onClick={fire}
+        className={cx(
+          "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-[6px] border border-line bg-bg px-2.5 py-2 text-center text-[13px] leading-tight font-medium text-ink pointer-coarse:min-h-11",
+          "transition-colors hover:border-line-strong hover:bg-subtle active:bg-subtle disabled:opacity-65",
+        )}
+      >
+        {invoke.isPending && <Dot tone="accent" size="sm" pulse />}
+        <span className="truncate">{row.label}</span>
+      </button>
+    );
+  }
+  return (
+    <li className="flex min-h-10 items-center justify-between gap-2 py-1">
+      <button
+        type="button"
+        disabled={invoke.isPending}
+        onClick={fire}
+        className={cx(
+          "inline-flex w-full items-center justify-between gap-2 rounded-[6px] border border-line bg-bg px-3 py-1.5 text-[13.5px] font-medium text-ink",
+          "hover:border-line-strong hover:bg-subtle disabled:opacity-65",
+        )}
+      >
+        <span className="truncate">{row.label}</span>
+        {invoke.isPending && <Dot tone="accent" size="sm" pulse />}
+      </button>
+    </li>
+  );
+}
+
+function TriggerTile({
+  row,
+  variant,
+}: {
+  row: Extract<Row, { kind: "trigger" }>;
+  variant: "grid" | "row" | "chip";
+}) {
+  const trigger = useTriggerEntity();
+  const fire = () =>
+    trigger.mutate({
+      entityId: row.entityId,
+      action: row.action,
+      label: row.label,
+    });
+  if (variant === "chip") {
+    return (
+      <button
+        type="button"
+        disabled={row.readOnly || trigger.isPending}
+        title={row.readOnly ? "Driver is in read-only mode" : undefined}
+        onClick={fire}
+        className={cx(
+          "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink pointer-coarse:h-11",
+          "hover:border-line-strong active:bg-subtle disabled:opacity-55",
+        )}
+      >
+        {trigger.isPending && <Dot tone="accent" size="sm" pulse />}
+        {row.label}
+      </button>
+    );
+  }
+  if (variant === "grid") {
+    return (
+      <button
+        type="button"
+        disabled={row.readOnly || trigger.isPending}
+        title={row.readOnly ? "Driver is in read-only mode" : undefined}
+        onClick={fire}
+        className={cx(
+          "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[6px] border border-line bg-bg px-2 py-1.5 text-center text-[12.5px] leading-tight font-medium text-ink pointer-coarse:min-h-11",
+          "transition-colors hover:border-line-strong hover:bg-subtle active:bg-subtle disabled:opacity-55",
+        )}
+      >
+        {trigger.isPending && <Dot tone="accent" size="sm" pulse />}
+        <span className="truncate">{row.label}</span>
+      </button>
+    );
+  }
+  return (
+    <li className="flex min-h-10 items-center justify-between gap-2 py-1">
+      <button
+        type="button"
+        disabled={row.readOnly || trigger.isPending}
+        title={row.readOnly ? "Driver is in read-only mode" : undefined}
+        onClick={fire}
+        className={cx(
+          "inline-flex w-full items-center justify-between gap-2 rounded-[6px] border border-line bg-bg px-3 py-1.5 text-[13.5px] font-medium text-ink",
+          "hover:border-line-strong hover:bg-subtle disabled:opacity-55",
+        )}
+      >
+        <span className="truncate">{row.label}</span>
+        {trigger.isPending && <Dot tone="accent" size="sm" pulse />}
+      </button>
+    </li>
+  );
+}
+
+function panelHeaderBadge(
+  lit: number,
+  entityCount: number,
+  buttonCount: number,
+) {
+  if (lit > 0) {
+    return (
+      <span className="flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-ink-2 tabular-nums">
+        <Dot tone="lit" size="sm" />
+        {lit} on
+      </span>
+    );
+  }
+  if (entityCount > 0) {
+    return (
+      <span className="shrink-0 text-[12px] text-ink-3 tabular-nums">
+        {entityCount} {entityCount === 1 ? "device" : "devices"}
+      </span>
+    );
+  }
+  return (
+    <span className="shrink-0 text-[12px] text-ink-3 tabular-nums">
+      {buttonCount} {buttonCount === 1 ? "action" : "actions"}
+    </span>
+  );
+}
+
 function PanelView({ panel, noDrivers }: { panel: Panel; noDrivers: boolean }) {
   const entities = panel.rows.flatMap((row) =>
     row.kind === "entity" ? [row.entity] : [],
   );
+  const buttons = panel.rows.filter(
+    (row) => row.kind === "action" || row.kind === "trigger",
+  );
   const lit = entities.filter(isLit).length;
+  const isGrid =
+    panel.layout === "grid" ||
+    (entities.length === 0 &&
+      buttons.length > 0 &&
+      panel.columns !== undefined);
+  const gridCols = GRID_COLS[panel.columns ?? 4] ?? GRID_COLS[4];
+  const headerBadge = panelHeaderBadge(lit, entities.length, buttons.length);
   return (
     <section
       aria-label={panel.title}
-      className="mb-3 break-inside-avoid rounded-[8px] border border-line bg-surface px-3.5 pt-2.5 pb-2"
+      className="mb-3 break-inside-avoid rounded-[8px] border border-line bg-surface px-3.5 pt-2.5 pb-3"
     >
       <header className="flex h-8 items-center justify-between gap-2">
         <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
           {panel.title}
         </h2>
-        {lit > 0 ? (
-          <span className="flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-ink-2 tabular-nums">
-            <Dot tone="lit" size="sm" />
-            {lit} on
-          </span>
-        ) : (
-          <span className="shrink-0 text-[12px] text-ink-3 tabular-nums">
-            {entities.length} {entities.length === 1 ? "device" : "devices"}
-          </span>
-        )}
+        {headerBadge}
       </header>
-      <ul className="mt-0.5 grid gap-px">
-        {panel.rows.map((row) =>
-          row.kind === "entity" ? (
-            <DeviceRow
-              key={row.key}
-              entity={row.entity}
-              label={row.label}
-              noDrivers={noDrivers}
-            />
-          ) : (
-            <MissingRow key={row.key} label={row.label} target={row.target} />
-          ),
-        )}
-      </ul>
+      {isGrid ? (
+        <div className={cx("mt-1.5 grid gap-1.5", gridCols)}>
+          {panel.rows.map((row) => {
+            if (row.kind === "action") {
+              return <ActionTile key={row.key} row={row} variant="grid" />;
+            }
+            if (row.kind === "trigger") {
+              return <TriggerTile key={row.key} row={row} variant="grid" />;
+            }
+            if (row.kind === "missing") {
+              return (
+                <span
+                  key={row.key}
+                  title={
+                    row.target
+                      ? `${row.target} isn't in the topology`
+                      : undefined
+                  }
+                  className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-line px-2 py-1.5 text-[12px] text-ink-3"
+                >
+                  <Unplug className="size-3.5 shrink-0" strokeWidth={1.75} />
+                  <span className="truncate">{row.label}</span>
+                </span>
+              );
+            }
+            return null;
+          })}
+        </div>
+      ) : (
+        <ul className="mt-0.5 grid gap-px">
+          {panel.rows.map((row) => {
+            if (row.kind === "entity") {
+              return (
+                <DeviceRow
+                  key={row.key}
+                  entity={row.entity}
+                  label={row.label}
+                  noDrivers={noDrivers}
+                />
+              );
+            }
+            if (row.kind === "action") {
+              return <ActionTile key={row.key} row={row} variant="row" />;
+            }
+            if (row.kind === "trigger") {
+              return <TriggerTile key={row.key} row={row} variant="row" />;
+            }
+            return (
+              <MissingRow key={row.key} label={row.label} target={row.target} />
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }
@@ -154,16 +366,25 @@ function Shortcuts({
           <h2 className="shrink-0 pr-0.5 text-[12px] font-medium text-ink-3 first:pl-0 [&:not(:first-child)]:pl-2">
             {strip.title}
           </h2>
-          {strip.rows.map((row) =>
-            row.kind === "entity" ? (
-              <QuickChip
-                key={row.key}
-                entity={row.entity}
-                label={row.label}
-                noDrivers={noDrivers}
-                unit={unit}
-              />
-            ) : (
+          {strip.rows.map((row) => {
+            if (row.kind === "entity") {
+              return (
+                <QuickChip
+                  key={row.key}
+                  entity={row.entity}
+                  label={row.label}
+                  noDrivers={noDrivers}
+                  unit={unit}
+                />
+              );
+            }
+            if (row.kind === "action") {
+              return <ActionTile key={row.key} row={row} variant="chip" />;
+            }
+            if (row.kind === "trigger") {
+              return <TriggerTile key={row.key} row={row} variant="chip" />;
+            }
+            return (
               <span
                 key={row.key}
                 title={
@@ -174,8 +395,8 @@ function Shortcuts({
                 <Unplug className="size-3.5" strokeWidth={1.75} />
                 {row.label}
               </span>
-            ),
-          )}
+            );
+          })}
         </section>
       ))}
     </div>

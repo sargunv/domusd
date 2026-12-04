@@ -29,6 +29,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
             delete(entities::release_lease),
         )
         .route("/scenes/{id}/activate", post(entities::activate_scene))
+        .route("/actions/{action}", post(entities::invoke_action))
         .route("/dashboards", get(entities::list_dashboards))
         .route("/ws", get(entities::ws_handler));
 

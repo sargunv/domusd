@@ -232,9 +232,53 @@ pub struct RoomSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TraitBinding {
     pub driver: String,
+    #[serde(default)]
     pub device: String,
     #[serde(default)]
     pub endpoint: Option<String>,
+    /// Optional map of named actions -> external driver device IDs for
+    /// multi-action `trigger_only` bindings (e.g. IR remotes or HDMI switches).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<String, String>,
+}
+
+impl TraitBinding {
+    /// Resolve the external driver device ID for a desired trait value.
+    pub fn resolve_device(&self, desired: &TraitValue) -> Option<String> {
+        if let TraitValue::TriggerOnly {
+            action: Some(action),
+        } = desired
+            && let Some(mapped) = self.actions.get(action)
+        {
+            return Some(mapped.clone());
+        }
+        if !self.device.is_empty() {
+            Some(self.device.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Primary external device identifier (for read-only checks and fallback).
+    pub fn primary_device(&self) -> &str {
+        if !self.device.is_empty() {
+            &self.device
+        } else {
+            self.actions
+                .values()
+                .next()
+                .map(String::as_str)
+                .unwrap_or("")
+        }
+    }
+
+    /// All external device identifiers bound by this trait.
+    pub fn all_devices(&self) -> impl Iterator<Item = &str> {
+        let primary = (!self.device.is_empty()).then_some(self.device.as_str());
+        primary
+            .into_iter()
+            .chain(self.actions.values().map(String::as_str))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -496,6 +540,22 @@ impl DomusConfig {
                 return Err(ConfigError::Validation(format!(
                     "entity '{id}' must declare at least one trait binding"
                 )));
+            }
+            for (kind, binding) in &entity.traits {
+                if binding.device.trim().is_empty() && binding.actions.is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "entity '{id}' trait '{}' must specify 'device' or 'actions'",
+                        kind.as_str()
+                    )));
+                }
+                for (act, dev) in &binding.actions {
+                    if act.trim().is_empty() || dev.trim().is_empty() {
+                        return Err(ConfigError::Validation(format!(
+                            "entity '{id}' trait '{}' has empty action name or device mapping",
+                            kind.as_str()
+                        )));
+                    }
+                }
             }
         }
 

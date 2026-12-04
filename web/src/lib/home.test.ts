@@ -163,4 +163,46 @@ describe("fromPage", () => {
       "missing",
     ]);
   });
+
+  test("grid sections preserve action and trigger buttons with columns", () => {
+    const home = fromPage(
+      page([
+        {
+          title: "Logical Inputs",
+          layout: "grid",
+          columns: 5,
+          widgets: [
+            {
+              type: "action_button",
+              label: "PS5",
+              action: "select_input",
+              args: { input: "ps5" },
+            },
+            {
+              type: "trigger_button",
+              label: "Power",
+              entity_id: "media.tv",
+              action: "power_on",
+            },
+            {
+              type: "trigger_button",
+              label: "Missing",
+              entity_id: "remote.gone",
+              action: "power_on",
+            },
+          ],
+        },
+      ]),
+      byId,
+      {},
+    );
+    expect(home.panels).toHaveLength(1);
+    expect(home.panels[0]?.layout).toBe("grid");
+    expect(home.panels[0]?.columns).toBe(5);
+    expect(home.panels[0]?.rows.map((row) => row.kind)).toEqual([
+      "action",
+      "trigger",
+      "missing",
+    ]);
+  });
 });

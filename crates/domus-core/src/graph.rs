@@ -30,6 +30,9 @@ pub struct EntityView {
     /// automation manages this entity.
     #[serde(default)]
     pub automation_wants: BTreeMap<TraitKind, TraitValue>,
+    /// Named action keys declared on this entity's `trigger_only` binding, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_actions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -299,6 +302,13 @@ impl KernelState {
                 }
             };
 
+        if kind == TraitKind::TriggerOnly {
+            if let Some(driver) = self.driver_for(entity_id, kind) {
+                commands.push((entity_id.to_string(), driver, final_val));
+            }
+            return StateMutation { events, commands };
+        }
+
         let expires_at = match final_ttl {
             None => None,
             Some(secs) => {
@@ -500,9 +510,15 @@ impl KernelState {
             })
             .collect();
         let read_only = !controllable.is_empty()
-            && controllable
-                .iter()
-                .all(|(_, b)| self.config.binding_is_read_only(&b.driver, &b.device));
+            && controllable.iter().all(|(_, b)| {
+                self.config
+                    .binding_is_read_only(&b.driver, b.primary_device())
+            });
+        let trigger_actions = spec
+            .traits
+            .get(&TraitKind::TriggerOnly)
+            .map(|b| b.actions.keys().cloned().collect())
+            .unwrap_or_default();
         let mut automation_wants: BTreeMap<TraitKind, TraitValue> = BTreeMap::new();
         for per_auto in self.shadow_intents.values() {
             for ((eid, kind), val) in per_auto {
@@ -536,6 +552,7 @@ impl KernelState {
             matter_expose: spec.matter_expose,
             read_only,
             automation_wants,
+            trigger_actions,
         }
     }
 }
@@ -546,10 +563,12 @@ fn build_binding_index(
     let mut index: BTreeMap<(String, String), Vec<(String, TraitKind)>> = BTreeMap::new();
     for (entity_id, spec) in &config.entities {
         for (&kind, binding) in &spec.traits {
-            index
-                .entry((binding.driver.clone(), binding.device.clone()))
-                .or_default()
-                .push((entity_id.clone(), kind));
+            for dev in binding.all_devices() {
+                index
+                    .entry((binding.driver.clone(), dev.to_string()))
+                    .or_default()
+                    .push((entity_id.clone(), kind));
+            }
         }
     }
     index
@@ -577,6 +596,7 @@ mod tests {
                 driver: "lutron".into(),
                 device: "bed_dimmer".into(),
                 endpoint: None,
+                actions: BTreeMap::new(),
             },
         );
         traits.insert(
@@ -585,6 +605,7 @@ mod tests {
                 driver: "lutron".into(),
                 device: "bed_dimmer".into(),
                 endpoint: None,
+                actions: BTreeMap::new(),
             },
         );
         cfg.entities.insert(
@@ -709,5 +730,72 @@ mod tests {
             m.events.first().map(|e| &e.payload),
             Some(EventPayload::GuardrailDenied { .. })
         ));
+    }
+
+    #[test]
+    fn trigger_only_multi_action_resolves_devices_and_repeats_without_sticky_lease() {
+        let mut cfg = sample_config();
+        let mut actions = BTreeMap::new();
+        actions.insert("input_1".into(), "ir1:button-avstar_input_1".into());
+        actions.insert("input_2".into(), "ir1:button-avstar_input_2".into());
+        let mut traits = BTreeMap::new();
+        traits.insert(
+            TraitKind::TriggerOnly,
+            TraitBinding {
+                driver: "esphome".into(),
+                device: String::new(),
+                endpoint: None,
+                actions,
+            },
+        );
+        cfg.entities.insert(
+            "bedroom.switch".into(),
+            EntitySpec {
+                name: Some("HDMI Switch".into()),
+                room: "bedroom".into(),
+                tags: vec![],
+                traits,
+                matter_expose: false,
+            },
+        );
+        assert!(cfg.validate().is_ok());
+        let binding = &cfg.entities["bedroom.switch"].traits[&TraitKind::TriggerOnly];
+        let val = TraitValue::TriggerOnly {
+            action: Some("input_2".into()),
+        };
+        assert_eq!(
+            binding.resolve_device(&val).as_deref(),
+            Some("ir1:button-avstar_input_2")
+        );
+
+        let mut state = KernelState::new(cfg);
+        let t0 = Utc::now();
+        let views = state.entity_views(t0);
+        let sw_view = views.iter().find(|v| v.id == "bedroom.switch").unwrap();
+        assert_eq!(sw_view.trigger_actions, vec!["input_1", "input_2"]);
+
+        let m1 = state.apply_lease_request(
+            "bedroom.switch",
+            "web".into(),
+            LeasePriority::Manual,
+            val.clone(),
+            "first press".into(),
+            None,
+            t0,
+            Uuid::now_v7(),
+        );
+        let m2 = state.apply_lease_request(
+            "bedroom.switch",
+            "web".into(),
+            LeasePriority::Manual,
+            val.clone(),
+            "second press".into(),
+            None,
+            t0 + Duration::seconds(1),
+            Uuid::now_v7(),
+        );
+        assert_eq!(m1.commands.len(), 1);
+        assert_eq!(m2.commands.len(), 1);
+        assert!(state.arbitrator.active_leases(t0).is_empty());
     }
 }

@@ -9,9 +9,16 @@ pub(super) struct BuiltinDoc {
 pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
     BuiltinDoc {
         name: "intent",
-        signature: "intent(entity_id, power=None, brightness_pct=None, kelvin=None, reason=\"automation\")",
-        summary: "Declare desired state for an entity during `reconcile(world, clock)`.",
+        signature: "intent(entity_id, power=None, brightness_pct=None, kelvin=None, action=None, reason=\"automation\", delay_ms=None, after_secs=None)",
+        summary: "Declare desired state (or a delayed command) for an entity.",
         example: "intent(\"living_room.lamp\", power=True, reason=\"evening schedule\")",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "trigger",
+        signature: "trigger(entity_id, action=None, reason=\"trigger\", delay_ms=None, after_secs=None)",
+        summary: "Fire a momentary `trigger_only` command on an entity, optionally after a delay.",
+        example: "trigger(\"living_room.tv\", \"hdmi_4\", after_secs=8)",
         is_dashboard: false,
     },
     BuiltinDoc {
@@ -33,6 +40,13 @@ pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
         signature: "is_on(world, entity_id) -> bool",
         summary: "Return whether an entity's reported `switchable` trait is currently on.",
         example: "if is_on(world, \"living_room.lamp\"):",
+        is_dashboard: false,
+    },
+    BuiltinDoc {
+        name: "media_state",
+        signature: "media_state(world, entity_id) -> str | None",
+        summary: "Return an entity's reported `media_player` playback state (`\"playing\"`, `\"off\"`, `\"idle\"`, etc.).",
+        example: "if media_state(world, \"living_room.tv\") == \"off\":",
         is_dashboard: false,
     },
     BuiltinDoc {
@@ -86,9 +100,9 @@ pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
     },
     BuiltinDoc {
         name: "section",
-        signature: "section(title, widgets, layout=None)",
-        summary: "Group widgets into a section (`layout=\"card\"` or `layout=\"header\"`).",
-        example: "section(\"Scenes\", [scene_button(\"Evening\", \"evening\")])",
+        signature: "section(title, widgets, layout=None, columns=None)",
+        summary: "Group widgets into a section (`layout=\"card\"`, `\"strip\"`, or `\"grid\"` with `columns=1..6`).",
+        example: "section(\"Inputs\", [action_button(\"PS5\", \"select_input\", {\"input\": \"ps5\"})], layout=\"grid\", columns=5)",
         is_dashboard: true,
     },
     BuiltinDoc {
@@ -110,6 +124,20 @@ pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
         signature: "scene_button(label, scene)",
         summary: "Render a one-tap scene pill in the Home header bar.",
         example: "scene_button(\"Evening\", \"evening\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "action_button",
+        signature: "action_button(label, action, args=None)",
+        summary: "Render a button that invokes a Starlark `on_action(action, args, world, clock)` handler.",
+        example: "action_button(\"PS5\", \"select_input\", {\"input\": \"ps5\"})",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "trigger_button",
+        signature: "trigger_button(label, entity_id, action=None)",
+        summary: "Render a button that fires a `trigger_only` command on an entity.",
+        example: "trigger_button(\"HDMI 1\", \"living_room.tv\", \"hdmi_1\")",
         is_dashboard: true,
     },
     BuiltinDoc {
