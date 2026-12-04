@@ -627,6 +627,16 @@ fn make_globals() -> Globals {
     GlobalsBuilder::standard().with(domus_builtins).build()
 }
 
+/// Returns every global symbol name available in the Starlark runtime
+/// (standard Starlark globals + `domus_builtins`), used by the LSP linter
+/// so static checks never drift from the runtime environment.
+pub fn global_names() -> Vec<String> {
+    make_globals()
+        .names()
+        .map(|n| n.as_str().to_string())
+        .collect()
+}
+
 const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 const MAX_CALLSTACK_DEPTH: usize = 32;
 

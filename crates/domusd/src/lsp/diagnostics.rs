@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use domus_core::DomusConfig;
 use domus_core::config::{RootFile, TopologyFragment};
@@ -6,12 +7,14 @@ use starlark::analysis::AstModuleLint;
 use starlark::syntax::{AstModule, Dialect};
 use toml_edit::DocumentMut;
 
-use super::docs::STARLARK_BUILTINS;
 use super::text::{
     byte_span_to_range, extract_first_string_arg, find_quoted_literal, find_value_occurrence,
     first_line_range, line_byte_range, strip_starlark_comment,
 };
 use super::{LspDiagnostic, LspPosition, LspRange};
+
+static KNOWN_STARLARK_GLOBALS: LazyLock<HashSet<String>> =
+    LazyLock::new(|| domus_starlark::global_names().into_iter().collect());
 
 pub fn compute_diagnostics(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDiagnostic> {
     if rel_path.ends_with(".star") {
@@ -46,11 +49,19 @@ fn diagnose_starlark(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDi
     };
 
     // Built-in static Starlark linter (unreachable code, missing names, etc.)
-    let known_globals: HashSet<String> = STARLARK_BUILTINS
-        .iter()
-        .map(|b| b.name.to_string())
-        .collect();
-    for lint in ast.lint(Some(&known_globals)) {
+    // Uses the exact runtime globals (Standard library + domus_builtins) so
+    // `None`, `True`, `False`, `len`, etc. and all DSL helpers stay in sync.
+    const ENTRYPOINT_PARAMS: &[&str] = &[
+        "Unused argument `world`",
+        "Unused argument `clock`",
+        "Unused argument `event`",
+        "Unused argument `action`",
+        "Unused argument `args`",
+    ];
+    for lint in ast.lint(Some(&KNOWN_STARLARK_GLOBALS)) {
+        if ENTRYPOINT_PARAMS.contains(&lint.problem.as_str()) {
+            continue;
+        }
         let range = resolved_span_to_lsp_range(text, lint.location.resolve_span());
         diags.push(LspDiagnostic {
             range,
@@ -70,12 +81,15 @@ fn diagnose_starlark(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDi
                 message: "Dashboard files must define `def dashboard(world):`".to_string(),
             });
         }
-    } else if !text.contains("def reconcile(") && !text.contains("def on_event(") {
+    } else if !text.contains("def reconcile(")
+        && !text.contains("def on_event(")
+        && !text.contains("def on_action(")
+    {
         diags.push(LspDiagnostic {
             range: first_line_range(text),
             severity: 2,
             source: "domusd-starlark",
-            message: "Automation should define `def reconcile(world, clock):` and/or `def on_event(event, world, clock):`".to_string(),
+            message: "Automation should define `def reconcile(world, clock):`, `def on_event(event, world, clock):`, or `def on_action(action, args, world, clock):`".to_string(),
         });
     }
 
@@ -120,15 +134,18 @@ fn char_col_to_utf16(line: &str, char_col: usize) -> u32 {
 fn check_starlark_dsl_refs(text: &str, cfg: &DomusConfig, diags: &mut Vec<LspDiagnostic>) {
     const ENTITY_CALLS: &[&str] = &[
         "intent(",
+        "trigger(",
         "acquire_lease(",
         "release_lease(",
         "has_lease(",
         "is_on(",
+        "media_state(",
         "toggle(",
         "dimmer(",
         "metric_card(",
         "media_card(",
         "climate_card(",
+        "trigger_button(",
     ];
     for (line_idx, line) in text.lines().enumerate() {
         let code = strip_starlark_comment(line);
@@ -141,9 +158,14 @@ fn check_starlark_dsl_refs(text: &str, cfg: &DomusConfig, diags: &mut Vec<LspDia
                     || !code.as_bytes()[abs - 1].is_ascii_alphanumeric()
                         && code.as_bytes()[abs - 1] != b'_'
                 {
-                    // Skip `world` first arg for `is_on(world, "...")` and `has_lease(world, "...")`.
+                    // Skip first arg for `is_on(world, ...)`, `has_lease(world, ...)`,
+                    // `media_state(world, ...)`, and `trigger_button("Label", "entity", ...)`.
                     let arg_slice = &code[after..];
-                    let target_slice = if *call == "is_on(" || *call == "has_lease(" {
+                    let target_slice = if *call == "is_on("
+                        || *call == "has_lease("
+                        || *call == "media_state("
+                        || *call == "trigger_button("
+                    {
                         arg_slice
                             .find(',')
                             .map(|c| (after + c + 1, &arg_slice[c + 1..]))
@@ -300,6 +322,19 @@ fn diagnose_toml(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDiagno
                         });
                     }
                     for (kind, binding) in &spec.traits {
+                        if binding.device.trim().is_empty() && binding.actions.is_empty() {
+                            let range = find_quoted_literal(text, eid)
+                                .unwrap_or_else(|| first_line_range(text));
+                            diags.push(LspDiagnostic {
+                                range,
+                                severity: 1,
+                                source: "domusd-toml",
+                                message: format!(
+                                    "Entity '{eid}' trait '{}' must specify 'device' or 'actions'",
+                                    kind.as_str()
+                                ),
+                            });
+                        }
                         if !KNOWN_DRIVERS.contains(&binding.driver.as_str()) {
                             let range = find_value_occurrence(text, "driver", &binding.driver)
                                 .unwrap_or_else(|| first_line_range(text));

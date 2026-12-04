@@ -260,6 +260,10 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
         "Driver-specific external device ID (e.g. HA entity ID, LIFX MAC, Sonos speaker ID).",
     ),
     (
+        "actions",
+        "Map of named action keys -> external driver device IDs on a `trigger_only` binding.",
+    ),
+    (
         "poll_interval_secs",
         "Polling interval in seconds for LAN polling drivers (minimum 10s for LIFX).",
     ),
@@ -299,7 +303,10 @@ pub(super) const KNOWN_DRIVERS: &[(&str, &str)] = &[
     ("sonos", "Native Sonos UPnP SOAP speaker driver"),
     ("awair", "Native Awair Element Local API air-quality sensor"),
     ("zigbee2mqtt", "Zigbee2MQTT MQTT bridge driver"),
-    ("esphome", "ESPHome local HTTP driver"),
+    (
+        "esphome",
+        "ESPHome native Noise API (TCP 6053) / local HTTP driver",
+    ),
     ("lutron_leap", "Lutron Caséta LEAP TLS driver"),
     ("webos", "LG webOS TV LAN driver"),
 ];

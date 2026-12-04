@@ -537,4 +537,22 @@ mod tests {
         assert_eq!(def["range"]["start"]["line"], 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn starlark_diagnostics_accepts_on_action_and_standard_globals() {
+        let cfg = sample_config();
+        let src = r#"
+def on_action(action, args, world, clock):
+    if action != "ping":
+        return None
+    if media_state(world, "living_room.lamp") == None:
+        return [trigger("living_room.lamp", "power_on", after_secs=8)]
+    return []
+"#;
+        let diags = compute_diagnostics("automations/media.star", src, &cfg);
+        assert!(
+            diags.is_empty(),
+            "expected zero diagnostics, got: {diags:?}"
+        );
+    }
 }

@@ -278,12 +278,32 @@ fn toml_completions(
                 ),
                 ("bridges.lifx", "LIFX local UDP driver configuration"),
                 (
+                    "bridges.lutron_leap",
+                    "Lutron Caséta Smart Bridge LEAP mTLS configuration",
+                ),
+                (
+                    "bridges.zigbee2mqtt",
+                    "Zigbee2MQTT MQTT bridge configuration",
+                ),
+                (
+                    "bridges.esphome",
+                    "ESPHome node target (array `[[bridges.esphome]]`)",
+                ),
+                (
+                    "bridges.webos",
+                    "LG webOS TV target (array `[[bridges.webos]]`)",
+                ),
+                (
                     "bridges.sonos",
                     "Sonos UPnP speaker target (array `[[bridges.sonos]]`)",
                 ),
                 (
                     "bridges.awair",
                     "Awair Element target (array `[[bridges.awair]]`)",
+                ),
+                (
+                    "media_presets",
+                    "Friendly `content_id` -> audio stream URI mappings",
                 ),
                 (
                     "params",
@@ -313,7 +333,9 @@ fn toml_completions(
 
     // Key completions based on nearest enclosing `[section]`
     let section = enclosing_toml_section(text, line_idx);
-    let keys: &[&str] = if section.starts_with("entities.") {
+    let keys: &[&str] = if section.contains(".traits.") {
+        &["driver", "device", "endpoint", "actions"]
+    } else if section.starts_with("entities.") {
         &["name", "room", "tags", "matter_expose", "traits"]
     } else if section.starts_with("rooms.") {
         &["name", "floor"]
@@ -325,14 +347,23 @@ fn toml_completions(
         &["latitude", "longitude", "timezone"]
     } else if section.starts_with("bridges.") {
         &[
+            "id",
             "url",
             "host",
+            "port",
             "hosts",
             "broadcast",
+            "mac",
+            "client_key",
             "read_only",
             "poll_interval_secs",
             "token_file",
             "token_env",
+            "api_key_env",
+            "api_key_file",
+            "ca_cert_file",
+            "client_cert_file",
+            "client_key_file",
         ]
     } else if rel_path == "domusd.toml" {
         &["name", "temperature_unit", "git_mode"]
