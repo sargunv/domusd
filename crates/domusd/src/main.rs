@@ -124,6 +124,10 @@ struct Args {
     /// 27-bit Matter setup passcode.
     #[arg(long, env = "DOMUSD_MATTER_PASSCODE", default_value_t = 2020_2021)]
     matter_passcode: u32,
+
+    /// Optional LAN network interface name for Matter mDNS (e.g. enp0s31f6).
+    #[arg(long, env = "DOMUSD_MATTER_INTERFACE")]
+    matter_interface: Option<String>,
 }
 
 #[tokio::main]
@@ -196,11 +200,19 @@ async fn main() -> Result<()> {
         None
     };
 
+    let matter_storage_dir = args
+        .db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("matter");
     let matter_config = MatterBridgeConfig {
         enabled: args.matter_enabled,
         port: args.matter_port,
         discriminator: args.matter_discriminator,
         passcode: args.matter_passcode,
+        storage_dir: Some(matter_storage_dir),
+        interface: args.matter_interface.filter(|s| !s.trim().is_empty()),
         ..Default::default()
     };
 

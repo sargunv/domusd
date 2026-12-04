@@ -1324,6 +1324,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "domus-core",
+ "embassy-time-queue-utils",
+ "rand 0.10.4",
  "rs-matter",
  "serde",
  "tokio",

@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 
 import type { MatterPairingInfo } from "../lib/api";
 import { humanize } from "../lib/devices";
-import { entitiesQuery, matterQuery } from "../lib/queries";
+import { useOpenMatterCommissioningWindow } from "../lib/mutations";
+import { authMeQuery, entitiesQuery, matterQuery } from "../lib/queries";
+import { Button } from "../ui/button";
 import { CopyButton } from "../ui/copy";
 import { Dot } from "../ui/dot";
 import { QrCode } from "../ui/qr-code";
@@ -57,24 +59,113 @@ function Fact({
   );
 }
 
+function pairingStatusTone(
+  listening: boolean,
+  commissioningOpen: boolean,
+): "ok" | "warn" | "off" {
+  if (!listening) {
+    return "warn";
+  }
+  return commissioningOpen ? "ok" : "off";
+}
+
+function pairingStatusCopy(
+  listening: boolean,
+  commissioningOpen: boolean,
+  commissionedFabrics: number,
+  port: number,
+  iface?: string | null,
+): string {
+  if (!listening) {
+    return "Pairing codes and endpoints are ready, but the UDP/mDNS commissioning transport isn't active yet, so Home apps can't pair with the bridge.";
+  }
+  if (commissioningOpen) {
+    const via = iface ? ` via ${iface}` : "";
+    return `Pairing window open on UDP port ${port}${via}. In Apple Home, Google Home or Alexa, add a Matter accessory and scan or enter the code.`;
+  }
+  if (commissionedFabrics > 0) {
+    const label =
+      commissionedFabrics === 1
+        ? "1 Home fabric"
+        : `${commissionedFabrics} Home fabrics`;
+    return `Bridge is paired with ${label} on UDP port ${port}. Open the pairing window to add another Home app.`;
+  }
+  return `Listening on UDP port ${port}, but the pairing window is closed. Open it to pair with Apple Home, Google Home or Alexa.`;
+}
+
+function bridgeLabel(
+  enabled: boolean,
+  listening: boolean,
+  port: number,
+): string {
+  if (!enabled) {
+    return "Off";
+  }
+  return listening ? `UDP ${port}` : "Starting";
+}
+
+function pairingWindowLabel(
+  enabled: boolean,
+  listening: boolean,
+  commissioningOpen: boolean,
+): string {
+  if (!enabled || !listening) {
+    return "Not listening";
+  }
+  return commissioningOpen ? "Open" : "Closed";
+}
+
 function Pairing({
   pairing,
   listening,
+  commissioningOpen,
+  commissionedFabrics,
   port,
+  iface,
+  canOpenWindow,
+  opening,
+  onOpenWindow,
 }: {
   pairing: MatterPairingInfo;
   listening: boolean;
+  commissioningOpen: boolean;
+  commissionedFabrics: number;
   port: number;
+  iface?: string | null;
+  canOpenWindow: boolean;
+  opening: boolean;
+  onOpenWindow: () => void;
 }) {
   const manual = formatManualCode(pairing.manual_code);
+  const statusTone = pairingStatusTone(listening, commissioningOpen);
+  const statusCopy = pairingStatusCopy(
+    listening,
+    commissioningOpen,
+    commissionedFabrics,
+    port,
+    iface,
+  );
+
   return (
     <section
       aria-labelledby="pairing-title"
       className="grid gap-3 border-b border-line px-3 py-3 md:px-4"
     >
-      <h2 id="pairing-title" className="text-[13px] font-semibold text-ink">
-        Pairing
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="pairing-title" className="text-[13px] font-semibold text-ink">
+          Pairing
+        </h2>
+        {listening && !commissioningOpen && canOpenWindow && (
+          <Button
+            variant="default"
+            size="sm"
+            disabled={opening}
+            onClick={onOpenWindow}
+          >
+            {opening ? "Opening…" : "Open pairing window"}
+          </Button>
+        )}
+      </div>
       <div className="grid items-start gap-x-6 gap-y-4 sm:grid-cols-[auto_minmax(0,1fr)]">
         <div className="justify-self-start rounded-[8px] border border-line bg-white p-1.5">
           <QrCode
@@ -125,6 +216,15 @@ function Pairing({
             tip: "Matter Product ID identifying this bridge model within its vendor namespace.",
             value: hex(pairing.product_id),
           },
+          ...(iface
+            ? [
+                {
+                  label: "Network",
+                  tip: "Local LAN interface advertised over mDNS for Matter discovery.",
+                  value: iface,
+                },
+              ]
+            : []),
         ].map((item) => (
           <div key={item.label} className="flex gap-1.5">
             <dt className="text-ink-3">
@@ -135,10 +235,8 @@ function Pairing({
         ))}
       </dl>
       <p className="flex max-w-prose items-start gap-2 text-[12.5px] leading-relaxed text-ink-2">
-        <Dot tone={listening ? "ok" : "warn"} size="sm" className="mt-1.5" />
-        {listening
-          ? `Listening for commissioning on UDP port ${port}. In Apple Home, Google Home or Alexa, add a Matter accessory and enter the code.`
-          : "Pairing codes and endpoints are ready, but the UDP/mDNS commissioning transport isn't active yet, so Home apps can't pair with the bridge."}
+        <Dot tone={statusTone} size="sm" className="mt-1.5" />
+        {statusCopy}
       </p>
     </section>
   );
@@ -147,6 +245,8 @@ function Pairing({
 /** The embedded Matter bridge: pairing codes and which entities it shares. */
 export function MatterPanel() {
   const matter = useQuery(matterQuery);
+  const me = useQuery(authMeQuery);
+  const openWindow = useOpenMatterCommissioningWindow();
   const rooms = useQuery({
     ...entitiesQuery,
     select: (data) => data.rooms,
@@ -166,23 +266,39 @@ export function MatterPanel() {
     );
   }
   const status = matter.data;
+  const canOpenWindow = me.data?.role === "admin";
   return (
     <>
       <dl className="hairline-grid grid-cols-2 border-b border-line sm:grid-cols-4">
         <Fact label="Bridge">
           <Dot tone={status.enabled ? "ok" : "off"} size="sm" />
-          {status.enabled ? "On" : "Off"}
+          {bridgeLabel(status.enabled, status.listening, status.port)}
         </Fact>
         <Fact
-          label="Commissioning"
-          tip="Matter's pairing process: advertising over LAN mDNS and listening on UDP so Apple Home, Google Home, or Alexa can add this bridge."
+          label="Pairing window"
+          tip="Whether the bridge is currently advertising over LAN mDNS to accept a new Home app commissioning."
         >
           {status.enabled && (
-            <Dot tone={status.listening ? "ok" : "warn"} size="sm" />
+            <Dot
+              tone={pairingStatusTone(
+                status.listening,
+                status.commissioning_open,
+              )}
+              size="sm"
+            />
           )}
-          {status.listening ? `UDP ${status.port}` : "Not listening"}
+          {pairingWindowLabel(
+            status.enabled,
+            status.listening,
+            status.commissioning_open,
+          )}
         </Fact>
-        <Fact label="Name in Home apps">{status.device_name}</Fact>
+        <Fact
+          label="Paired fabrics"
+          tip="Number of Home ecosystems (Apple Home, Google Home, Alexa) currently commissioned to this bridge."
+        >
+          <span className="tabular-nums">{status.commissioned_fabrics}</span>
+        </Fact>
         <Fact label="Shared devices">
           <span className="tabular-nums">{status.endpoints.length}</span>
         </Fact>
@@ -208,7 +324,13 @@ export function MatterPanel() {
         <Pairing
           pairing={status.pairing}
           listening={status.listening}
+          commissioningOpen={status.commissioning_open}
+          commissionedFabrics={status.commissioned_fabrics}
           port={status.port}
+          iface={status.interface}
+          canOpenWindow={canOpenWindow}
+          opening={openWindow.isPending}
+          onOpenWindow={() => openWindow.mutate()}
         />
       )}
 

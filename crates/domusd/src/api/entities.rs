@@ -74,6 +74,17 @@ pub async fn get_matter_status(State(rt): State<KernelRuntime>) -> impl IntoResp
     Json(rt.matter.status().await)
 }
 
+pub async fn open_matter_commissioning_window(
+    State(rt): State<KernelRuntime>,
+) -> ApiResult<impl IntoResponse> {
+    let status = rt
+        .matter
+        .open_commissioning_window()
+        .await
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    Ok(Json(status))
+}
+
 pub async fn list_entities(State(rt): State<KernelRuntime>) -> impl IntoResponse {
     let st = rt.state.read().await;
     let entities = st.entity_views(Utc::now());

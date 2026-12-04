@@ -515,6 +515,9 @@ model MatterBridgeStatus {
   listening: boolean;
   port: int32;
   device_name: string;
+  commissioned_fabrics: int32;
+  commissioning_open: boolean;
+  `interface`?: string | null;
   pairing?: MatterPairingInfo | null;
   endpoints: MatterEndpoint[];
 }
@@ -776,6 +779,9 @@ interface KernelApi {
     @body body: AgentRunAcceptedResponse;
   };
   @get @route("/matter/status") getMatterStatus(): MatterBridgeStatus;
+  @post
+  @route("/matter/commissioning-window")
+  openMatterCommissioningWindow(): MatterBridgeStatus;
   @get @route("/auth/status") getAuthStatus(): AuthStatusResponse;
   @get @route("/auth/me") getAuthMe(): AuthPrincipal;
   @get @route("/users") listUsers(): UsersResponse;

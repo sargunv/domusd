@@ -117,7 +117,7 @@ impl KernelRuntime {
             kernel_state.drivers.insert(health.driver.clone(), health);
         }
 
-        let matter = MatterBridge::start(matter_config, &config);
+        let (matter, mut matter_cmd_rx) = MatterBridge::start(matter_config, &config);
         let (events_tx, _) = broadcast::channel(512);
         let runtime = Self {
             config_dir,
@@ -144,6 +144,29 @@ impl KernelRuntime {
             oidc,
             matter,
         };
+
+        let rt_matter = runtime.clone();
+        tokio::spawn(async move {
+            while let Some(cmd) = matter_cmd_rx.recv().await {
+                if let Err(err) = rt_matter
+                    .acquire_lease_api(
+                        &cmd.entity_id,
+                        "matter".to_string(),
+                        LeasePriority::Manual,
+                        cmd.desired,
+                        cmd.reason,
+                        Some(3600),
+                    )
+                    .await
+                {
+                    warn!(
+                        entity_id = %cmd.entity_id,
+                        error = %err,
+                        "failed to apply inbound Matter command"
+                    );
+                }
+            }
+        });
 
         runtime.spawn_background_tasks(&config).await;
         Ok(runtime)
@@ -467,6 +490,7 @@ impl KernelRuntime {
                     let bindings = st.lookup_bindings(&driver, &external_device).to_vec();
                     for (entity_id, declared_kind) in bindings {
                         if values.is_empty() {
+                            self.matter.sync_reachability(&entity_id, quality);
                             if let Some(ev) = st.mark_quality(
                                 &entity_id,
                                 declared_kind,
@@ -483,6 +507,7 @@ impl KernelRuntime {
                             if val.kind() != declared_kind {
                                 continue;
                             }
+                            self.matter.sync_observation(&entity_id, val, quality);
                             if quality == ValueQuality::Ok
                                 && let Some((mname, mval)) = val.primary_metric()
                             {
@@ -1323,6 +1348,15 @@ impl KernelRuntime {
         self.cancel_all_pending_delays().await;
         self.last_shadow_intents.lock().await.clear();
         self.matter.reload_endpoints(&cfg).await;
+        {
+            let st = self.state.read().await;
+            for (entity_id, traits) in &st.observed {
+                for obs in traits.values() {
+                    self.matter
+                        .sync_observation(entity_id, &obs.value, obs.quality);
+                }
+            }
+        }
         self.restart_native_drivers(&cfg).await;
         info!("reloaded declarative config");
         Ok(())

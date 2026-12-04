@@ -1,15 +1,23 @@
 //! Embedded Rust Matter bridge (`rs-matter`) exposing `domusd` entities over
-//! local LAN for Alexa, Apple Home, and Google Home voice control.
+//! local LAN (UDP + mDNS) for Apple Home, Google Home, and Alexa voice control.
 
-use std::sync::Arc;
+mod stack;
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use anyhow::Result;
-use domus_core::{DomusConfig, TraitKind, TraitValue};
+use domus_core::{DomusConfig, TraitKind, TraitValue, ValueQuality};
 use rs_matter::pairing::qr::{CommFlowType, QrPayload, no_optional_data};
 use rs_matter::pairing::{BasicCommData, DiscoveryCapabilities, Spake2pVerifierPassword};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::{info, warn};
+
+use crate::stack::{
+    BridgeControl, SharedBridgeState, apply_observation_to_state, apply_reachability_to_state,
+    spawn_matter_stack,
+};
 
 /// Default Matter UDP port (per Matter Core Spec).
 pub const DEFAULT_MATTER_PORT: u16 = 5540;
@@ -26,6 +34,12 @@ pub struct MatterBridgeConfig {
     pub vendor_id: u16,
     pub product_id: u16,
     pub device_name: String,
+    /// Directory where Matter fabrics, NOCs, ACLs, and subscriptions are persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_dir: Option<PathBuf>,
+    /// Optional network interface name to advertise over mDNS (e.g. `enp0s31f6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
 }
 
 impl Default for MatterBridgeConfig {
@@ -38,6 +52,8 @@ impl Default for MatterBridgeConfig {
             vendor_id: DEFAULT_VENDOR_ID,
             product_id: DEFAULT_PRODUCT_ID,
             device_name: "domusd Bridge".to_string(),
+            storage_dir: None,
+            interface: None,
         }
     }
 }
@@ -95,11 +111,15 @@ pub struct MatterBridgeStatus {
     pub listening: bool,
     pub port: u16,
     pub device_name: String,
+    pub commissioned_fabrics: u8,
+    pub commissioning_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
     pub pairing: Option<MatterPairingInfo>,
     pub endpoints: Vec<MatterEndpoint>,
 }
 
-/// Command received from a Matter controller (Alexa / Apple Home / Google Home)
+/// Command received from a Matter controller (Apple Home / Google Home / Alexa)
 /// targeting a bridged `domusd` entity.
 #[derive(Debug, Clone)]
 pub struct MatterInboundCommand {
@@ -206,11 +226,23 @@ fn classify_matter_device(traits: &[TraitKind], tags: &[String]) -> Option<Matte
 pub struct MatterBridge {
     config: MatterBridgeConfig,
     status: Arc<RwLock<MatterBridgeStatus>>,
+    shared_state: Arc<StdRwLock<SharedBridgeState>>,
+    control_tx: Option<mpsc::UnboundedSender<BridgeControl>>,
 }
 
 impl MatterBridge {
-    pub fn start(cfg: MatterBridgeConfig, domus_cfg: &DomusConfig) -> Self {
+    /// Start the Matter bridge (binding UDP + mDNS when `cfg.enabled` is true)
+    /// and return a handle plus an inbound command receiver for `KernelRuntime`.
+    pub fn start(
+        cfg: MatterBridgeConfig,
+        domus_cfg: &DomusConfig,
+    ) -> (Self, mpsc::Receiver<MatterInboundCommand>) {
+        let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let endpoints = build_endpoints(domus_cfg);
+        let shared_state = Arc::new(StdRwLock::new(SharedBridgeState::from_endpoints(
+            &endpoints,
+        )));
+
         let pairing = if cfg.enabled {
             match compute_pairing_info(&cfg) {
                 Ok(p) => Some(p),
@@ -228,32 +260,109 @@ impl MatterBridge {
             listening: false,
             port: cfg.port,
             device_name: cfg.device_name.clone(),
+            commissioned_fabrics: 0,
+            commissioning_open: false,
+            interface: None,
             pairing: pairing.clone(),
             endpoints: endpoints.clone(),
         }));
 
-        if cfg.enabled
-            && let Some(p) = &pairing
-        {
-            info!(
-                port = cfg.port,
-                endpoints = endpoints.len(),
-                manual_code = %p.manual_code,
-                qr_payload = %p.qr_payload,
-                "Matter bridge pairing catalog ready (UDP commissioning transport not yet active)"
+        let control_tx = if cfg.enabled && pairing.is_some() {
+            let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+            if let Some(p) = &pairing {
+                info!(
+                    port = cfg.port,
+                    endpoints = endpoints.len(),
+                    manual_code = %p.manual_code,
+                    qr_payload = %p.qr_payload,
+                    "starting live Matter bridge (UDP + mDNS)"
+                );
+            }
+            spawn_matter_stack(
+                cfg.clone(),
+                shared_state.clone(),
+                status.clone(),
+                cmd_tx,
+                ctrl_rx,
             );
-        }
+            Some(ctrl_tx)
+        } else {
+            None
+        };
 
-        Self {
-            config: cfg,
-            status,
+        (
+            Self {
+                config: cfg,
+                status,
+                shared_state,
+                control_tx,
+            },
+            cmd_rx,
+        )
+    }
+
+    /// Update bridged endpoints on config reload and notify subscribed Matter controllers.
+    pub async fn reload_endpoints(&self, domus_cfg: &DomusConfig) {
+        let endpoints = build_endpoints(domus_cfg);
+        {
+            let mut guard = self
+                .shared_state
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.merge_endpoints(&endpoints);
+        }
+        {
+            let mut st = self.status.write().await;
+            st.endpoints = endpoints;
+        }
+        if let Some(tx) = &self.control_tx {
+            let _ = tx.send(BridgeControl::EndpointsReloaded);
         }
     }
 
-    pub async fn reload_endpoints(&self, domus_cfg: &DomusConfig) {
-        let endpoints = build_endpoints(domus_cfg);
-        let mut st = self.status.write().await;
-        st.endpoints = endpoints;
+    /// Push a live `domusd` observation into the bridged Matter endpoint state
+    /// and notify subscribed Matter controllers (Apple Home, Google Home, Alexa).
+    pub fn sync_observation(&self, entity_id: &str, value: &TraitValue, quality: ValueQuality) {
+        let notifs = apply_observation_to_state(&self.shared_state, entity_id, value, quality);
+        if let Some(tx) = &self.control_tx {
+            for (endpoint_id, cluster_id, attr_id) in notifs {
+                let _ = tx.send(BridgeControl::AttrChanged {
+                    endpoint_id,
+                    cluster_id,
+                    attr_id,
+                });
+            }
+        }
+    }
+
+    /// Update only reachability for a bridged entity when no trait payload is present.
+    pub fn sync_reachability(&self, entity_id: &str, quality: ValueQuality) {
+        if let Some((endpoint_id, cluster_id, attr_id)) =
+            apply_reachability_to_state(&self.shared_state, entity_id, quality)
+            && let Some(tx) = &self.control_tx
+        {
+            let _ = tx.send(BridgeControl::AttrChanged {
+                endpoint_id,
+                cluster_id,
+                attr_id,
+            });
+        }
+    }
+
+    /// Re-open the Matter Basic Commissioning Window (15 minutes) so a new
+    /// controller (e.g. Apple Home or Google Home) can commission the bridge.
+    pub async fn open_commissioning_window(&self) -> Result<MatterBridgeStatus> {
+        let Some(tx) = &self.control_tx else {
+            anyhow::bail!("Matter bridge is not enabled");
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(BridgeControl::OpenCommissioningWindow(reply_tx))
+            .map_err(|_| anyhow::anyhow!("Matter bridge task is not running"))?;
+        match reply_rx.await {
+            Ok(Ok(())) => Ok(self.status().await),
+            Ok(Err(err)) => anyhow::bail!("failed to open commissioning window: {err}"),
+            Err(_) => anyhow::bail!("Matter bridge dropped commissioning window request"),
+        }
     }
 
     pub async fn status(&self) -> MatterBridgeStatus {
@@ -268,6 +377,9 @@ impl MatterBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack::{
+        kelvin_to_mireds, matter_level_to_pct, mireds_to_kelvin, pct_to_matter_level,
+    };
 
     #[test]
     fn generates_valid_matter_qr_and_manual_pairing_code() {
@@ -279,5 +391,131 @@ mod tests {
         assert!(info.qr_payload.starts_with("MT:"));
         assert_eq!(info.manual_code.len(), 13); // XXXX-XXX-XXXX
         assert_eq!(info.manual_code, "3497-011-2332");
+    }
+
+    #[test]
+    fn converts_brightness_and_color_temp_units_cleanly() {
+        assert_eq!(pct_to_matter_level(0.0), 1);
+        assert_eq!(pct_to_matter_level(50.0), 127);
+        assert_eq!(pct_to_matter_level(100.0), 254);
+        assert_eq!(matter_level_to_pct(127), 50.0);
+        assert_eq!(matter_level_to_pct(254), 100.0);
+
+        let mireds_2700 = kelvin_to_mireds(2700);
+        assert!((369..=371).contains(&mireds_2700));
+        assert!((2690..=2710).contains(&mireds_to_kelvin(mireds_2700)));
+    }
+
+    #[test]
+    fn filters_virtual_and_vpn_interfaces() {
+        use crate::stack::is_virtual_or_vpn_interface;
+        assert!(!is_virtual_or_vpn_interface("enp0s31f6"));
+        assert!(!is_virtual_or_vpn_interface("eth0"));
+        assert!(!is_virtual_or_vpn_interface("wlan0"));
+        assert!(is_virtual_or_vpn_interface("lo"));
+        assert!(is_virtual_or_vpn_interface("tailscale0"));
+        assert!(is_virtual_or_vpn_interface("podman0"));
+        assert!(is_virtual_or_vpn_interface("docker0"));
+        assert!(is_virtual_or_vpn_interface("veth1234"));
+    }
+
+    #[test]
+    fn observation_sync_updates_state_and_bumps_datavers() {
+        let ep = MatterEndpoint {
+            endpoint_id: 2,
+            entity_id: "living_room.lamp".to_string(),
+            name: "Lamp".to_string(),
+            room: "living_room".to_string(),
+            device_type: MatterDeviceType::ColorTemperatureLight,
+            device_type_id: MatterDeviceType::ColorTemperatureLight.device_type_id(),
+        };
+        let state = StdRwLock::new(SharedBridgeState::from_endpoints(&[ep]));
+
+        let n1 = apply_observation_to_state(
+            &state,
+            "living_room.lamp",
+            &TraitValue::Switchable { on: true },
+            ValueQuality::Ok,
+        );
+        assert_eq!(n1.len(), 1);
+        assert_eq!(state.read().unwrap().dataver_on_off, 2);
+
+        // Redundant observation should not emit a notification or bump dataver.
+        let n_dup = apply_observation_to_state(
+            &state,
+            "living_room.lamp",
+            &TraitValue::Switchable { on: true },
+            ValueQuality::Ok,
+        );
+        assert!(n_dup.is_empty());
+        assert_eq!(state.read().unwrap().dataver_on_off, 2);
+
+        // Brightness + Unavailable should emit two notifications and bump both datavers.
+        let n2 = apply_observation_to_state(
+            &state,
+            "living_room.lamp",
+            &TraitValue::Dimmable {
+                brightness_pct: 50.0,
+            },
+            ValueQuality::Unavailable,
+        );
+        assert_eq!(n2.len(), 2);
+        {
+            let g = state.read().unwrap();
+            assert_eq!(g.endpoints[0].level, 127);
+            assert!(!g.endpoints[0].reachable);
+            assert_eq!(g.dataver_level, 2);
+            assert_eq!(g.dataver_bridged_info, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_matter_stack_starts_and_opens_commissioning_window() {
+        let sock = std::net::UdpSocket::bind("[::]:0").expect("bind ephemeral udp port");
+        let port = sock.local_addr().unwrap().port();
+        drop(sock);
+
+        let dir = std::env::temp_dir().join(format!(
+            "domusd-matter-test-{}-{}",
+            std::process::id(),
+            port
+        ));
+        let cfg = MatterBridgeConfig {
+            enabled: true,
+            port,
+            storage_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let (bridge, _rx) = MatterBridge::start(cfg, &DomusConfig::default());
+
+        // Wait up to 5s for the background stack thread to reach listening=true.
+        let mut status = bridge.status().await;
+        for _ in 0..50 {
+            if status.listening {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            status = bridge.status().await;
+        }
+
+        assert!(
+            status.listening,
+            "Matter stack should report listening=true"
+        );
+        assert!(
+            status.commissioning_open,
+            "uncommissioned bridge should auto-open commissioning window"
+        );
+        assert_eq!(status.commissioned_fabrics, 0);
+        assert_eq!(status.port, port);
+
+        // Re-opening when already open should succeed idempotently.
+        let status2 = bridge.open_commissioning_window().await.unwrap();
+        assert!(status2.commissioning_open);
+
+        if let Some(tx) = &bridge.control_tx {
+            let _ = tx.send(BridgeControl::Shutdown);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

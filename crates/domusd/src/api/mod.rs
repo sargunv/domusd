@@ -86,6 +86,10 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
     let admin_routes = Router::new()
         .route("/config/reload", post(config::reload_config))
         .route("/config/rollback", post(config::rollback_config))
+        .route(
+            "/matter/commissioning-window",
+            post(entities::open_matter_commissioning_window),
+        )
         .route("/users", get(users::list_users).post(users::create_user))
         .route(
             "/users/{id}",

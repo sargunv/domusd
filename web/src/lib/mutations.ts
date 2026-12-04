@@ -770,3 +770,28 @@ export function useRevokeApiKey() {
     },
   });
 }
+
+export function useOpenMatterCommissioningWindow() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => unwrap(api.POST("/api/v1/matter/commissioning-window")),
+    onSuccess: (status) => {
+      queryClient.setQueryData(keys.matter, status);
+      toast({
+        tone: "ok",
+        title: "Pairing window opened",
+        body: "Home apps can pair with this bridge for the next 15 minutes.",
+      });
+    },
+    onError: (error) => {
+      toast({
+        tone: "fault",
+        title: "Couldn't open pairing window",
+        body: errorMessage(error),
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.matter });
+    },
+  });
+}

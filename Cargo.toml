@@ -29,6 +29,7 @@ axum = { version = "0.8.9", features = ["ws", "macros"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }
 futures-util = "0.3.34"
 hmac = "0.13.0"
 metrics = "0.25"
@@ -41,7 +42,11 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 ] }
 rig-agent = "0.47.2"
 rig-core = { version = "0.47.2", features = ["reqwest"] }
-rs-matter = "0.5.1"
+rs-matter = { version = "0.5.1", features = [
+  "async-io",
+  "stack-max-subscriptions-32",
+  "stack-max-responders-8",
+] }
 rumqttc = "0.25.1"
 rustls = { version = "0.23.47", default-features = false, features = [
   "ring",

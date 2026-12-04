@@ -10,6 +10,8 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 domus-core.workspace = true
+embassy-time-queue-utils.workspace = true
+rand.workspace = true
 rs-matter.workspace = true
 serde.workspace = true
 tokio.workspace = true
