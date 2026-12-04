@@ -310,6 +310,10 @@ fn toml_completions(
                     "Native Apple TV LAN target (array `[[bridges.apple_tv]]`)",
                 ),
                 (
+                    "bridges.nest_sdm",
+                    "Google Smart Device Management (SDM) Nest thermostat bridge",
+                ),
+                (
                     "media_presets",
                     "Friendly `content_id` -> audio stream URI mappings",
                 ),

@@ -306,6 +306,7 @@ fn diagnose_toml(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDiagno
                     "webos",
                     "tuya",
                     "apple_tv",
+                    "nest_sdm",
                     "mock",
                 ];
 

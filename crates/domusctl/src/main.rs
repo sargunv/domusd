@@ -114,6 +114,24 @@ enum Command {
         #[arg(long, default_value = "domusd")]
         name: String,
     },
+    /// Authorize Google Smart Device Management (SDM) for Nest thermostats and print a durable refresh token.
+    NestAuth {
+        /// Google Device Access Project ID (UUID).
+        #[arg(long, env = "DOMUSD_NEST_PROJECT_ID")]
+        project_id: String,
+        /// Google OAuth 2.0 Client ID.
+        #[arg(long, env = "DOMUSD_NEST_CLIENT_ID")]
+        client_id: String,
+        /// Google OAuth 2.0 Client Secret.
+        #[arg(long, env = "DOMUSD_NEST_CLIENT_SECRET")]
+        client_secret: String,
+        /// Authorized OAuth redirect URI configured on the GCP OAuth client.
+        #[arg(long, default_value = "https://www.google.com")]
+        redirect_uri: String,
+        /// Optional authorization code or full redirected URL (if omitted, prompts interactively).
+        #[arg(long)]
+        code: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -303,6 +321,55 @@ async fn main() -> Result<()> {
                 let creds = pairing.finish(&pin, Some(&name)).await?;
                 println!("AIRPLAY_CREDENTIALS={}", creds.to_credential_string());
             }
+            Ok(())
+        }
+        Command::NestAuth {
+            project_id,
+            client_id,
+            client_secret,
+            redirect_uri,
+            code,
+        } => {
+            let auth_url =
+                domus_drivers::nest_oauth_authorize_url(&project_id, &client_id, &redirect_uri);
+            let raw_code = match code {
+                Some(c) => c,
+                None => {
+                    println!(
+                        "1. Verify your GCP OAuth app is set to 'In Production' (not 'Testing')"
+                    );
+                    println!("   so Google issues a non-expiring refresh token.");
+                    println!("2. Open this URL in your browser and approve access:\n");
+                    println!("   {auth_url}\n");
+                    prompt_pin(
+                        "3. Paste the full redirected URL (or just the `code=` parameter): ",
+                    )?
+                }
+            };
+            let auth_code = domus_drivers::extract_oauth_code(&raw_code)?;
+            let (access_token, refresh_token) = domus_drivers::nest_oauth_exchange_code(
+                &client_id,
+                &client_secret,
+                &redirect_uri,
+                &auth_code,
+            )
+            .await?;
+
+            println!("\nOAuth token exchange succeeded! Verifying SDM device list...");
+            let http = Client::new();
+            let devices =
+                domus_drivers::sdm_list_devices(&http, &project_id, &access_token).await?;
+            for dev in &devices {
+                println!(
+                    "  - {} ({})",
+                    domus_drivers::short_device_id(&dev.name),
+                    dev.device_type
+                );
+            }
+            println!("\nAdd to domusd.env:");
+            println!("DOMUSD_NEST_CLIENT_ID={client_id}");
+            println!("DOMUSD_NEST_CLIENT_SECRET={client_secret}");
+            println!("DOMUSD_NEST_REFRESH_TOKEN={refresh_token}");
             Ok(())
         }
     }

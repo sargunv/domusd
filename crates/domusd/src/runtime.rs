@@ -15,11 +15,12 @@ use domus_core::{
 };
 use domus_drivers::{
     AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DispatchOutcome, DriverDispatcher,
-    DriverEvent, EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, SonosDeviceTarget,
-    TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions, parse_tuya_local_key,
-    spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers, spawn_esphome_native_driver,
-    spawn_lifx_poller, spawn_lutron_leap_driver, spawn_sonos_drivers, spawn_tuya_driver,
-    spawn_webos_drivers, spawn_zigbee2mqtt_driver,
+    DriverEvent, EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, NestSdmOptions,
+    SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions,
+    parse_tuya_local_key, spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers,
+    spawn_esphome_native_driver, spawn_lifx_poller, spawn_lutron_leap_driver,
+    spawn_nest_sdm_driver, spawn_sonos_drivers, spawn_tuya_driver, spawn_webos_drivers,
+    spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -548,6 +549,53 @@ impl KernelRuntime {
                 self.dispatcher
                     .register_apple_tv(t.id.clone(), t.read_only, handle)
                     .await;
+            }
+        }
+        if let Some(nest) = &config.bridges.nest_sdm {
+            let load_secret = |file: Option<&str>, env_var: Option<&str>| -> Option<String> {
+                file.and_then(|p| std::fs::read_to_string(p).ok())
+                    .or_else(|| env_var.and_then(|v| std::env::var(v).ok()))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            let client_id = load_secret(
+                nest.client_id_file.as_deref(),
+                nest.client_id_env.as_deref(),
+            );
+            let client_secret = load_secret(
+                nest.client_secret_file.as_deref(),
+                nest.client_secret_env.as_deref(),
+            );
+            let refresh_token = load_secret(
+                nest.refresh_token_file.as_deref(),
+                nest.refresh_token_env.as_deref(),
+            );
+            match (client_id, client_secret, refresh_token) {
+                (Some(client_id), Some(client_secret), Some(refresh_token)) => {
+                    let (task, handle) = spawn_nest_sdm_driver(
+                        NestSdmOptions {
+                            project_id: nest.project_id.clone(),
+                            client_id,
+                            client_secret,
+                            refresh_token,
+                            refresh_token_file: nest
+                                .refresh_token_file
+                                .as_deref()
+                                .map(PathBuf::from),
+                            poll_interval_secs: nest.poll_interval_secs,
+                        },
+                        dtx.clone(),
+                    );
+                    handles.push(task);
+                    self.dispatcher
+                        .register_nest_sdm(nest.read_only, handle)
+                        .await;
+                }
+                _ => {
+                    warn!(
+                        "nest_sdm bridge missing client_id, client_secret, or refresh_token; skipping"
+                    );
+                }
             }
         }
         drop(dtx);

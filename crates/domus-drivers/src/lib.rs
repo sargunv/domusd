@@ -10,12 +10,14 @@
 //! - **Sonos** local UPnP/SOAP LAN client (port 1400).
 //! - **Tuya** local LAN encrypted DPS client (TCP port 6668, v3.3 / v3.4 / v3.5).
 //! - **Apple TV** local LAN Companion Link + AirPlay 2/MRP client (`atv`).
+//! - **Nest SDM** Google Smart Device Management REST driver for Nest thermostats.
 
 pub mod apple_tv;
 pub mod dispatcher;
 pub mod esphome;
 pub mod esphome_api;
 pub mod leap;
+pub mod nest_sdm;
 pub mod sonos;
 pub mod tuya;
 pub mod webos;
@@ -34,6 +36,10 @@ pub use esphome_api::{
 pub use leap::{
     LeapCommandHandle, LeapEvent, LeapZoneCommand, LutronLeapOptions, leap_read_zones,
     leap_set_zone_level, parse_leap_frame, spawn_lutron_leap_driver,
+};
+pub use nest_sdm::{
+    NestSdmCommandHandle, NestSdmOptions, extract_oauth_code, nest_oauth_authorize_url,
+    nest_oauth_exchange_code, sdm_list_devices, short_device_id, spawn_nest_sdm_driver,
 };
 pub use sonos::{
     SonosDeviceTarget, SonosMediaCommand, SonosUuidMap, resolve_media_uri,

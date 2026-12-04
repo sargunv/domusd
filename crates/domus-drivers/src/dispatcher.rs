@@ -15,6 +15,7 @@ use crate::apple_tv::AppleTvCommandHandle;
 use crate::esphome::{esphome_press_button, esphome_set_climate, esphome_set_switch};
 use crate::esphome_api::EspHomeNativeHandle;
 use crate::leap::{LeapCommandHandle, parse_zone_id};
+use crate::nest_sdm::NestSdmCommandHandle;
 use crate::sonos::{
     SonosMediaCommand, SonosUuidMap, sonos_apply_media_player, sonos_transport_action,
 };
@@ -49,6 +50,8 @@ struct DispatcherState {
     webos_targets: HashMap<String, (bool, WebOsCommandHandle)>,
     tuya_targets: HashMap<String, (bool, TuyaCommandHandle)>,
     apple_tv_targets: HashMap<String, (bool, AppleTvCommandHandle)>,
+    nest_sdm_read_only: bool,
+    nest_sdm: Option<NestSdmCommandHandle>,
 }
 
 #[derive(Clone, Default)]
@@ -139,6 +142,12 @@ impl DriverDispatcher {
     ) {
         let mut st = self.state.write().await;
         st.apple_tv_targets.insert(id, (read_only, handle));
+    }
+
+    pub async fn register_nest_sdm(&self, read_only: bool, handle: NestSdmCommandHandle) {
+        let mut st = self.state.write().await;
+        st.nest_sdm_read_only = read_only;
+        st.nest_sdm = Some(handle);
     }
 
     pub async fn register_tuya(&self, id: String, read_only: bool, handle: TuyaCommandHandle) {
@@ -523,6 +532,30 @@ impl DriverDispatcher {
                     }
                     _ => anyhow::bail!("apple_tv driver cannot actuate {desired:?}"),
                 }
+            }
+            "nest_sdm" => {
+                let (read_only, handle) = {
+                    let st = self.state.read().await;
+                    (st.nest_sdm_read_only, st.nest_sdm.clone())
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                let Some(handle) = handle else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                let TraitValue::Climate {
+                    mode,
+                    target_temp_c,
+                    ..
+                } = desired
+                else {
+                    anyhow::bail!("nest_sdm driver cannot actuate {desired:?}");
+                };
+                handle
+                    .set_climate(external_device, mode, *target_temp_c)
+                    .await?;
+                Ok(DispatchOutcome::Executed)
             }
             _ => Ok(DispatchOutcome::DryRun),
         }

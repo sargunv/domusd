@@ -13,6 +13,7 @@ atv.workspace = true
 chrono.workspace = true
 clap.workspace = true
 domus-core.workspace = true
+domus-drivers.workspace = true
 domus-starlark.workspace = true
 domus-store.workspace = true
 reqwest.workspace = true

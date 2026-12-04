@@ -262,6 +262,33 @@ pub struct AppleTvTargetConfig {
     pub read_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NestSdmBridgeConfig {
+    /// Google Device Access Project ID (UUID from console.nest.google.com/device-access).
+    pub project_id: String,
+    #[serde(default)]
+    pub client_id_env: Option<String>,
+    #[serde(default)]
+    pub client_id_file: Option<String>,
+    #[serde(default)]
+    pub client_secret_env: Option<String>,
+    #[serde(default)]
+    pub client_secret_file: Option<String>,
+    #[serde(default)]
+    pub refresh_token_env: Option<String>,
+    #[serde(default)]
+    pub refresh_token_file: Option<String>,
+    /// REST polling interval in seconds (default `60`, minimum `15`).
+    #[serde(default = "default_nest_poll_secs")]
+    pub poll_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+}
+
+fn default_nest_poll_secs() -> u64 {
+    60
+}
+
 fn default_airplay_port() -> u16 {
     7000
 }
@@ -320,6 +347,7 @@ pub struct BridgesConfig {
     pub tuya: Vec<TuyaTargetConfig>,
     #[serde(default)]
     pub apple_tv: Vec<AppleTvTargetConfig>,
+    pub nest_sdm: Option<NestSdmBridgeConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -773,6 +801,7 @@ impl DomusConfig {
                     .find(|t| t.id == target_id)
                     .is_none_or(|t| t.read_only)
             }
+            "nest_sdm" => self.bridges.nest_sdm.as_ref().is_none_or(|b| b.read_only),
             _ => true,
         }
     }
@@ -834,6 +863,7 @@ impl DomusConfig {
                     .lutron_leap
                     .as_ref()
                     .is_some_and(|b| b.read_only),
+                "nest_sdm" => self.bridges.nest_sdm.as_ref().is_some_and(|b| b.read_only),
                 _ => false,
             }
         }

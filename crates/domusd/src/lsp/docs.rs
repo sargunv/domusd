@@ -253,7 +253,7 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
     ),
     (
         "driver",
-        "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, `webos`, `tuya`, or `apple_tv`.",
+        "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, `webos`, `tuya`, `apple_tv`, or `nest_sdm`.",
     ),
     (
         "device",
@@ -316,6 +316,10 @@ pub(super) const KNOWN_DRIVERS: &[(&str, &str)] = &[
     (
         "apple_tv",
         "Native Apple TV LAN driver (Companion Link / OPACK + AirPlay 2 / tunneled MRP)",
+    ),
+    (
+        "nest_sdm",
+        "Google Smart Device Management (SDM) REST driver for Nest thermostats",
     ),
 ];
 
