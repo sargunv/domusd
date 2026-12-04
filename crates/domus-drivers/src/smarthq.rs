@@ -488,6 +488,30 @@ async fn fetch_wss_credentials(
     serde_json::from_str(&text).context("parsing SmartHQ WebSocket credentials")
 }
 
+/// Normalize a SmartHQ `wss://` endpoint so it always carries an explicit `/`
+/// path before any query string (e.g. `wss://host?access_token=...` →
+/// `wss://host/?access_token=...`) and omits explicit default port `:443`.
+///
+/// `tokio-tungstenite` / `http::Uri` otherwise emits `GET ?access_token=... HTTP/1.1`
+/// when the path is empty, which AWS ELB rejects with `400 Bad Request`.
+pub fn normalize_wss_endpoint(endpoint: &str) -> String {
+    let trimmed = endpoint.trim();
+    match reqwest::Url::parse(trimmed) {
+        Ok(mut url) => {
+            if url.path().is_empty() {
+                url.set_path("/");
+            }
+            if (url.scheme() == "wss" && url.port() == Some(443))
+                || (url.scheme() == "ws" && url.port() == Some(80))
+            {
+                let _ = url.set_port(None);
+            }
+            url.into()
+        }
+        Err(_) => trimmed.to_string(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Oven ERD Decoders & Encoders
 // ---------------------------------------------------------------------------
@@ -961,45 +985,78 @@ pub fn spawn_smarthq_driver(
         let refresh_token = Arc::new(Mutex::new(opts.refresh_token.clone()));
         let appliances: Arc<RwLock<HashMap<String, ApplianceCache>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let mut cached_token: Option<(SmartHqToken, Instant)> = None;
         let mut backoff = Duration::from_secs(2);
 
         loop {
-            let current_rt = refresh_token.lock().await.clone();
-            let token = match smarthq_refresh_token(&http, &current_rt).await {
-                Ok(t) => {
-                    if let Some(ref new_rt) = t.refresh_token
-                        && !new_rt.is_empty()
-                        && new_rt != &current_rt
-                    {
-                        *refresh_token.lock().await = new_rt.clone();
-                        if let Some(ref path) = opts.refresh_token_file
-                            && let Err(err) = std::fs::write(path, format!("{new_rt}\n"))
-                        {
-                            warn!(
-                                path = %path.display(),
-                                error = %err,
-                                "failed to persist rotated SmartHQ refresh token"
-                            );
+            let (token, expires_at) = match cached_token.as_ref() {
+                Some((t, exp)) if Instant::now() < *exp => (t.clone(), *exp),
+                _ => {
+                    let current_rt = refresh_token.lock().await.clone();
+                    let t = match smarthq_refresh_token(&http, &current_rt).await {
+                        Ok(t) => {
+                            if let Some(ref new_rt) = t.refresh_token
+                                && !new_rt.is_empty()
+                                && new_rt != &current_rt
+                            {
+                                *refresh_token.lock().await = new_rt.clone();
+                                if let Some(ref path) = opts.refresh_token_file
+                                    && let Err(err) = std::fs::write(path, format!("{new_rt}\n"))
+                                {
+                                    warn!(
+                                        path = %path.display(),
+                                        error = %err,
+                                        "failed to persist rotated SmartHQ refresh token"
+                                    );
+                                }
+                                if let Some(ref on_rotated) = opts.on_refresh_token_rotated {
+                                    on_rotated(new_rt.clone()).await;
+                                }
+                            }
+                            t
                         }
-                        if let Some(ref on_rotated) = opts.on_refresh_token_rotated {
-                            on_rotated(new_rt.clone()).await;
+                        Err(err) => {
+                            warn!(error = %err, "SmartHQ OAuth token refresh failed");
+                            let msg = err.to_string();
+                            let status = if msg.contains("session expired")
+                                || msg.contains("invalid_grant")
+                            {
+                                DriverStatus::AuthExpired
+                            } else {
+                                DriverStatus::Degraded
+                            };
+                            let _ = tx
+                                .send(DriverEvent::Health(DriverHealth {
+                                    driver: "smarthq".to_string(),
+                                    status,
+                                    message: Some(msg),
+                                    last_seen: Utc::now(),
+                                }))
+                                .await;
+                            tokio::time::sleep(backoff).await;
+                            backoff = (backoff * 2).min(Duration::from_secs(60));
+                            continue;
                         }
-                    }
-                    t
-                }
-                Err(err) => {
-                    warn!(error = %err, "SmartHQ OAuth token refresh failed");
-                    let msg = err.to_string();
-                    let status = if msg.contains("session expired") || msg.contains("invalid_grant")
-                    {
-                        DriverStatus::AuthExpired
-                    } else {
-                        DriverStatus::Degraded
                     };
+                    let exp = Instant::now()
+                        + Duration::from_secs(t.expires_in.saturating_sub(120).max(60));
+                    cached_token = Some((t.clone(), exp));
+                    (t, exp)
+                }
+            };
+
+            let wss = match fetch_wss_credentials(&http, &token.access_token).await {
+                Ok(w) => w,
+                Err(err) => {
+                    let msg = err.to_string();
+                    if msg.contains("HTTP 401") || msg.contains("HTTP 403") {
+                        cached_token = None;
+                    }
+                    warn!(error = %msg, "SmartHQ /v1/websocket lookup failed");
                     let _ = tx
                         .send(DriverEvent::Health(DriverHealth {
                             driver: "smarthq".to_string(),
-                            status,
+                            status: DriverStatus::Degraded,
                             message: Some(msg),
                             last_seen: Utc::now(),
                         }))
@@ -1010,28 +1067,8 @@ pub fn spawn_smarthq_driver(
                 }
             };
 
-            let expires_at =
-                Instant::now() + Duration::from_secs(token.expires_in.saturating_sub(120).max(60));
-
-            let wss = match fetch_wss_credentials(&http, &token.access_token).await {
-                Ok(w) => w,
-                Err(err) => {
-                    warn!(error = %err, "SmartHQ /v1/websocket lookup failed");
-                    let _ = tx
-                        .send(DriverEvent::Health(DriverHealth {
-                            driver: "smarthq".to_string(),
-                            status: DriverStatus::Degraded,
-                            message: Some(err.to_string()),
-                            last_seen: Utc::now(),
-                        }))
-                        .await;
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(60));
-                    continue;
-                }
-            };
-
-            match connect_async(&wss.endpoint).await {
+            let ws_url = normalize_wss_endpoint(&wss.endpoint);
+            match connect_async(&ws_url).await {
                 Ok((mut ws, _)) => {
                     backoff = Duration::from_secs(2);
                     info!(region = %opts.region, "SmartHQ WebSocket connected");
@@ -1102,6 +1139,7 @@ pub fn spawn_smarthq_driver(
                                     || val.get("reason").and_then(Value::as_str) == Some("Access token expired")
                                 {
                                     info!("SmartHQ access token expired on socket; rotating session");
+                                    cached_token = None;
                                     break;
                                 }
                                 let kind = val.get("kind").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
@@ -1250,6 +1288,7 @@ pub fn spawn_smarthq_driver(
                             _ = ping_ticker.tick() => {
                                 if Instant::now() >= expires_at {
                                     debug!("proactively rotating SmartHQ WebSocket before access token expiry");
+                                    cached_token = None;
                                     break;
                                 }
                                 let ping = json!({
@@ -1276,6 +1315,11 @@ pub fn spawn_smarthq_driver(
                     }
                 }
                 Err(err) => {
+                    if let tokio_tungstenite::tungstenite::Error::Http(ref resp) = err
+                        && (resp.status() == 401 || resp.status() == 403)
+                    {
+                        cached_token = None;
+                    }
                     warn!(error = %err, "SmartHQ WebSocket connect failed");
                     let _ = tx
                         .send(DriverEvent::Health(DriverHealth {
@@ -1532,5 +1576,25 @@ mod tests {
         assert_eq!(form.get("_csrf").map(String::as_str), Some("abc123"));
         assert_eq!(form.get("authorized").map(String::as_str), Some("no"));
         assert_eq!(extract_csrf_token(html).as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn normalizes_wss_endpoint_path_and_default_port() {
+        assert_eq!(
+            normalize_wss_endpoint("wss://ws-us-east-1.brillion.geappliances.com?access_token=abc"),
+            "wss://ws-us-east-1.brillion.geappliances.com/?access_token=abc",
+        );
+        assert_eq!(
+            normalize_wss_endpoint(
+                "wss://ws-us-east-1.brillion.geappliances.com:443?access_token=abc"
+            ),
+            "wss://ws-us-east-1.brillion.geappliances.com/?access_token=abc",
+        );
+        assert_eq!(
+            normalize_wss_endpoint(
+                "wss://ws-us-east-1.brillion.geappliances.com/?access_token=abc"
+            ),
+            "wss://ws-us-east-1.brillion.geappliances.com/?access_token=abc",
+        );
     }
 }
