@@ -96,11 +96,14 @@ function FileTree({
 }) {
   const groups = groupConfigFiles(files);
   return (
-    <nav aria-label="Config files" className="grid content-start gap-3 p-2">
+    <nav
+      aria-label="Config files"
+      className="grid content-start gap-2.5 px-1.5 py-1.5 md:px-2 md:py-2"
+    >
       {groups.map((group) => (
         <div key={group.key} className="grid gap-px">
           {group.title !== null && (
-            <h2 className="px-2 pt-1 pb-1 font-mono text-[11.5px] font-medium text-ink-3">
+            <h2 className="px-1.5 pt-1 pb-1 font-mono text-[11.5px] font-medium text-ink-3 md:px-2">
               {group.title}
             </h2>
           )}
@@ -115,11 +118,11 @@ function FileTree({
                 aria-current={active ? "true" : undefined}
                 title={file.path}
                 className={cx(
-                  "flex h-8 items-center gap-2 rounded-[5px] px-2 text-left text-[13px] pointer-coarse:h-10",
+                  "flex h-8 items-center gap-2 rounded-[5px] px-1.5 text-left text-[13px] md:px-2 pointer-coarse:h-9",
                   active
                     ? "bg-subtle font-medium text-ink"
                     : "text-ink-2 hover:bg-subtle/60 hover:text-ink",
-                  group.title !== null && "pl-3",
+                  group.title !== null && "pl-2.5 md:pl-3",
                 )}
               >
                 {star ? (
@@ -317,7 +320,7 @@ function Editor({
   return (
     <section
       aria-label={path}
-      className="flex min-h-[60vh] min-w-0 flex-col bg-surface lg:min-h-0"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
     >
       <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-3 py-1.5 md:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -497,8 +500,8 @@ function FilesTab({
     );
   }
   return (
-    <div className="grid min-h-0 flex-1 lg:grid-cols-[260px_minmax(0,1fr)]">
-      <aside className="max-h-56 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
+    <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
+      <aside className="max-h-52 shrink-0 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
         <FileTree
           files={list}
           selected={selected}

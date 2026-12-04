@@ -1,7 +1,7 @@
 import type { DiffFileInput, FileContents } from "@pierre/diffs";
 import { MultiFileDiff } from "@pierre/diffs/react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
 
 import type { ConfigDiffFile } from "../lib/api";
 import { configDiffQuery } from "../lib/queries";
@@ -15,25 +15,61 @@ export type DiffLayout = "split" | "unified";
 
 const LAYOUT_KEY = "domusd:diff:layout";
 
-/** Split or unified, remembered in this browser per view slot. */
-export function useDiffLayout(
-  fallback: DiffLayout = "split",
+/** Minimum diff-pane width (px) before side-by-side split view is usable. */
+const SPLIT_MIN_WIDTH = 760;
+
+/**
+ * Container-responsive diff layout: narrow viewports and side drawers always
+ * use unified diffs (with no toggle); wider containers default to split and
+ * remember an optional preference in localStorage.
+ */
+export function useResponsiveDiffLayout(
+  containerRef: RefObject<HTMLElement | null>,
   storageKey = LAYOUT_KEY,
-): [DiffLayout, (layout: DiffLayout) => void] {
-  const [layout, setLayout] = useState<DiffLayout>(() => {
+): {
+  layout: DiffLayout;
+  setLayout: (layout: DiffLayout) => void;
+  canSplit: boolean;
+} {
+  const [canSplit, setCanSplit] = useState(false);
+  const [preferred, setPreferred] = useState<DiffLayout>(() => {
     const stored = readString(storageKey);
     if (stored === "split" || stored === "unified") {
       return stored;
     }
-    return fallback;
+    return "split";
   });
-  return [
-    layout,
-    (next) => {
-      setLayout(next);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el === null) {
+      return;
+    }
+    const update = (width: number) => {
+      setCanSplit(width >= SPLIT_MIN_WIDTH);
+    };
+    update(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width !== undefined) {
+        update(width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [containerRef]);
+
+  return {
+    layout: canSplit ? preferred : "unified",
+    setLayout: (next) => {
+      setPreferred(next);
       writeString(storageKey, next);
     },
-  ];
+    canSplit,
+  };
 }
 
 export function DiffLayoutToggle({

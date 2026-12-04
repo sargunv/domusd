@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
 
 import { configHistoryQuery } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
@@ -6,7 +7,11 @@ import { Badge } from "../ui/badge";
 import { cx } from "../ui/cx";
 import { Empty, ErrorState, Loading } from "../ui/state";
 import { RollbackButton } from "./config-actions";
-import { ConfigDiff, DiffLayoutToggle, useDiffLayout } from "./config-diff";
+import {
+  ConfigDiff,
+  DiffLayoutToggle,
+  useResponsiveDiffLayout,
+} from "./config-diff";
 
 /** Commit history list + syntax-highlighted diff viewer for Config → History. */
 export function ConfigHistoryTab({
@@ -20,7 +25,9 @@ export function ConfigHistoryTab({
 }) {
   const history = useQuery(configHistoryQuery);
   const now = useNow(30_000);
-  const [layout, setLayout] = useDiffLayout();
+  const diffSectionRef = useRef<HTMLElement>(null);
+  const { layout, setLayout, canSplit } =
+    useResponsiveDiffLayout(diffSectionRef);
   const commits = history.data?.commits ?? [];
   const latest = commits[0];
   const selected = commit ?? latest?.hash;
@@ -48,10 +55,11 @@ export function ConfigHistoryTab({
       </Empty>
     );
   }
+  const showToolbar = canSplit || readOnly === null;
   return (
-    <div className="grid min-h-0 flex-1 lg:grid-cols-[320px_minmax(0,1fr)]">
-      <aside className="max-h-64 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
-        <ol className="grid gap-px p-2">
+    <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[320px_minmax(0,1fr)]">
+      <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
+        <ol className="grid gap-0.5 px-1.5 py-1.5 md:px-2 md:py-2">
           {commits.map((item, index) => {
             const active = item.hash === selected;
             return (
@@ -61,7 +69,7 @@ export function ConfigHistoryTab({
                   aria-current={active ? "true" : undefined}
                   onClick={() => onSelectCommit(item.hash)}
                   className={cx(
-                    "grid w-full gap-0.5 rounded-[5px] px-2 py-1.5 text-left",
+                    "grid w-full gap-0.5 rounded-[5px] px-1.5 py-1.5 text-left md:px-2",
                     active ? "bg-subtle" : "hover:bg-subtle/60",
                   )}
                 >
@@ -93,18 +101,30 @@ export function ConfigHistoryTab({
           })}
         </ol>
       </aside>
-      <section aria-label="Diff" className="min-w-0 overflow-y-auto bg-bg">
-        <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-1.5 md:px-4">
-          <DiffLayoutToggle value={layout} onChange={setLayout} />
-          <span className="ml-auto" />
-          {readOnly === null && (
-            <RollbackButton
-              disabled={latest === undefined}
-              title={`Revert "${latest?.message ?? "the latest commit"}" and reload`}
-            />
-          )}
-        </div>
-        <ConfigDiff hash={selected} layout={layout} className="p-3 md:p-4" />
+      <section
+        ref={diffSectionRef}
+        aria-label="Diff"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg"
+      >
+        {showToolbar && (
+          <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2 md:px-4">
+            {canSplit && (
+              <DiffLayoutToggle value={layout} onChange={setLayout} />
+            )}
+            <span className="ml-auto" />
+            {readOnly === null && (
+              <RollbackButton
+                disabled={latest === undefined}
+                title={`Revert "${latest?.message ?? "the latest commit"}" and reload`}
+              />
+            )}
+          </div>
+        )}
+        <ConfigDiff
+          hash={selected}
+          layout={layout}
+          className="px-3 pt-3 pb-6 md:px-4 md:pt-4"
+        />
       </section>
     </div>
   );

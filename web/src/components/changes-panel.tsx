@@ -7,14 +7,18 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { ConfigChange } from "../lib/config-changes";
 import { authMeQuery, configHistoryQuery } from "../lib/queries";
 import { Button } from "../ui/button";
 import { cx } from "../ui/cx";
 import { RollbackButton } from "./config-actions";
-import { ConfigDiff, DiffLayoutToggle, useDiffLayout } from "./config-diff";
+import {
+  ConfigDiff,
+  DiffLayoutToggle,
+  useResponsiveDiffLayout,
+} from "./config-diff";
 
 function changeLabel(change: ConfigChange): string {
   if (change.tool === "rollback_config") {
@@ -36,8 +40,9 @@ export function ChangesPanel({
   onClose: () => void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
-  const [layout, setLayout] = useDiffLayout(
-    "unified",
+  const diffContainerRef = useRef<HTMLDivElement>(null);
+  const { layout, setLayout, canSplit } = useResponsiveDiffLayout(
+    diffContainerRef,
     "domusd:steward:diff:layout",
   );
   const history = useQuery(configHistoryQuery);
@@ -119,13 +124,15 @@ export function ChangesPanel({
               );
             })}
           </ol>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-3 py-1.5">
-            <DiffLayoutToggle value={layout} onChange={setLayout} />
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-3 py-2">
+            {canSplit && (
+              <DiffLayoutToggle value={layout} onChange={setLayout} />
+            )}
             <span className="ml-auto" />
             <Link
               to="/config"
               search={{ tab: "history", commit: selected.hash }}
-              className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[13px] font-medium text-ink-2 hover:bg-subtle hover:text-ink pointer-coarse:h-10"
+              className="touch-hit inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[13px] font-medium text-ink-2 hover:bg-subtle hover:text-ink pointer-coarse:h-8"
             >
               <ExternalLink className="size-3.5" />
               Open in Config
@@ -143,8 +150,15 @@ export function ChangesPanel({
               />
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto bg-bg">
-            <ConfigDiff hash={selected.hash} layout={layout} className="p-3" />
+          <div
+            ref={diffContainerRef}
+            className="min-h-0 flex-1 overflow-y-auto bg-bg"
+          >
+            <ConfigDiff
+              hash={selected.hash}
+              layout={layout}
+              className="px-3 pt-3 pb-6"
+            />
           </div>
         </>
       )}

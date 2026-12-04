@@ -45,7 +45,7 @@ pub use nest_sdm::{
 };
 pub use smarthq::{
     SmartHqCommandHandle, SmartHqLoginOutcome, SmartHqMfaSession, SmartHqOptions, SmartHqToken,
-    smarthq_login_start, smarthq_refresh_token, spawn_smarthq_driver,
+    TokenRotateCallback, smarthq_login_start, smarthq_refresh_token, spawn_smarthq_driver,
 };
 pub use sonos::{
     SonosDeviceTarget, SonosMediaCommand, SonosUuidMap, resolve_media_uri,

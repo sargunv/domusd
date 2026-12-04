@@ -69,12 +69,31 @@ pub const ERD_LOWER_OVEN_RAW_TEMP: u16 = 0x520D;
 pub const ERD_LOWER_OVEN_DOOR_STATE: u16 = 0x5210;
 pub const ERD_LOWER_OVEN_LIGHT: u16 = 0x5211;
 
+/// Async callback invoked whenever SmartHQ rotates its single-use OAuth2 refresh token.
+pub type TokenRotateCallback = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync,
+>;
+
 /// Configuration for the SmartHQ bridge.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmartHqOptions {
     pub region: String,
     pub refresh_token: String,
     pub refresh_token_file: Option<PathBuf>,
+    pub on_refresh_token_rotated: Option<TokenRotateCallback>,
+}
+
+impl std::fmt::Debug for SmartHqOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmartHqOptions")
+            .field("region", &self.region)
+            .field("refresh_token_file", &self.refresh_token_file)
+            .field(
+                "has_rotate_callback",
+                &self.on_refresh_token_rotated.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// OAuth2 token bundle returned by SmartHQ login or refresh.
@@ -438,9 +457,15 @@ pub async fn smarthq_refresh_token(
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        bail!(
-            "SmartHQ OAuth refresh failed (HTTP {status}) — re-run `domusctl smarthq-auth`: {text}"
-        );
+        if status == reqwest::StatusCode::BAD_REQUEST
+            || status == reqwest::StatusCode::UNAUTHORIZED
+            || text.contains("invalid_grant")
+        {
+            bail!(
+                "SmartHQ session expired — reconnect GE Profile / SmartHQ in System → Integrations."
+            );
+        }
+        bail!("SmartHQ OAuth refresh failed (HTTP {status}): {text}");
     }
     serde_json::from_str(&text).context("parsing SmartHQ refresh token response")
 }
@@ -956,16 +981,26 @@ pub fn spawn_smarthq_driver(
                                 "failed to persist rotated SmartHQ refresh token"
                             );
                         }
+                        if let Some(ref on_rotated) = opts.on_refresh_token_rotated {
+                            on_rotated(new_rt.clone()).await;
+                        }
                     }
                     t
                 }
                 Err(err) => {
                     warn!(error = %err, "SmartHQ OAuth token refresh failed");
+                    let msg = err.to_string();
+                    let status = if msg.contains("session expired") || msg.contains("invalid_grant")
+                    {
+                        DriverStatus::AuthExpired
+                    } else {
+                        DriverStatus::Degraded
+                    };
                     let _ = tx
                         .send(DriverEvent::Health(DriverHealth {
                             driver: "smarthq".to_string(),
-                            status: DriverStatus::Degraded,
-                            message: Some(err.to_string()),
+                            status,
+                            message: Some(msg),
                             last_seen: Utc::now(),
                         }))
                         .await;

@@ -37,7 +37,7 @@ export function Segmented<T extends string>({
           key={option.value}
           value={option.value}
           className={cx(
-            "inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2 text-[12.5px] font-medium whitespace-nowrap pointer-coarse:h-10 pointer-coarse:px-2.5",
+            "inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2 text-[12.5px] font-medium whitespace-nowrap pointer-coarse:h-8 pointer-coarse:px-2.5",
             "text-ink-2 hover:text-ink",
             "data-[state=on]:bg-surface data-[state=on]:text-ink data-[state=on]:shadow-[0_0_0_1px_var(--border),0_1px_1px_rgb(0_0_0/0.04)]",
           )}

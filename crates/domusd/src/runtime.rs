@@ -603,11 +603,35 @@ impl KernelRuntime {
                 shq.refresh_token_env.as_deref(),
             );
             if let Some(refresh_token) = refresh_token {
+                let on_refresh_token_rotated = shq.refresh_token_env.as_ref().map(|env_name| {
+                    let store = self.store.clone();
+                    let secret_name = env_name.clone();
+                    Arc::new(move |new_rt: String| {
+                        let store = store.clone();
+                        let secret_name = secret_name.clone();
+                        Box::pin(async move {
+                            if let Err(err) = store.set_secret(&secret_name, &new_rt, "").await {
+                                warn!(
+                                    secret = %secret_name,
+                                    error = %err,
+                                    "failed to persist rotated SmartHQ refresh token to secrets store"
+                                );
+                            } else {
+                                info!(
+                                    secret = %secret_name,
+                                    "persisted rotated SmartHQ refresh token to secrets store"
+                                );
+                            }
+                        })
+                            as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+                    }) as domus_drivers::TokenRotateCallback
+                });
                 let (task, handle) = spawn_smarthq_driver(
                     SmartHqOptions {
                         region: shq.region.clone(),
                         refresh_token,
                         refresh_token_file: shq.refresh_token_file.as_deref().map(PathBuf::from),
+                        on_refresh_token_rotated,
                     },
                     dtx.clone(),
                 );
