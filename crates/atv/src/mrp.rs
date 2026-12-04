@@ -923,6 +923,24 @@ struct ClientTrackState {
     artwork: Option<Artwork>,
 }
 
+fn clear_entry_media(entry: &mut ClientTrackState) {
+    entry.now_playing.title = None;
+    entry.now_playing.artist = None;
+    entry.now_playing.album = None;
+    entry.now_playing.duration_secs = None;
+    entry.now_playing.elapsed_secs = None;
+    entry.now_playing.playback_rate = None;
+    entry.now_playing.elapsed_timestamp = None;
+    entry.now_playing.artwork_available = false;
+    entry.now_playing.artwork_id = None;
+    entry.now_playing.artwork_mime_type = None;
+    entry.now_playing.artwork_url = None;
+    entry.now_playing.series_name = None;
+    entry.now_playing.season_number = None;
+    entry.now_playing.episode_number = None;
+    entry.artwork = None;
+}
+
 fn apply_content_item(entry: &mut ClientTrackState, item: ParsedContentItem) {
     let prev_artwork_id = entry.now_playing.artwork_id.clone();
     let prev_title = entry.now_playing.title.clone();
@@ -1299,7 +1317,14 @@ impl NowPlayingTracker {
                             entry.queue_location = q.location;
                             if let Some(item) = q.active_item {
                                 apply_content_item(entry, item);
+                            } else {
+                                clear_entry_media(entry);
                             }
+                        } else if matches!(
+                            state,
+                            Some(PlaybackState::Stopped | PlaybackState::Idle)
+                        ) {
+                            clear_entry_media(entry);
                         }
                     }
                 }
@@ -1398,8 +1423,7 @@ impl NowPlayingTracker {
                                 && let Some(entry) = self.clients.get_mut(&bid)
                             {
                                 entry.now_playing.state = PlaybackState::Idle;
-                                entry.now_playing.title = None;
-                                entry.artwork = None;
+                                clear_entry_media(entry);
                             }
                         }
                     }
@@ -1643,5 +1667,35 @@ mod tests {
 
         np.state = PlaybackState::Paused;
         assert_eq!(np.estimated_elapsed_secs(1_700_000_050.0), Some(40.0));
+    }
+
+    #[test]
+    fn stopped_state_clears_stale_metadata_and_artwork() {
+        let mut tracker = NowPlayingTracker::default();
+
+        let mut meta = Vec::new();
+        write_str_field(&mut meta, 1, "Dismissed Video");
+        let mut item = Vec::new();
+        write_bytes_field(&mut item, 2, &meta);
+        write_bytes_field(&mut item, 3, &[1, 2, 3]);
+        let mut queue = Vec::new();
+        write_bytes_field(&mut queue, 2, &item);
+        let mut set_playing = Vec::new();
+        write_bytes_field(&mut set_playing, 3, &queue);
+        write_u64_field(&mut set_playing, 6, 1); // Playing
+        let msg_playing = wrap_protocol_message(MSG_SET_STATE, Some((EXT_SET_STATE, &set_playing)));
+        assert!(tracker.apply_message(&msg_playing));
+        assert_eq!(tracker.current().title.as_deref(), Some("Dismissed Video"));
+        assert!(tracker.artwork().is_some());
+
+        let mut set_stopped = Vec::new();
+        write_u64_field(&mut set_stopped, 6, 3); // Stopped
+        let msg_stopped = wrap_protocol_message(MSG_SET_STATE, Some((EXT_SET_STATE, &set_stopped)));
+        let upd = tracker.apply_message_detailed(&msg_stopped);
+        assert!(upd.now_playing_changed);
+        assert!(upd.artwork_changed);
+        assert_eq!(tracker.current().state, PlaybackState::Stopped);
+        assert!(tracker.current().title.is_none());
+        assert!(tracker.artwork().is_none());
     }
 }
