@@ -506,9 +506,17 @@ model AgentConfigProposal {
   current_matches_base: boolean;
 }
 
+model ApplyProposalRequest {
+  session_id?: string | null;
+  `model`?: string | null;
+  reasoning_effort?: string | null;
+  autonomy?: AgentAutonomy | null;
+}
+
 model ApplyProposalResponse {
   proposal: AgentConfigProposal;
   outcome: WriteConfigOutcome;
+  continuation?: AgentRunAcceptedResponse | null;
 }
 
 model AgentRunAcceptedResponse {
@@ -958,6 +966,7 @@ interface KernelApi {
   ): AgentConfigProposal;
   @post @route("/agent/proposals/{id}/apply") applyAgentProposal(
     @path id: string,
+    @body body?: ApplyProposalRequest,
   ): ApplyProposalResponse;
   @post @route("/agent/proposals/{id}/dismiss") dismissAgentProposal(
     @path id: string,

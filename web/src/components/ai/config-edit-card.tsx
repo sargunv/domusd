@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { errorMessage } from "../../lib/api";
+import { errorMessage, type AgentAutonomy } from "../../lib/api";
 import type { ConfigEditCardData } from "../../lib/config-changes";
 import { setConfigDraft } from "../../lib/config-drafts";
 import {
@@ -43,10 +43,19 @@ function matchesHead(
   return head.startsWith(hash) || hash.startsWith(head);
 }
 
+export type ProposalApplyContext = {
+  sessionId: string;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  autonomy?: AgentAutonomy | null;
+};
+
 function ProposalEditCard({
   data,
+  proposalContext,
 }: {
   data: Extract<ConfigEditCardData, { kind: "proposal" }>;
+  proposalContext?: ProposalApplyContext;
 }) {
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState(false);
@@ -186,7 +195,10 @@ function ProposalEditCard({
                     disabled={busy || stale}
                     onClick={() => {
                       dismiss.reset();
-                      apply.mutate(rec.id);
+                      apply.mutate({
+                        id: rec.id,
+                        ...proposalContext,
+                      });
                     }}
                   >
                     {apply.isPending ? (
@@ -412,9 +424,15 @@ function AppliedEditCard({
 }
 
 /** Inline rich diff & approval card for Steward config edits. */
-export function ConfigEditCard({ data }: { data: ConfigEditCardData }) {
+export function ConfigEditCard({
+  data,
+  proposalContext,
+}: {
+  data: ConfigEditCardData;
+  proposalContext?: ProposalApplyContext;
+}) {
   if (data.kind === "proposal") {
-    return <ProposalEditCard data={data} />;
+    return <ProposalEditCard data={data} proposalContext={proposalContext} />;
   }
   return <AppliedEditCard data={data} />;
 }

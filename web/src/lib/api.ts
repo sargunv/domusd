@@ -46,6 +46,7 @@ export type AgentModelsResponse = Schemas["AgentModelsResponse"];
 export type SendAgentMessageRequest = Schemas["SendAgentMessageRequest"];
 export type ConfigProposalStatus = Schemas["ConfigProposalStatus"];
 export type AgentConfigProposal = Schemas["AgentConfigProposal"];
+export type ApplyProposalRequest = Schemas["ApplyProposalRequest"];
 export type ApplyProposalResponse = Schemas["ApplyProposalResponse"];
 export type AuthPrincipal = Schemas["AuthPrincipal"];
 export type AuthStatusResponse = Schemas["AuthStatusResponse"];

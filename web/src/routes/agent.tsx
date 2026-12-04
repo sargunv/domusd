@@ -21,6 +21,7 @@ import {
   MessageItem,
   PendingPrompt,
 } from "../components/agent-thread";
+import type { ProposalApplyContext } from "../components/ai/config-edit-card";
 import {
   Conversation,
   ConversationContent,
@@ -168,12 +169,14 @@ function Thread({
   pending,
   onRetry,
   retrying,
+  proposalContext,
 }: {
   session: AgentSessionDetail;
   run: LiveRun | null;
   pending: Pending | null;
   onRetry: (prompt: string) => void;
   retrying: boolean;
+  proposalContext?: ProposalApplyContext;
 }) {
   const showLive = session.running || pending !== null;
   const retryPrompt = lastUserPrompt(session);
@@ -186,10 +189,19 @@ function Thread({
     <Conversation aria-busy={showLive}>
       <ConversationContent>
         {session.messages.map((message) => (
-          <MessageItem key={message.id} message={message} />
+          <MessageItem
+            key={message.id}
+            message={message}
+            proposalContext={proposalContext}
+          />
         ))}
         {pending !== null && <PendingTurn pending={pending} />}
-        {showLive && <LiveTurn run={session.running ? run : null} />}
+        {showLive && (
+          <LiveTurn
+            run={session.running ? run : null}
+            proposalContext={proposalContext}
+          />
+        )}
         {error !== null && (
           <MessageError
             message={error}
@@ -226,6 +238,7 @@ function ThreadPane({
   onStarter,
   onReset,
   retrying,
+  proposalContext,
 }: {
   selected: string | undefined;
   session: UseQueryResult<AgentSessionDetail>;
@@ -235,6 +248,7 @@ function ThreadPane({
   onStarter: (prompt: string) => void;
   onReset: () => void;
   retrying: boolean;
+  proposalContext?: ProposalApplyContext;
 }) {
   const loading = (
     <div className="min-h-0 flex-1 overflow-hidden">
@@ -297,6 +311,7 @@ function ThreadPane({
       pending={pending}
       onRetry={onStarter}
       retrying={retrying}
+      proposalContext={proposalContext}
     />
   );
 }
@@ -682,6 +697,16 @@ function Workspace() {
           onStarter={(prompt) => submit(prompt)}
           onReset={newSession}
           retrying={send.isPending}
+          proposalContext={
+            selected === undefined
+              ? undefined
+              : {
+                  sessionId: selected,
+                  model: steward.model,
+                  reasoningEffort: steward.reasoningEffort,
+                  autonomy: steward.autonomy,
+                }
+          }
         />
 
         <div className="shrink-0 px-3 pt-1 pb-3 sm:px-6">

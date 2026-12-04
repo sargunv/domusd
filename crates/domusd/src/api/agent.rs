@@ -508,11 +508,36 @@ pub async fn get_agent_proposal(
     })))
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ApplyProposalRequest {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub autonomy: Option<AgentAutonomy>,
+}
+
 pub async fn apply_agent_proposal(
+    Extension(principal): Extension<AuthPrincipal>,
     State(rt): State<KernelRuntime>,
     Path(id): Path<String>,
+    body: Option<Json<ApplyProposalRequest>>,
 ) -> ApiResult<impl IntoResponse> {
     let proposal_id = parse_uuid_param(&id, "proposal id")?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let continuation_session_id = match req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(parse_uuid_param(raw, "session id")?),
+        None => None,
+    };
+
     let (proposal, outcome) =
         rt.apply_config_proposal(proposal_id)
             .await
@@ -522,6 +547,110 @@ pub async fn apply_agent_proposal(
                 ProposalApplyError::Conflict(msg) => ApiError::conflict(msg),
                 ProposalApplyError::Internal(msg) => ApiError::internal(msg),
             })?;
+
+    let mut continuation = None;
+    if let (Some(session_id), Some(agent_cfg)) = (continuation_session_id, rt.agent_config.clone())
+    {
+        let session_lock = rt.session_lock(session_id).await;
+        let _session_guard = session_lock.lock().await;
+
+        if !rt.agent_runs.is_running(session_id).await {
+            match rt.store.get_agent_session(session_id).await {
+                Ok(Some(session)) => {
+                    let short_hash = proposal
+                        .commit_hash
+                        .as_deref()
+                        .map(|h| h.chars().take(7).collect::<String>());
+                    let event_content = match short_hash.as_deref() {
+                        Some(hash) => {
+                            format!("Applied {} (commit {hash}) — hot-reloaded.", proposal.path)
+                        }
+                        None => format!("Applied {} — hot-reloaded.", proposal.path),
+                    };
+                    let continuation_prompt = format!(
+                        "{event_content}\n\
+                         Proposal ID: {}. Commit message: {}.\n\
+                         Briefly verify the live result if helpful (e.g. affected entities, \
+                         drivers, or events) and continue with any remaining steps, or confirm \
+                         concisely in 1–2 sentences if everything is done.",
+                        proposal.id, proposal.commit_message
+                    );
+                    let effective_autonomy = resolve_effective_autonomy(
+                        req.autonomy,
+                        agent_cfg.autonomy,
+                        principal.role,
+                    );
+                    let run_options = AgentRunOptions {
+                        model: req.model,
+                        reasoning_effort: req.reasoning_effort,
+                        autonomy: Some(effective_autonomy),
+                        attachments: Vec::new(),
+                    };
+
+                    match rt
+                        .store
+                        .append_agent_message(session_id, "event", &event_content, "", &[], &[])
+                        .await
+                    {
+                        Ok(event_msg) => {
+                            match rt
+                                .agent_runs
+                                .start_run(
+                                    rt.clone(),
+                                    agent_cfg,
+                                    session_id,
+                                    session.messages,
+                                    continuation_prompt,
+                                    run_options,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    continuation = Some(serde_json::json!({
+                                        "session_id": session_id,
+                                        "running": true,
+                                        "user_message": event_msg,
+                                    }));
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        %session_id,
+                                        %proposal_id,
+                                        error = %err,
+                                        "failed to start post-apply continuation run"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                %session_id,
+                                %proposal_id,
+                                error = %err,
+                                "failed to append post-apply event message"
+                            );
+                        }
+                    }
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        %session_id,
+                        %proposal_id,
+                        "skipping post-apply continuation: session not found"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %session_id,
+                        %proposal_id,
+                        error = %err,
+                        "failed to load session for post-apply continuation"
+                    );
+                }
+            }
+        }
+    }
+
     Ok(Json(serde_json::json!({
         "proposal": {
             "id": proposal.id,
@@ -537,6 +666,7 @@ pub async fn apply_agent_proposal(
             "current_matches_base": false,
         },
         "outcome": outcome,
+        "continuation": continuation,
     })))
 }
 

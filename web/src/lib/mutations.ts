@@ -15,6 +15,7 @@ import {
   type AgentRunAcceptedResponse,
   type AgentSessionDetail,
   type AgentSessionsResponse,
+  type ApplyProposalRequest,
   type CommitMessageRequest,
   type CreateApiKeyRequest,
   type CreateUserRequest,
@@ -523,23 +524,56 @@ export function useSendAgentMessage() {
   });
 }
 
-/** Applies a pending Steward config proposal and reloads the kernel. */
+export type ApplyAgentProposalInput = {
+  id: string;
+  sessionId?: string;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  autonomy?: AgentAutonomy | null;
+};
+
+/** Applies a pending Steward config proposal, reloads the kernel, and continues the session. */
 export function useApplyAgentProposal() {
   const queryClient = useQueryClient();
   const invalidateAll = useInvalidateAll();
   return useMutation({
-    mutationFn: (id: string) =>
-      unwrap(
+    mutationFn: async (input: ApplyAgentProposalInput) => {
+      if (input.sessionId !== undefined) {
+        await queryClient.cancelQueries({
+          queryKey: keys.agentSession(input.sessionId),
+        });
+      }
+      const body: ApplyProposalRequest = {};
+      if (input.sessionId !== undefined) {
+        body.session_id = input.sessionId;
+      }
+      if (input.model) {
+        body.model = input.model;
+      }
+      if (input.reasoningEffort) {
+        body.reasoning_effort = input.reasoningEffort;
+      }
+      if (input.autonomy) {
+        body.autonomy = input.autonomy;
+      }
+      return unwrap(
         api.POST("/api/v1/agent/proposals/{id}/apply", {
-          params: { path: { id } },
+          params: { path: { id: input.id } },
+          body,
         }),
-      ),
-    onSuccess: (data, id) => {
-      queryClient.setQueryData(keys.agentProposal(id), data.proposal);
+      );
+    },
+    onSuccess: (data, input) => {
+      queryClient.setQueryData(keys.agentProposal(input.id), data.proposal);
+      if (data.continuation !== undefined && data.continuation !== null) {
+        markRunning(queryClient, data.continuation);
+      }
       void invalidateAll();
     },
-    onError: (_err, id) => {
-      void queryClient.invalidateQueries({ queryKey: keys.agentProposal(id) });
+    onError: (_err, input) => {
+      void queryClient.invalidateQueries({
+        queryKey: keys.agentProposal(input.id),
+      });
     },
   });
 }

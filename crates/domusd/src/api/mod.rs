@@ -618,4 +618,100 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&ro_dir);
     }
+
+    #[tokio::test]
+    async fn apply_proposal_validates_session_id_and_starts_continuation() {
+        use axum::body::to_bytes;
+        use domus_agent::{AgentAutonomy, AgentConfig, KernelBackend};
+        use domus_store::ConfigProposalStatus;
+
+        let (_app, mut rt, store, dir) = test_app_with_git_mode("embedded").await;
+        rt.agent_config = Some(AgentConfig {
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            api_key: "test-key".to_string(),
+            model: "test-model".to_string(),
+            title_model: None,
+            autonomy: AgentAutonomy::Direct,
+            max_turns: 4,
+        });
+        let app = build_router(rt.clone(), None);
+        let session = store.create_agent_session("Apply Feedback").await.unwrap();
+
+        let proposed = KernelBackend::edit_config_file(
+            &rt,
+            "domusd.toml".to_string(),
+            "name = \"Test Home\"".to_string(),
+            "name = \"Continued Home\"".to_string(),
+            "chore(config): rename home".to_string(),
+            AgentAutonomy::Propose,
+        )
+        .await
+        .unwrap();
+        let pid = proposed.proposal_id.expect("proposal_id");
+
+        // Bogus session_id returns 400 before applying the proposal.
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/v1/agent/proposals/{pid}/apply"))
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"session_id":"not-a-uuid"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            store
+                .get_config_proposal(pid)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ConfigProposalStatus::Pending
+        );
+
+        // Valid session_id applies the proposal, appends an event message, and starts continuation.
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/v1/agent/proposals/{pid}/apply"))
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "session_id": session.id.to_string(),
+                            "autonomy": "propose",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let body_bytes = to_bytes(ok_resp.into_body(), 64 * 1024).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(payload["proposal"]["status"], "applied");
+        assert_eq!(
+            payload["continuation"]["session_id"],
+            session.id.to_string()
+        );
+        assert_eq!(payload["continuation"]["running"], true);
+        assert_eq!(payload["continuation"]["user_message"]["role"], "event");
+        let event_text = payload["continuation"]["user_message"]["content"]
+            .as_str()
+            .unwrap_or("");
+        assert!(event_text.contains("Applied domusd.toml"));
+        assert!(event_text.contains("hot-reloaded"));
+
+        // Clean up the background run so it does not linger past the test.
+        let _ = rt.agent_runs.cancel_run(&rt, session.id).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,3 +1,4 @@
+import { CheckCircle2 } from "lucide-react";
 import { lazy, Suspense } from "react";
 
 import {
@@ -12,6 +13,7 @@ import { configEditFromToolCall } from "../lib/config-changes";
 import { useSmoothedText } from "../lib/smooth-text";
 import { useNow } from "../lib/time";
 import { Loading } from "../ui/state";
+import type { ProposalApplyContext } from "./ai/config-edit-card";
 import {
   Message,
   MessageMeta,
@@ -107,11 +109,13 @@ function Segments({
   segments,
   live,
   streamingTail,
+  proposalContext,
 }: {
   segments: Segment[];
   live: boolean;
   /** Whether the newest part is still growing. */
   streamingTail: boolean;
+  proposalContext?: ProposalApplyContext;
 }) {
   return segments.map((segment) => {
     const streaming = streamingTail && segment.last;
@@ -160,7 +164,11 @@ function Segments({
               }
             >
               {edits.map((edit) => (
-                <ConfigEditCard key={edit.key} data={edit.data} />
+                <ConfigEditCard
+                  key={edit.key}
+                  data={edit.data}
+                  proposalContext={proposalContext}
+                />
               ))}
             </Suspense>
           </div>
@@ -180,7 +188,13 @@ function Segments({
 }
 
 /** A finished message from the session's history. */
-export function MessageItem({ message }: { message: AgentMessage }) {
+export function MessageItem({
+  message,
+  proposalContext,
+}: {
+  message: AgentMessage;
+  proposalContext?: ProposalApplyContext;
+}) {
   if (message.role === "user") {
     return (
       <Message from="user">
@@ -194,6 +208,20 @@ export function MessageItem({ message }: { message: AgentMessage }) {
           {message.content}
         </UserBubble>
       </Message>
+    );
+  }
+  if (message.role === "event") {
+    return (
+      <div
+        role="status"
+        className="flex items-center gap-2 py-0.5 text-[12px] text-ink-3"
+      >
+        <CheckCircle2
+          className="size-3.5 shrink-0 text-ok"
+          strokeWidth={1.75}
+        />
+        <span>{message.content}</span>
+      </div>
     );
   }
   const parts = messageParts(message);
@@ -210,6 +238,7 @@ export function MessageItem({ message }: { message: AgentMessage }) {
         segments={segmentParts(parts)}
         live={false}
         streamingTail={false}
+        proposalContext={proposalContext}
       />
       {!replied && <p className="text-[13px] text-ink-3">No written reply.</p>}
     </Message>
@@ -230,7 +259,13 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /** The turn in flight, drawn from the live stream in the order it happened. */
-export function LiveTurn({ run }: { run: LiveRun | null }) {
+export function LiveTurn({
+  run,
+  proposalContext,
+}: {
+  run: LiveRun | null;
+  proposalContext?: ProposalApplyContext;
+}) {
   const phase = runPhase(run);
   const segments = segmentParts(run?.parts ?? []);
   const streamingTail = phase === "thinking" || phase === "writing";
@@ -246,7 +281,12 @@ export function LiveTurn({ run }: { run: LiveRun | null }) {
           {run !== null && <Elapsed since={run.startedAt} />}
         </span>
       </MessageMeta>
-      <Segments segments={segments} live streamingTail={streamingTail} />
+      <Segments
+        segments={segments}
+        live
+        streamingTail={streamingTail}
+        proposalContext={proposalContext}
+      />
       {(phase === "starting" || phase === "between") && (
         <p className="text-[13px] text-ink-3">
           {phase === "starting"
