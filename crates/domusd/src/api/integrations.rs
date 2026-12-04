@@ -19,6 +19,111 @@ use super::error::{ApiError, ApiResult};
 use crate::runtime::{AppleTvPairingSession, KernelRuntime};
 
 // ---------------------------------------------------------------------------
+// Integration Status Summary (configured bridges + live driver health)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct ConfiguredIntegration {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub summary: String,
+    pub status: String,
+    pub message: Option<String>,
+    pub read_only: bool,
+    pub target_id: Option<String>,
+    pub host: Option<String>,
+    pub project_id: Option<String>,
+    pub region: Option<String>,
+}
+
+fn driver_status_str(s: domus_core::DriverStatus) -> &'static str {
+    match s {
+        domus_core::DriverStatus::Healthy => "healthy",
+        domus_core::DriverStatus::Degraded => "degraded",
+        domus_core::DriverStatus::Unreachable => "unreachable",
+        domus_core::DriverStatus::AuthExpired => "auth_expired",
+    }
+}
+
+pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let st = rt.state.read().await;
+    let cfg = &st.config.bridges;
+    let drivers = &st.drivers;
+    let mut configured = Vec::new();
+
+    for atv in &cfg.apple_tv {
+        let health_key = format!("apple_tv:{}", atv.id);
+        let health = drivers.get(&health_key);
+        let has_comp =
+            atv.companion_credentials_env.is_some() || atv.companion_credentials_file.is_some();
+        let has_ap =
+            atv.airplay_credentials_env.is_some() || atv.airplay_credentials_file.is_some();
+        let proto_summary = match (has_comp, has_ap) {
+            (true, true) => "Remote & Now Playing",
+            (true, false) => "Remote control only",
+            (false, true) => "Now Playing only",
+            (false, false) => "Not paired yet",
+        };
+        configured.push(ConfiguredIntegration {
+            id: health_key,
+            kind: "apple_tv".to_string(),
+            name: format!("Apple TV ({})", atv.id.replace('_', " ")),
+            summary: format!("{} · {proto_summary}", atv.host),
+            status: health
+                .map(|h| driver_status_str(h.status).to_string())
+                .unwrap_or_else(|| "connecting".to_string()),
+            message: health.and_then(|h| h.message.clone()),
+            read_only: atv.read_only,
+            target_id: Some(atv.id.clone()),
+            host: Some(atv.host.clone()),
+            project_id: None,
+            region: None,
+        });
+    }
+
+    if let Some(nest) = &cfg.nest_sdm {
+        let health = drivers.get("nest_sdm");
+        configured.push(ConfiguredIntegration {
+            id: "nest_sdm".to_string(),
+            kind: "nest_sdm".to_string(),
+            name: "Google Nest".to_string(),
+            summary: "Thermostats & climate".to_string(),
+            status: health
+                .map(|h| driver_status_str(h.status).to_string())
+                .unwrap_or_else(|| "connecting".to_string()),
+            message: health.and_then(|h| h.message.clone()),
+            read_only: nest.read_only,
+            target_id: None,
+            host: None,
+            project_id: Some(nest.project_id.clone()),
+            region: None,
+        });
+    }
+
+    if let Some(shq) = &cfg.smarthq {
+        let health = drivers.get("smarthq");
+        configured.push(ConfiguredIntegration {
+            id: "smarthq".to_string(),
+            kind: "smarthq".to_string(),
+            name: "GE Profile / SmartHQ".to_string(),
+            summary: format!("Ovens & appliances ({})", shq.region),
+            status: health
+                .map(|h| driver_status_str(h.status).to_string())
+                .unwrap_or_else(|| "connecting".to_string()),
+            message: health.and_then(|h| h.message.clone()),
+            read_only: shq.read_only,
+            target_id: None,
+            host: None,
+            project_id: None,
+            region: Some(shq.region.clone()),
+        });
+    }
+
+    Json(json!({ "configured": configured }))
+}
+
+// ---------------------------------------------------------------------------
 // Driver Secrets Vault (SQLite-backed, write-only values)
 // ---------------------------------------------------------------------------
 

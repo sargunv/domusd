@@ -103,6 +103,10 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/api-keys/{id}", delete(users::revoke_api_key))
         .route("/secrets", get(integrations::list_secrets))
         .route(
+            "/integrations/status",
+            get(integrations::integrations_status),
+        )
+        .route(
             "/secrets/{name}",
             axum::routing::put(integrations::upsert_secret).delete(integrations::delete_secret),
         )

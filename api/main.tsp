@@ -735,6 +735,24 @@ model NestExchangeResponse {
   configured: boolean;
 }
 
+model ConfiguredIntegration {
+  id: string;
+  kind: string;
+  name: string;
+  summary: string;
+  status: string;
+  message?: string | null;
+  read_only: boolean;
+  target_id?: string | null;
+  host?: string | null;
+  project_id?: string | null;
+  region?: string | null;
+}
+
+model IntegrationsStatusResponse {
+  configured: ConfiguredIntegration[];
+}
+
 model AuthStatusResponse {
   oidc_enabled: boolean;
   authenticated: boolean;
@@ -941,6 +959,10 @@ interface KernelApi {
   @delete @route("/secrets/{name}") deleteSecret(
     @path name: string,
   ): DeleteSecretResponse;
+
+  @get
+  @route("/integrations/status")
+  integrationsStatus(): IntegrationsStatusResponse;
 
   @get
   @route("/integrations/apple-tv/discover")

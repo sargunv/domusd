@@ -264,6 +264,16 @@ async fn emit_snapshot(
     }
 }
 
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
+}
+
 /// Spawn the native Apple TV supervisor (Companion Link + AirPlay 2 / tunneled MRP).
 pub fn spawn_apple_tv_driver(
     target: AppleTvDeviceTarget,
@@ -280,7 +290,7 @@ pub fn spawn_apple_tv_driver(
     };
 
     let task = tokio::spawn(async move {
-        let mut sub_tasks = Vec::new();
+        let mut sub_tasks = AbortOnDrop(Vec::new());
 
         // 1. Companion Link connection loop (ephemeral mDNS port resolution + OPACK session).
         if let Some(comp_creds) = target.companion_credentials.clone() {
@@ -288,7 +298,7 @@ pub fn spawn_apple_tv_driver(
             let slot_c = companion_slot.clone();
             let shared_c = shared.clone();
             let tx_c = tx.clone();
-            sub_tasks.push(tokio::spawn(async move {
+            sub_tasks.0.push(tokio::spawn(async move {
                 let mut backoff = Duration::from_secs(2);
                 let poll_interval = Duration::from_secs(target_c.poll_interval_secs.max(10));
                 loop {
@@ -462,7 +472,7 @@ pub fn spawn_apple_tv_driver(
             let slot_a = airplay_slot.clone();
             let shared_a = shared.clone();
             let tx_a = tx.clone();
-            sub_tasks.push(tokio::spawn(async move {
+            sub_tasks.0.push(tokio::spawn(async move {
                 let mut backoff = Duration::from_secs(2);
                 loop {
                     match AirPlayMrpClient::connect(
@@ -552,7 +562,7 @@ pub fn spawn_apple_tv_driver(
             }));
         }
 
-        for t in sub_tasks {
+        for t in &mut sub_tasks.0 {
             let _ = t.await;
         }
     });

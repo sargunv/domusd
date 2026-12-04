@@ -69,6 +69,7 @@ export type CommitMessageResponse = Schemas["CommitMessageResponse"];
 export type DiscoveryDraftRequest = Schemas["DiscoveryDraftRequest"];
 export type DiscoveryDraftResponse = Schemas["DiscoveryDraftResponse"];
 export type SecretRecord = Schemas["SecretRecord"];
+export type ConfiguredIntegration = Schemas["ConfiguredIntegration"];
 export type DiscoveredAppleTv = Schemas["DiscoveredAppleTv"];
 export type NestDiscoveredDevice = Schemas["NestDiscoveredDevice"];
 
