@@ -714,6 +714,14 @@ impl DomusConfig {
                 .iter()
                 .find(|t| t.id == device)
                 .is_none_or(|t| t.read_only),
+            "tuya" => {
+                let target_id = device.split_once(':').map_or(device, |(id, _)| id);
+                self.bridges
+                    .tuya
+                    .iter()
+                    .find(|t| t.id == target_id)
+                    .is_none_or(|t| t.read_only)
+            }
             _ => true,
         }
     }
@@ -740,6 +748,12 @@ impl DomusConfig {
                 "webos" => self
                     .bridges
                     .webos
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|t| t.read_only),
+                "tuya" => self
+                    .bridges
+                    .tuya
                     .iter()
                     .find(|t| t.id == id)
                     .is_some_and(|t| t.read_only),
