@@ -62,6 +62,9 @@ pub fn spawn_zigbee2mqtt_driver(
 ) -> (tokio::task::JoinHandle<()>, Z2mCommandHandle) {
     let mut mqtt = MqttOptions::new("domusd-z2m", &opts.broker_host, opts.broker_port);
     mqtt.set_keep_alive(Duration::from_secs(30));
+    // Zigbee2MQTT's retained `bridge/devices` payload routinely exceeds rumqttc's
+    // 10 KiB default once even a handful of devices are paired.
+    mqtt.set_max_packet_size(4 * 1024 * 1024, 256 * 1024);
     if let Some(user) = &opts.username {
         mqtt.set_credentials(user, opts.password.as_deref().unwrap_or(""));
     }
