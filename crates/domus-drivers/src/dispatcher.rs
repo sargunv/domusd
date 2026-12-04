@@ -11,6 +11,7 @@ use domus_core::{MediaPlaybackState, TraitValue};
 use tokio::sync::{Notify, RwLock};
 
 use crate::esphome::{esphome_press_button, esphome_set_climate, esphome_set_switch};
+use crate::esphome_api::EspHomeNativeHandle;
 use crate::leap::{LeapCommandHandle, parse_zone_id};
 use crate::sonos::{
     SonosMediaCommand, SonosUuidMap, sonos_apply_media_player, sonos_transport_action,
@@ -41,6 +42,7 @@ struct DispatcherState {
     sonos_uuids: SonosUuidMap,
     media_presets: BTreeMap<String, String>,
     esphome_targets: HashMap<String, (String, bool)>,
+    esphome_native_targets: HashMap<String, (bool, EspHomeNativeHandle)>,
     webos_targets: HashMap<String, (bool, WebOsCommandHandle)>,
 }
 
@@ -107,6 +109,16 @@ impl DriverDispatcher {
     pub async fn register_esphome(&self, id: String, host: String, read_only: bool) {
         let mut st = self.state.write().await;
         st.esphome_targets.insert(id, (host, read_only));
+    }
+
+    pub async fn register_esphome_native(
+        &self,
+        id: String,
+        read_only: bool,
+        handle: EspHomeNativeHandle,
+    ) {
+        let mut st = self.state.write().await;
+        st.esphome_native_targets.insert(id, (read_only, handle));
     }
 
     pub async fn register_webos(&self, id: String, read_only: bool, handle: WebOsCommandHandle) {
@@ -270,11 +282,47 @@ impl DriverDispatcher {
                 let Some((node_id, entity_part)) = external_device.split_once(':') else {
                     return Ok(DispatchOutcome::DryRun);
                 };
-                let target = {
+                let (native, http_target) = {
                     let st = self.state.read().await;
-                    st.esphome_targets.get(node_id).cloned()
+                    (
+                        st.esphome_native_targets.get(node_id).cloned(),
+                        st.esphome_targets.get(node_id).cloned(),
+                    )
                 };
-                let Some((host, read_only)) = target else {
+                if let Some((read_only, handle)) = native {
+                    if read_only {
+                        return Ok(DispatchOutcome::DryRun);
+                    }
+                    if let Some(btn_id) = entity_part.strip_prefix("button-") {
+                        handle.press_button(btn_id).await?;
+                        return Ok(DispatchOutcome::Executed);
+                    } else if let Some(climate_id) = entity_part.strip_prefix("climate-") {
+                        let TraitValue::Climate {
+                            mode,
+                            target_temp_c,
+                            ..
+                        } = desired
+                        else {
+                            anyhow::bail!("esphome climate entity cannot actuate {desired:?}");
+                        };
+                        handle.set_climate(climate_id, mode, *target_temp_c).await?;
+                        return Ok(DispatchOutcome::Executed);
+                    } else if let Some(sw_id) = entity_part.strip_prefix("switch-") {
+                        let TraitValue::Switchable { on } = desired else {
+                            anyhow::bail!("esphome switch entity cannot actuate {desired:?}");
+                        };
+                        handle.set_switch(sw_id, *on).await?;
+                        return Ok(DispatchOutcome::Executed);
+                    } else if let Some(light_id) = entity_part.strip_prefix("light-") {
+                        let TraitValue::Switchable { on } = desired else {
+                            anyhow::bail!("esphome light entity cannot actuate {desired:?}");
+                        };
+                        handle.set_light(light_id, *on).await?;
+                        return Ok(DispatchOutcome::Executed);
+                    }
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                let Some((host, read_only)) = http_target else {
                     return Ok(DispatchOutcome::DryRun);
                 };
                 if read_only {

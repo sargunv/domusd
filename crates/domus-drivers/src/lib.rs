@@ -11,6 +11,7 @@
 
 pub mod dispatcher;
 pub mod esphome;
+pub mod esphome_api;
 pub mod leap;
 pub mod sonos;
 pub mod webos;
@@ -20,6 +21,9 @@ pub use dispatcher::{DispatchOutcome, DriverDispatcher};
 pub use esphome::{
     EspHomeDeviceTarget, esphome_press_button, esphome_set_climate, esphome_set_switch,
     spawn_esphome_drivers,
+};
+pub use esphome_api::{
+    EspHomeNativeHandle, EspHomeNativeTarget, decode_noise_psk, spawn_esphome_native_driver,
 };
 pub use leap::{
     LeapCommandHandle, LeapEvent, LeapZoneCommand, LutronLeapOptions, leap_read_zones,

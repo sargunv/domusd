@@ -216,6 +216,14 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
         "Device MAC address (e.g. `\"aa:bb:cc:dd:ee:ff\"`), used for Wake-on-LAN power-on on webOS TVs.",
     ),
     (
+        "api_key_env",
+        "Environment variable holding the base64 32-byte ESPHome Noise API encryption key (switches ESPHome to native TCP port 6053).",
+    ),
+    (
+        "api_key_file",
+        "File path holding the base64 32-byte ESPHome Noise API encryption key.",
+    ),
+    (
         "driver",
         "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, or `webos`.",
     ),

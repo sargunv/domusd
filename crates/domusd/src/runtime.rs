@@ -15,9 +15,10 @@ use domus_core::{
 };
 use domus_drivers::{
     AwairDeviceTarget, DispatchOutcome, DriverDispatcher, DriverEvent, EspHomeDeviceTarget,
-    LutronLeapOptions, SonosDeviceTarget, WebOsDeviceTarget, Zigbee2MqttOptions,
-    spawn_awair_pollers, spawn_esphome_drivers, spawn_lifx_poller, spawn_lutron_leap_driver,
-    spawn_sonos_drivers, spawn_webos_drivers, spawn_zigbee2mqtt_driver,
+    EspHomeNativeTarget, LutronLeapOptions, SonosDeviceTarget, WebOsDeviceTarget,
+    Zigbee2MqttOptions, spawn_awair_pollers, spawn_esphome_drivers, spawn_esphome_native_driver,
+    spawn_lifx_poller, spawn_lutron_leap_driver, spawn_sonos_drivers, spawn_webos_drivers,
+    spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -322,22 +323,49 @@ impl KernelRuntime {
             }
         }
         if !config.bridges.esphome.is_empty() {
+            let mut http_targets = Vec::new();
             for t in &config.bridges.esphome {
-                self.dispatcher
-                    .register_esphome(t.id.clone(), t.host.clone(), t.read_only)
-                    .await;
+                let api_key = t
+                    .api_key_env
+                    .as_deref()
+                    .and_then(|var| std::env::var(var).ok())
+                    .or_else(|| {
+                        t.api_key_file
+                            .as_deref()
+                            .and_then(|p| std::fs::read_to_string(p).ok())
+                    })
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                if let Some(api_key_b64) = api_key {
+                    let (task, handle) = spawn_esphome_native_driver(
+                        EspHomeNativeTarget {
+                            id: t.id.clone(),
+                            host: t.host.clone(),
+                            port: t.port.unwrap_or(6053),
+                            api_key_b64,
+                            poll_interval_secs: t.poll_interval_secs,
+                        },
+                        dtx.clone(),
+                    );
+                    handles.push(task);
+                    self.dispatcher
+                        .register_esphome_native(t.id.clone(), t.read_only, handle)
+                        .await;
+                } else {
+                    self.dispatcher
+                        .register_esphome(t.id.clone(), t.host.clone(), t.read_only)
+                        .await;
+                    http_targets.push(EspHomeDeviceTarget {
+                        id: t.id.clone(),
+                        host: t.host.clone(),
+                        poll_interval_secs: t.poll_interval_secs,
+                    });
+                }
             }
-            let targets = config
-                .bridges
-                .esphome
-                .iter()
-                .map(|t| EspHomeDeviceTarget {
-                    id: t.id.clone(),
-                    host: t.host.clone(),
-                    poll_interval_secs: t.poll_interval_secs,
-                })
-                .collect();
-            handles.extend(spawn_esphome_drivers(targets, dtx.clone()));
+            if !http_targets.is_empty() {
+                handles.extend(spawn_esphome_drivers(http_targets, dtx.clone()));
+            }
         }
         if !config.bridges.webos.is_empty() {
             let targets = config

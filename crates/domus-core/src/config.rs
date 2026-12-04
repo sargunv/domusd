@@ -144,6 +144,16 @@ pub struct Zigbee2MqttBridgeConfig {
 pub struct EspHomeTargetConfig {
     pub id: String,
     pub host: String,
+    /// Optional TCP port (defaults to `6053` when `api_key_env`/`api_key_file` is set,
+    /// otherwise HTTP SSE on port 80).
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// Environment variable containing the base64 32-byte ESPHome Noise API encryption key.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Path to a file containing the base64 32-byte ESPHome Noise API encryption key.
+    #[serde(default)]
+    pub api_key_file: Option<String>,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
     #[serde(default = "default_true")]
