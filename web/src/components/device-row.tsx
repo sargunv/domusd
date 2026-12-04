@@ -17,10 +17,12 @@ import {
   Wind,
   Zap,
 } from "lucide-react";
+import { useState } from "react";
 
 import type { EntityView } from "../lib/api";
 import {
   automationConflict,
+  brightness,
   deviceKind,
   entityQuality,
   pendingTarget,
@@ -273,8 +275,15 @@ export function DeviceRow({
   const lit = (kind === "light" || kind === "switch") && power.on;
   const quality = entityQuality(entity);
   const unit = useTemperatureUnit();
-  const text = readout(entity, unit);
+  const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
+  const reportedBrightness = brightness(entity);
+  const showDimmable = dimmable && lit && quality !== "unavailable";
+  const text =
+    showDimmable && draftBrightness !== null
+      ? `${Math.round(draftBrightness)}%`
+      : readout(entity, unit);
   const conflict = automationConflict(entity, unit);
+  const meterPct = Math.max(0, Math.min(100, reportedBrightness ?? 0));
 
   return (
     <li className="relative isolate -mx-2 rounded-[5px] px-2 transition-colors duration-150 hover:bg-subtle motion-reduce:transition-none">
@@ -308,10 +317,28 @@ export function DeviceRow({
           </span>
         )}
       </div>
-      {dimmable && lit && quality !== "unavailable" && (
-        <div className="relative -mt-1.5 pb-1.5 pl-6.5 pointer-coarse:-mt-2">
-          <BrightnessSlider entity={entity} label={name} showValue={false} />
-        </div>
+      {showDimmable && (
+        <>
+          <div className="relative -mt-1.5 hidden pb-1.5 pl-6.5 pointer-fine:block">
+            <BrightnessSlider
+              entity={entity}
+              label={name}
+              showValue={false}
+              onDraftChange={setDraftBrightness}
+            />
+          </div>
+          {reportedBrightness !== null && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute right-2 bottom-0.5 left-8.5 h-0.5 overflow-hidden rounded-full bg-subtle pointer-fine:hidden"
+            >
+              <div
+                className="h-full rounded-full bg-lit transition-[width] duration-150 motion-reduce:transition-none"
+                style={{ width: `${meterPct}%` }}
+              />
+            </div>
+          )}
+        </>
       )}
     </li>
   );

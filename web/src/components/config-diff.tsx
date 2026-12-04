@@ -1,7 +1,7 @@
 import type { DiffFileInput, FileContents } from "@pierre/diffs";
 import { MultiFileDiff } from "@pierre/diffs/react";
 import { useQuery } from "@tanstack/react-query";
-import { type RefObject, useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 import type { ConfigDiffFile } from "../lib/api";
 import { configDiffQuery } from "../lib/queries";
@@ -22,15 +22,18 @@ const SPLIT_MIN_WIDTH = 760;
  * Container-responsive diff layout: narrow viewports and side drawers always
  * use unified diffs (with no toggle); wider containers default to split and
  * remember an optional preference in localStorage.
+ *
+ * Uses a callback ref + `useLayoutEffect` so containers that mount after an
+ * initial loading/empty state still attach `ResizeObserver` and measure
+ * synchronously before paint.
  */
-export function useResponsiveDiffLayout(
-  containerRef: RefObject<HTMLElement | null>,
-  storageKey = LAYOUT_KEY,
-): {
+export function useResponsiveDiffLayout(storageKey = LAYOUT_KEY): {
+  containerRef: (node: HTMLElement | null) => void;
   layout: DiffLayout;
   setLayout: (layout: DiffLayout) => void;
   canSplit: boolean;
 } {
+  const [node, setNode] = useState<HTMLElement | null>(null);
   const [canSplit, setCanSplit] = useState(false);
   const [preferred, setPreferred] = useState<DiffLayout>(() => {
     const stored = readString(storageKey);
@@ -40,15 +43,14 @@ export function useResponsiveDiffLayout(
     return "split";
   });
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (el === null) {
+  useLayoutEffect(() => {
+    if (node === null) {
       return;
     }
     const update = (width: number) => {
       setCanSplit(width >= SPLIT_MIN_WIDTH);
     };
-    update(el.getBoundingClientRect().width);
+    update(node.getBoundingClientRect().width);
     if (typeof ResizeObserver === "undefined") {
       return;
     }
@@ -58,11 +60,12 @@ export function useResponsiveDiffLayout(
         update(width);
       }
     });
-    observer.observe(el);
+    observer.observe(node);
     return () => observer.disconnect();
-  }, [containerRef]);
+  }, [node]);
 
   return {
+    containerRef: setNode,
     layout: canSplit ? preferred : "unified",
     setLayout: (next) => {
       setPreferred(next);
@@ -157,7 +160,7 @@ function FileChange({
     return null;
   }
   return (
-    <div className="config-diff overflow-hidden rounded-[8px] border border-line">
+    <div className="overflow-hidden rounded-[8px] border border-line">
       <MultiFileDiff
         {...input}
         options={{

@@ -311,6 +311,18 @@ export function DriversPanel() {
                         {detail}
                       </span>
                     )}
+                    {driver.status === "auth_expired" &&
+                      (driver.driver === "smarthq" ||
+                        driver.driver === "nest_sdm" ||
+                        driver.driver.startsWith("apple_tv:")) && (
+                        <Link
+                          to="/system"
+                          search={{ tab: "integrations" }}
+                          className="text-[12.5px] font-medium text-accent hover:underline"
+                        >
+                          Reconnect in Integrations
+                        </Link>
+                      )}
                   </div>
                   <span
                     className="text-[12px] text-ink-3 tabular-nums md:text-right"

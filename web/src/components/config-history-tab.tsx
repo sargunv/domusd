@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { ChevronDown, History } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { configHistoryQuery } from "../lib/queries";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
@@ -25,19 +26,35 @@ export function ConfigHistoryTab({
 }) {
   const history = useQuery(configHistoryQuery);
   const now = useNow(30_000);
-  const diffSectionRef = useRef<HTMLElement>(null);
-  const { layout, setLayout, canSplit } =
-    useResponsiveDiffLayout(diffSectionRef);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const diffScrollRef = useRef<HTMLElement | null>(null);
+  const { containerRef, layout, setLayout, canSplit } =
+    useResponsiveDiffLayout();
+  const bindDiffSection = useCallback(
+    (node: HTMLElement | null) => {
+      diffScrollRef.current = node;
+      containerRef(node);
+    },
+    [containerRef],
+  );
   const commits = history.data?.commits ?? [];
   const latest = commits[0];
   const selected = commit ?? latest?.hash;
+  const activeCommit = commits.find((item) => item.hash === selected);
+  const isLatest = selected !== undefined && selected === latest?.hash;
+
+  useEffect(() => {
+    if (diffScrollRef.current !== null) {
+      diffScrollRef.current.scrollTop = 0;
+    }
+  }, [selected]);
 
   if (history.isPending) {
-    return <Loading rows={6} className="p-4" label="Loading history" />;
+    return <Loading rows={6} className="p-3 md:p-4" label="Loading history" />;
   }
   if (history.isError) {
     return (
-      <div className="p-4">
+      <div className="p-3 md:p-4">
         <ErrorState
           error={history.error}
           title="Couldn't load configuration history"
@@ -48,7 +65,7 @@ export function ConfigHistoryTab({
   }
   if (commits.length === 0 || selected === undefined) {
     return (
-      <Empty title="No history" className="px-4">
+      <Empty title="No history" className="px-3 md:px-4">
         {history.data.mode === "readonly"
           ? "Read-only configuration has no commit history."
           : "Save a change to your configuration to see it here."}
@@ -58,7 +75,37 @@ export function ConfigHistoryTab({
   const showToolbar = canSplit || readOnly === null;
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[320px_minmax(0,1fr)]">
-      <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
+      <div className="shrink-0 border-b border-line bg-surface lg:hidden">
+        <button
+          type="button"
+          aria-expanded={pickerOpen}
+          aria-controls="config-commit-list"
+          onClick={() => setPickerOpen((open) => !open)}
+          className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-subtle/60"
+        >
+          <History className="size-3.5 shrink-0 text-ink-3" />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">
+            {activeCommit?.message ?? selected.slice(0, 7)}
+          </span>
+          {isLatest && <Badge tone="ok">Latest</Badge>}
+          <span className="shrink-0 font-mono text-[11.5px] text-ink-3">
+            {selected.slice(0, 7)}
+          </span>
+          <ChevronDown
+            className={cx(
+              "size-4 shrink-0 text-ink-3 transition-transform duration-150",
+              pickerOpen && "rotate-180",
+            )}
+          />
+        </button>
+      </div>
+      <aside
+        id="config-commit-list"
+        className={cx(
+          "shrink-0 overflow-y-auto border-b border-line bg-surface lg:block lg:max-h-none lg:border-r lg:border-b-0",
+          pickerOpen ? "max-h-72" : "hidden",
+        )}
+      >
         <ol className="grid gap-0.5 px-1.5 py-1.5 md:px-2 md:py-2">
           {commits.map((item, index) => {
             const active = item.hash === selected;
@@ -67,7 +114,10 @@ export function ConfigHistoryTab({
                 <button
                   type="button"
                   aria-current={active ? "true" : undefined}
-                  onClick={() => onSelectCommit(item.hash)}
+                  onClick={() => {
+                    onSelectCommit(item.hash);
+                    setPickerOpen(false);
+                  }}
                   className={cx(
                     "grid w-full gap-0.5 rounded-[5px] px-1.5 py-1.5 text-left md:px-2",
                     active ? "bg-subtle" : "hover:bg-subtle/60",
@@ -82,7 +132,7 @@ export function ConfigHistoryTab({
                     >
                       {item.message}
                     </span>
-                    {index === 0 && <Badge tone="ok">Running</Badge>}
+                    {index === 0 && <Badge tone="ok">Latest</Badge>}
                   </span>
                   <span className="flex items-center gap-2 text-[11.5px] text-ink-3">
                     <span className="font-mono">{item.hash.slice(0, 7)}</span>
@@ -102,7 +152,7 @@ export function ConfigHistoryTab({
         </ol>
       </aside>
       <section
-        ref={diffSectionRef}
+        ref={bindDiffSection}
         aria-label="Diff"
         className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg"
       >
@@ -114,8 +164,13 @@ export function ConfigHistoryTab({
             <span className="ml-auto" />
             {readOnly === null && (
               <RollbackButton
-                disabled={latest === undefined}
-                title={`Revert "${latest?.message ?? "the latest commit"}" and reload`}
+                disabled={!isLatest}
+                label="Revert this commit"
+                title={
+                  isLatest
+                    ? `Revert "${latest?.message ?? "the latest commit"}" and reload`
+                    : "Only the latest commit can be reverted directly"
+                }
               />
             )}
           </div>

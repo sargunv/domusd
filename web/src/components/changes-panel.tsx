@@ -7,7 +7,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import type { ConfigChange } from "../lib/config-changes";
 import { authMeQuery, configHistoryQuery } from "../lib/queries";
@@ -40,9 +40,7 @@ export function ChangesPanel({
   onClose: () => void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
-  const diffContainerRef = useRef<HTMLDivElement>(null);
-  const { layout, setLayout, canSplit } = useResponsiveDiffLayout(
-    diffContainerRef,
+  const { containerRef, layout, setLayout, canSplit } = useResponsiveDiffLayout(
     "domusd:steward:diff:layout",
   );
   const history = useQuery(configHistoryQuery);
@@ -102,7 +100,7 @@ export function ChangesPanel({
                     onClick={() => setPicked(change.hash)}
                     title={change.summary ?? undefined}
                     className={cx(
-                      "inline-flex h-7 max-w-64 items-center gap-1.5 rounded-[5px] border px-2 text-[12.5px] pointer-coarse:h-10",
+                      "inline-flex h-7 max-w-64 items-center gap-1.5 rounded-[5px] border px-2 text-[12.5px] pointer-coarse:h-9",
                       active
                         ? "border-ink/70 bg-subtle text-ink"
                         : "border-line text-ink-2 hover:border-line-strong hover:text-ink",
@@ -151,8 +149,8 @@ export function ChangesPanel({
             )}
           </div>
           <div
-            ref={diffContainerRef}
-            className="min-h-0 flex-1 overflow-y-auto bg-bg"
+            ref={containerRef}
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg"
           >
             <ConfigDiff
               hash={selected.hash}

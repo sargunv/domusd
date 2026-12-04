@@ -3,8 +3,8 @@ import type { ComponentProps } from "react";
 import { cx } from "./cx";
 
 const SIZES = {
-  sm: "h-7 px-2 text-[12.5px] pointer-coarse:h-10",
-  md: "h-8 px-2.5 text-[13px] pointer-coarse:h-10",
+  sm: "h-7 px-2 text-[12.5px] pointer-coarse:h-9",
+  md: "h-8 px-2.5 text-[13px] pointer-coarse:h-9",
 } as const;
 
 export type InputSize = keyof typeof SIZES;

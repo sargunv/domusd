@@ -85,9 +85,13 @@ function Heading({
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid min-h-9 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-3">
-      <span className="text-[13px] text-ink-2">{label}</span>
-      <div className="flex min-w-0 items-center">{children}</div>
+    <div className="grid min-h-9 grid-cols-[6.5rem_minmax(0,1fr)] items-start gap-x-3 py-1">
+      <span className="pt-1.5 text-[13px] text-ink-2 pointer-coarse:pt-2.5">
+        {label}
+      </span>
+      <div className="flex min-h-7 min-w-0 items-center pointer-coarse:min-h-10">
+        {children}
+      </div>
     </div>
   );
 }
@@ -235,14 +239,23 @@ function Controls({
   if (traits.includes("dimmable")) {
     rows.push(
       <Field key="brightness" label="Brightness">
-        <BrightnessSlider entity={entity} options={options} />
+        <BrightnessSlider
+          entity={entity}
+          options={options}
+          dim={!isLit(entity)}
+          presets={[25, 50, 75, 100]}
+        />
       </Field>,
     );
   }
   if (traits.includes("color_temp")) {
     rows.push(
       <Field key="kelvin" label="Color temp">
-        <ColorTempSlider entity={entity} options={options} />
+        <ColorTempSlider
+          entity={entity}
+          options={options}
+          presets={[2700, 3500, 5000]}
+        />
       </Field>,
     );
   }

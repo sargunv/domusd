@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { EntityView } from "../lib/api";
 import { inFlight, powerState, powerToggleState } from "../lib/devices";
@@ -126,6 +126,47 @@ function useLevel(
   };
 }
 
+function PresetRow({
+  presets,
+  current,
+  tolerance = 0,
+  format,
+  disabled,
+  onPick,
+}: {
+  presets: readonly number[];
+  current: number;
+  tolerance?: number;
+  format: (value: number) => string;
+  disabled: boolean;
+  onPick: (value: number) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5 pt-1">
+      {presets.map((preset) => {
+        const active = Math.abs(current - preset) <= tolerance;
+        return (
+          <button
+            key={preset}
+            type="button"
+            disabled={disabled}
+            aria-pressed={active}
+            onClick={() => onPick(preset)}
+            className={cx(
+              "inline-flex h-7 items-center rounded-[5px] border px-2 text-[12px] font-medium tabular-nums transition-colors disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-9 pointer-coarse:px-2.5",
+              active
+                ? "border-ink/60 bg-subtle text-ink"
+                : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink",
+            )}
+          >
+            {format(preset)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** A slim brightness slider with its percentage, for rows and inspectors. */
 export function BrightnessSlider({
   entity,
@@ -133,12 +174,16 @@ export function BrightnessSlider({
   options,
   dim = false,
   showValue = true,
+  presets,
+  onDraftChange,
 }: {
   entity: EntityView;
   label?: string;
   options?: OverrideOptions;
   dim?: boolean;
   showValue?: boolean;
+  presets?: readonly number[];
+  onDraftChange?: (value: number | null) => void;
 }) {
   const acquire = useAcquireLease();
   const reported = num(
@@ -150,33 +195,67 @@ export function BrightnessSlider({
     : num(inFlight(entity, "dimmable")?.desired, "brightness_pct");
   const level = useLevel(reported, commanded, 0);
   const name = label ?? entity.name;
+  const onDraftRef = useRef(onDraftChange);
+  useEffect(() => {
+    onDraftRef.current = onDraftChange;
+  });
+  useEffect(() => () => onDraftRef.current?.(null), []);
+  const commit = (next: number) => {
+    acquire.mutate(
+      {
+        entityId: entity.id,
+        label: name,
+        desired: { kind: "dimmable", brightness_pct: next },
+        reason: options?.reason ?? "Dimmed from the web console",
+        ttlSeconds: options?.ttlSeconds,
+        quiet: true,
+      },
+      {
+        onSettled: () => {
+          level.clear();
+          onDraftChange?.(null);
+        },
+      },
+    );
+  };
   return (
     <ReadOnlyTip entity={entity} className="w-full">
-      <div className="flex w-full items-center gap-2.5">
-        <Slider
-          label={`${name} brightness`}
-          value={level.value}
-          dim={dim}
-          disabled={entity.read_only}
-          onChange={level.setDraft}
-          onCommit={(next) => {
-            acquire.mutate(
-              {
-                entityId: entity.id,
-                label: name,
-                desired: { kind: "dimmable", brightness_pct: next },
-                reason: options?.reason ?? "Dimmed from the web console",
-                ttlSeconds: options?.ttlSeconds,
-                quiet: true,
-              },
-              { onSettled: level.clear },
-            );
-          }}
-        />
-        {showValue && (
-          <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
-            {Math.round(level.value)}%
-          </span>
+      <div className="grid w-full gap-1">
+        <div className="flex w-full items-center gap-2.5">
+          <Slider
+            label={`${name} brightness`}
+            value={level.value}
+            dim={dim}
+            disabled={entity.read_only}
+            onChange={(next) => {
+              level.setDraft(next);
+              onDraftChange?.(next);
+            }}
+            onCancel={() => {
+              level.clear();
+              onDraftChange?.(null);
+            }}
+            onCommit={commit}
+          />
+          {showValue && (
+            <span className="w-9 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+              {Math.round(level.value)}%
+            </span>
+          )}
+        </div>
+        {presets && presets.length > 0 && (
+          <PresetRow
+            presets={presets}
+            current={level.value}
+            tolerance={2}
+            format={(v) => `${v}%`}
+            disabled={entity.read_only}
+            onPick={(next) => {
+              level.setDraft(next);
+              onDraftChange?.(next);
+              commit(next);
+            }}
+          />
         )}
       </div>
     </ReadOnlyTip>
@@ -186,9 +265,11 @@ export function BrightnessSlider({
 export function ColorTempSlider({
   entity,
   options,
+  presets,
 }: {
   entity: EntityView;
   options?: OverrideOptions;
+  presets?: readonly number[];
 }) {
   const acquire = useAcquireLease();
   const reported = num(observedTrait(entity, "color_temp")?.value, "kelvin");
@@ -196,37 +277,52 @@ export function ColorTempSlider({
     ? null
     : num(inFlight(entity, "color_temp")?.desired, "kelvin");
   const level = useLevel(reported, commanded, 2700);
+  const commit = (kelvin: number) => {
+    acquire.mutate(
+      {
+        entityId: entity.id,
+        label: entity.name,
+        desired: { kind: "color_temp", kelvin: Math.round(kelvin) },
+        reason: options?.reason ?? "Color temperature set from the web console",
+        ttlSeconds: options?.ttlSeconds,
+        quiet: true,
+      },
+      { onSettled: level.clear },
+    );
+  };
   return (
     <ReadOnlyTip entity={entity} className="w-full">
-      <div className="flex w-full items-center gap-2.5">
-        <Slider
-          label={`${entity.name} color temperature`}
-          value={level.value}
-          min={2000}
-          max={6500}
-          step={50}
-          tone="ink"
-          disabled={entity.read_only}
-          onChange={level.setDraft}
-          onCommit={(kelvin) => {
-            acquire.mutate(
-              {
-                entityId: entity.id,
-                label: entity.name,
-                desired: { kind: "color_temp", kelvin: Math.round(kelvin) },
-                reason:
-                  options?.reason ??
-                  "Color temperature set from the web console",
-                ttlSeconds: options?.ttlSeconds,
-                quiet: true,
-              },
-              { onSettled: level.clear },
-            );
-          }}
-        />
-        <span className="w-12 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
-          {Math.round(level.value)} K
-        </span>
+      <div className="grid w-full gap-1">
+        <div className="flex w-full items-center gap-2.5">
+          <Slider
+            label={`${entity.name} color temperature`}
+            value={level.value}
+            min={2000}
+            max={6500}
+            step={50}
+            tone="ink"
+            disabled={entity.read_only}
+            onChange={level.setDraft}
+            onCancel={level.clear}
+            onCommit={commit}
+          />
+          <span className="w-12 shrink-0 text-right text-[12.5px] text-ink-2 tabular-nums">
+            {Math.round(level.value)} K
+          </span>
+        </div>
+        {presets && presets.length > 0 && (
+          <PresetRow
+            presets={presets}
+            current={level.value}
+            tolerance={100}
+            format={(v) => `${v} K`}
+            disabled={entity.read_only}
+            onPick={(next) => {
+              level.setDraft(next);
+              commit(next);
+            }}
+          />
+        )}
       </div>
     </ReadOnlyTip>
   );
@@ -275,6 +371,7 @@ export function VolumeSlider({
           tone="ink"
           disabled={entity.read_only}
           onChange={level.setDraft}
+          onCancel={level.clear}
           onCommit={(next) => {
             acquire.mutate(
               {

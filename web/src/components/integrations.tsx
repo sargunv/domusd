@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
-  ChevronDown,
   ChevronRight,
   ExternalLink,
   Flame,
@@ -14,7 +13,8 @@ import {
   Tv,
   X,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { Collapsible } from "radix-ui";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   api,
@@ -36,7 +36,7 @@ import { toast } from "../lib/toast";
 import { Badge } from "../ui/badge";
 import { Button, buttonStyles } from "../ui/button";
 import { Card } from "../ui/card";
-import { CopyButton } from "../ui/copy";
+import { cx } from "../ui/cx";
 import { Dot, type DotTone } from "../ui/dot";
 import { Field } from "../ui/field";
 import { Input } from "../ui/input";
@@ -46,9 +46,56 @@ import { Empty, ErrorState, Loading } from "../ui/state";
 const DELETE_ARM_MS = 4000;
 
 type ActiveFlow =
-  | { kind: "smarthq"; region: string; reauth: boolean }
-  | { kind: "apple_tv"; targetId: string; host: string; reauth: boolean }
-  | { kind: "nest_sdm"; projectId: string; reauth: boolean };
+  | { kind: "smarthq"; region: string; reauth: boolean; openSeq: number }
+  | {
+      kind: "apple_tv";
+      targetId: string;
+      host: string;
+      reauth: boolean;
+      openSeq: number;
+    }
+  | { kind: "nest_sdm"; projectId: string; reauth: boolean; openSeq: number };
+
+const STATUS_META: Record<
+  string,
+  { tone: DotTone; label: string; rank: number; attention: boolean }
+> = {
+  auth_expired: {
+    tone: "fault",
+    label: "Sign-in expired",
+    rank: 0,
+    attention: true,
+  },
+  unreachable: {
+    tone: "fault",
+    label: "Unreachable",
+    rank: 1,
+    attention: true,
+  },
+  degraded: {
+    tone: "warn",
+    label: "Degraded",
+    rank: 2,
+    attention: true,
+  },
+  healthy: {
+    tone: "ok",
+    label: "Connected",
+    rank: 3,
+    attention: false,
+  },
+};
+
+function statusMeta(status: string) {
+  return (
+    STATUS_META[status] ?? {
+      tone: "off" as DotTone,
+      label: "Connecting",
+      rank: 4,
+      attention: false,
+    }
+  );
+}
 
 function slugifyId(raw: string): string {
   const s = raw
@@ -58,19 +105,8 @@ function slugifyId(raw: string): string {
   return s === "" ? "apple_tv" : s;
 }
 
-function statusMeta(status: string): { tone: DotTone; label: string } {
-  switch (status) {
-    case "healthy":
-      return { tone: "ok", label: "Connected" };
-    case "auth_expired":
-      return { tone: "fault", label: "Sign-in expired" };
-    case "unreachable":
-      return { tone: "fault", label: "Unreachable" };
-    case "degraded":
-      return { tone: "warn", label: "Needs attention" };
-    default:
-      return { tone: "off", label: "Connecting" };
-  }
+function humanizeSlug(slug: string): string {
+  return slug.replaceAll("_", " ").trim();
 }
 
 function IntegrationIcon({ kind }: { kind: string }) {
@@ -83,6 +119,17 @@ function IntegrationIcon({ kind }: { kind: string }) {
       return <Flame className="size-4 shrink-0 text-ink-2" aria-hidden />;
     default:
       return <KeyRound className="size-4 shrink-0 text-ink-2" aria-hidden />;
+  }
+}
+
+function flowKey(flow: ActiveFlow): string {
+  switch (flow.kind) {
+    case "apple_tv":
+      return `apple_tv:${flow.reauth}:${flow.targetId}:${flow.host}:${flow.openSeq}`;
+    case "nest_sdm":
+      return `nest_sdm:${flow.reauth}:${flow.projectId}:${flow.openSeq}`;
+    case "smarthq":
+      return `smarthq:${flow.reauth}:${flow.region}:${flow.openSeq}`;
   }
 }
 
@@ -132,7 +179,7 @@ function SmartHqFlow({
         toast({
           tone: "ok",
           title: "GE Profile / SmartHQ connected",
-          body: "Your appliances will appear in Discovery shortly.",
+          body: "Credentials saved and drivers reloaded.",
         });
         onDone();
       }
@@ -160,13 +207,13 @@ function SmartHqFlow({
         }),
       ),
     onSuccess: () => {
-      setPassword("");
-      setMfaCode("");
       setMfaSessionId(null);
+      setMfaCode("");
+      setPassword("");
       toast({
         tone: "ok",
         title: "GE Profile / SmartHQ connected",
-        body: "Your appliances will appear in Discovery shortly.",
+        body: "Credentials saved and drivers reloaded.",
       });
       onDone();
     },
@@ -180,11 +227,11 @@ function SmartHqFlow({
   });
 
   return (
-    <Card tone="bg" className="p-3.5">
+    <Card tone="bg" className="max-w-2xl p-3.5">
       <div className="mb-3 flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Flame className="size-4 text-ink-2" aria-hidden />
-          <div>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <Flame className="mt-0.5 size-4 shrink-0 text-ink-2" aria-hidden />
+          <div className="min-w-0">
             <h3 className="text-[13.5px] font-semibold text-ink">
               {reauth
                 ? "Reconnect GE Profile / SmartHQ"
@@ -198,7 +245,7 @@ function SmartHqFlow({
         </div>
         <Button
           type="button"
-          size="xs"
+          size="icon"
           variant="ghost"
           aria-label="Close"
           onClick={onClose}
@@ -241,6 +288,8 @@ function SmartHqFlow({
             <Field label="Region">
               <Select
                 label="Region"
+                showLabel={false}
+                className="h-8 w-full"
                 value={region}
                 onValueChange={setRegion}
                 options={[
@@ -250,7 +299,7 @@ function SmartHqFlow({
               />
             </Field>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="submit"
               variant="primary"
@@ -295,7 +344,7 @@ function SmartHqFlow({
               size="sm"
               disabled={mfaMutation.isPending}
             >
-              {mfaMutation.isPending ? "Verifying…" : "Verify & Connect"}
+              {mfaMutation.isPending ? "Verifying…" : "Verify & connect"}
             </Button>
             <Button
               type="button"
@@ -316,17 +365,19 @@ function AppleTvFlow({
   initialTargetId,
   initialHost,
   reauth,
+  onRefresh,
   onDone,
   onClose,
 }: {
   initialTargetId: string;
   initialHost: string;
   reauth: boolean;
+  onRefresh: () => void;
   onDone: () => void;
   onClose: () => void;
 }) {
   const [discovered, setDiscovered] = useState<DiscoveredAppleTv[]>([]);
-  const [targetId, setTargetId] = useState(initialTargetId || "living_room");
+  const [targetId, setTargetId] = useState(initialTargetId);
   const [host, setHost] = useState(initialHost);
   const [protocol, setProtocol] = useState<"companion" | "airplay">(
     "companion",
@@ -335,12 +386,8 @@ function AppleTvFlow({
   const [pin, setPin] = useState("");
   const [pairedSteps, setPairedSteps] = useState<string[]>([]);
 
-  const secretName = `DOMUSD_ATV_${
-    targetId
-      .trim()
-      .toUpperCase()
-      .replaceAll(/[^A-Z0-9]+/g, "_") || "APPLE_TV"
-  }_${protocol.toUpperCase()}_CREDS`;
+  const normalizedId = slugifyId(targetId);
+  const secretName = `DOMUSD_ATV_${normalizedId.toUpperCase()}_${protocol.toUpperCase()}_CREDS`;
 
   const scanMutation = useMutation({
     mutationFn: () => unwrap(api.GET("/api/v1/integrations/apple-tv/discover")),
@@ -399,7 +446,7 @@ function AppleTvFlow({
             pin: pin.trim(),
             secret_name: secretName,
             client_name: "domusd",
-            target_id: targetId.trim(),
+            target_id: normalizedId,
             host: host.trim(),
             configure_bridge: true,
             read_only: false,
@@ -423,6 +470,7 @@ function AppleTvFlow({
             : "Apple TV connected and reloaded.",
       });
       if (res.protocol === "companion" && !nextPaired.includes("airplay")) {
+        onRefresh();
         setProtocol("airplay");
       } else {
         onDone();
@@ -438,13 +486,15 @@ function AppleTvFlow({
   });
 
   return (
-    <Card tone="bg" className="p-3.5">
+    <Card tone="bg" className="max-w-2xl p-3.5">
       <div className="mb-3 flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Tv className="size-4 text-ink-2" aria-hidden />
-          <div>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <Tv className="mt-0.5 size-4 shrink-0 text-ink-2" aria-hidden />
+          <div className="min-w-0">
             <h3 className="text-[13.5px] font-semibold text-ink">
-              {reauth ? `Re-pair Apple TV (${targetId})` : "Pair an Apple TV"}
+              {reauth
+                ? `Re-pair Apple TV (${humanizeSlug(targetId)})`
+                : "Pair an Apple TV"}
             </h3>
             <p className="text-[12px] text-ink-3">
               Apple TV uses two quick PIN pairings: one for remote & power, and
@@ -452,22 +502,20 @@ function AppleTvFlow({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          {!reauth && (
-            <Button
-              type="button"
-              size="xs"
-              variant="subtle"
-              disabled={scanMutation.isPending}
-              onClick={() => scanMutation.mutate()}
-            >
-              <Radar className="size-3.5" aria-hidden />
-              {scanMutation.isPending ? "Scanning…" : "Scan network"}
-            </Button>
-          )}
+        <div className="flex shrink-0 items-center gap-1.5 pointer-coarse:gap-2.5">
           <Button
             type="button"
             size="xs"
+            variant="subtle"
+            disabled={scanMutation.isPending}
+            onClick={() => scanMutation.mutate()}
+          >
+            <Radar className="size-3.5" aria-hidden />
+            {scanMutation.isPending ? "Scanning…" : "Scan network"}
+          </Button>
+          <Button
+            type="button"
+            size="icon"
             variant="ghost"
             aria-label="Close"
             onClick={onClose}
@@ -479,20 +527,32 @@ function AppleTvFlow({
 
       {discovered.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-1.5">
-          {discovered.map((d) => (
-            <button
-              key={`${d.host}-${d.ip ?? ""}`}
-              type="button"
-              onClick={() => {
-                setHost(d.ip ?? d.host);
-                setTargetId(slugifyId(d.name));
-              }}
-              className="rounded-[5px] border border-line bg-surface px-2.5 py-1 text-left text-[12px] transition-colors hover:border-focus"
-            >
-              <span className="font-medium text-ink">{d.name}</span>{" "}
-              <span className="font-mono text-ink-3">{d.ip ?? d.host}</span>
-            </button>
-          ))}
+          {discovered.map((d) => {
+            const addr = d.ip ?? d.host;
+            const selected = host.trim() === addr;
+            return (
+              <button
+                key={`${d.host}-${d.ip ?? ""}`}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  setHost(addr);
+                  if (!reauth) {
+                    setTargetId(slugifyId(d.name));
+                  }
+                }}
+                className={cx(
+                  "inline-flex min-h-8 items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-left text-[12px] transition-colors pointer-coarse:min-h-9",
+                  selected
+                    ? "border-ink/60 bg-subtle text-ink"
+                    : "border-line bg-surface text-ink hover:border-line-strong",
+                )}
+              >
+                <span className="font-medium">{d.name}</span>
+                <span className="font-mono text-ink-3">{addr}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -505,19 +565,22 @@ function AppleTvFlow({
           className="grid gap-3"
         >
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Name" htmlFor="atv-id">
+            <Field label="Room or name" htmlFor="atv-id">
               <Input
                 id="atv-id"
                 required
-                placeholder="living_room"
+                autoFocus={!reauth}
+                disabled={reauth}
+                placeholder="e.g. Living room"
                 value={targetId}
                 onChange={(e) => setTargetId(e.target.value)}
               />
             </Field>
-            <Field label="IP Address" htmlFor="atv-host">
+            <Field label="IP address" htmlFor="atv-host">
               <Input
                 id="atv-host"
                 required
+                autoFocus={reauth}
                 className="font-mono"
                 placeholder="192.168.1.50"
                 value={host}
@@ -527,6 +590,8 @@ function AppleTvFlow({
             <Field label="Capability to pair">
               <Select
                 label="Capability to pair"
+                showLabel={false}
+                className="h-8 w-full"
                 value={protocol}
                 onValueChange={(val) =>
                   setProtocol(val === "airplay" ? "airplay" : "companion")
@@ -538,7 +603,7 @@ function AppleTvFlow({
               />
             </Field>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="submit"
               variant="primary"
@@ -578,7 +643,7 @@ function AppleTvFlow({
             size="sm"
             disabled={finishMutation.isPending}
           >
-            {finishMutation.isPending ? "Pairing…" : "Finish Pairing"}
+            {finishMutation.isPending ? "Pairing…" : "Finish pairing"}
           </Button>
           <Button
             type="button"
@@ -597,22 +662,20 @@ function AppleTvFlow({
 function NestSdmFlow({
   initialProjectId,
   reauth,
+  onRefresh,
   onDone,
   onClose,
 }: {
   initialProjectId: string;
   reauth: boolean;
+  onRefresh: () => void;
   onDone: () => void;
   onClose: () => void;
 }) {
   const [projectId, setProjectId] = useState(initialProjectId);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
-  const [redirectUri, setRedirectUri] = useState(
-    reauth
-      ? "https://my.home-assistant.io/redirect/oauth"
-      : "https://www.google.com",
-  );
+  const [redirectUri, setRedirectUri] = useState("https://www.google.com");
   const [authorizeUrl, setAuthorizeUrl] = useState<string | null>(null);
   const [codeOrUrl, setCodeOrUrl] = useState("");
   const [devices, setDevices] = useState<NestDiscoveredDevice[]>([]);
@@ -660,12 +723,14 @@ function NestSdmFlow({
       setCodeOrUrl("");
       setAuthorizeUrl(null);
       setDevices(res.devices);
+      onRefresh();
+      const count = res.devices.length;
       toast({
         tone: "ok",
         title: "Google Nest connected",
-        body: `Found ${res.devices.length} thermostat(s) and reloaded.`,
+        body: `Found ${count} ${count === 1 ? "thermostat" : "thermostats"} and reloaded.`,
       });
-      if (res.devices.length === 0) {
+      if (count === 0) {
         onDone();
       }
     },
@@ -679,13 +744,16 @@ function NestSdmFlow({
   });
 
   return (
-    <Card tone="bg" className="p-3.5">
+    <Card tone="bg" className="max-w-2xl p-3.5">
       <div className="mb-3 flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Thermometer className="size-4 text-ink-2" aria-hidden />
-          <div>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <Thermometer
+            className="mt-0.5 size-4 shrink-0 text-ink-2"
+            aria-hidden
+          />
+          <div className="min-w-0">
             <h3 className="text-[13.5px] font-semibold text-ink">
-              {reauth ? "Re-authorize Google Nest" : "Connect Google Nest"}
+              {reauth ? "Reconnect Google Nest" : "Connect Google Nest"}
             </h3>
             <p className="text-[12px] text-ink-3">
               Uses Google Smart Device Management. Keep your Google Cloud OAuth
@@ -696,7 +764,7 @@ function NestSdmFlow({
         </div>
         <Button
           type="button"
-          size="xs"
+          size="icon"
           variant="ghost"
           aria-label="Close"
           onClick={onClose}
@@ -713,10 +781,11 @@ function NestSdmFlow({
         className="grid gap-3"
       >
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Device Access Project ID" htmlFor="nest-project">
+          <Field label="Device Access project ID" htmlFor="nest-project">
             <Input
               id="nest-project"
               required
+              autoFocus={!reauth}
               className="font-mono"
               placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
               value={projectId}
@@ -727,6 +796,7 @@ function NestSdmFlow({
             <Input
               id="nest-redirect"
               required
+              autoFocus={reauth}
               className="font-mono"
               value={redirectUri}
               onChange={(e) => setRedirectUri(e.target.value)}
@@ -735,7 +805,7 @@ function NestSdmFlow({
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field
-            label="Google OAuth Client ID"
+            label="Google OAuth client ID"
             htmlFor="nest-cid"
             hint={reauth ? "Leave blank to keep existing" : undefined}
           >
@@ -747,7 +817,7 @@ function NestSdmFlow({
             />
           </Field>
           <Field
-            label="Google OAuth Client Secret"
+            label="Google OAuth client secret"
             htmlFor="nest-csec"
             hint={reauth ? "Leave blank to keep existing" : undefined}
           >
@@ -768,7 +838,7 @@ function NestSdmFlow({
           >
             {authMutation.isPending
               ? "Preparing…"
-              : "1. Generate Google Sign-In Link"}
+              : "1. Generate Google sign-in link"}
           </Button>
           {authorizeUrl !== null && (
             <a
@@ -777,10 +847,13 @@ function NestSdmFlow({
               rel="noreferrer"
               className={buttonStyles({ variant: "primary", size: "sm" })}
             >
-              Open Google Sign-In
+              Open Google sign-in
               <ExternalLink className="size-3.5" aria-hidden />
             </a>
           )}
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
         </div>
       </form>
 
@@ -800,6 +873,7 @@ function NestSdmFlow({
             <Input
               id="nest-code"
               required
+              autoFocus
               className="font-mono"
               placeholder="https://www.google.com/?code=..."
               value={codeOrUrl}
@@ -818,25 +892,30 @@ function NestSdmFlow({
       )}
 
       {devices.length > 0 && (
-        <div className="mt-3 border-t border-line pt-3">
-          <div className="mb-1.5 flex items-center justify-between">
-            <p className="text-[12px] font-medium text-ink-2">
-              Connected thermostats
+        <div className="mt-3 grid gap-2 border-t border-line pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12.5px] font-medium text-ink">
+              Connected {devices.length}{" "}
+              {devices.length === 1 ? "thermostat" : "thermostats"}
             </p>
-            <Button size="xs" variant="subtle" onClick={onDone}>
-              Done
-            </Button>
-          </div>
-          <ul className="grid gap-1.5">
-            {devices.map((d) => (
-              <li
-                key={d.device_id}
-                className="flex items-center justify-between gap-2 rounded-[5px] border border-line bg-surface px-2.5 py-1.5 text-[12px]"
+            <div className="flex items-center gap-2">
+              <Link
+                to="/system"
+                search={{ tab: "discovery" }}
+                className={buttonStyles({ variant: "primary", size: "xs" })}
               >
-                <span className="min-w-0 truncate font-medium text-ink">
-                  {d.display_name}
-                </span>
-                <CopyButton text={d.device_id} label="Copy ID" />
+                Open Discovery
+                <ArrowRight className="size-3.5" aria-hidden />
+              </Link>
+              <Button size="xs" variant="subtle" onClick={onDone}>
+                Done
+              </Button>
+            </div>
+          </div>
+          <ul className="flex flex-wrap gap-1.5">
+            {devices.map((d) => (
+              <li key={d.device_id}>
+                <Badge>{d.display_name}</Badge>
               </li>
             ))}
           </ul>
@@ -876,7 +955,7 @@ function DeleteSecretButton({
     onError: (err) => {
       toast({
         tone: "fault",
-        title: `Could not delete ${secret.name}`,
+        title: `Couldn't delete ${secret.name}`,
         body: errorMessage(err),
       });
     },
@@ -886,6 +965,7 @@ function DeleteSecretButton({
     <Button
       size="xs"
       variant={armed ? "danger" : "subtle"}
+      aria-live="polite"
       disabled={delMutation.isPending}
       onBlur={() => setArmed(false)}
       onClick={() => {
@@ -903,9 +983,17 @@ function DeleteSecretButton({
 
 function AdvancedSecretsDrawer({
   secrets,
+  isPending,
+  isError,
+  error,
+  onRetry,
   onUpdated,
 }: {
   secrets: SecretRecord[];
+  isPending: boolean;
+  isError: boolean;
+  error: unknown;
+  onRetry: () => void;
   onUpdated: () => void;
 }) {
   const now = useNow(30_000);
@@ -913,6 +1001,7 @@ function AdvancedSecretsDrawer({
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [description, setDescription] = useState("");
+  const valueInputRef = useRef<HTMLInputElement>(null);
 
   const saveMutation = useMutation({
     mutationFn: () =>
@@ -940,133 +1029,161 @@ function AdvancedSecretsDrawer({
     onError: (err) => {
       toast({
         tone: "fault",
-        title: "Could not save credential",
+        title: "Couldn't save credential",
         body: errorMessage(err),
       });
     },
   });
 
+  const countLabel = isPending || isError ? "" : ` (${secrets.length})`;
+
   return (
-    <div className="border-t border-line pt-4">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between text-left text-[12.5px] font-medium text-ink-3 hover:text-ink"
+    <section aria-labelledby="custom-credentials-title">
+      <Collapsible.Root
+        open={open}
+        onOpenChange={setOpen}
+        className="group/secrets"
       >
-        <span className="flex items-center gap-1.5">
-          {open ? (
-            <ChevronDown className="size-3.5" aria-hidden />
-          ) : (
-            <ChevronRight className="size-3.5" aria-hidden />
-          )}
-          Advanced: Custom credentials ({secrets.length})
-        </span>
-        <span className="text-[11.5px] font-normal">
-          Manual keys for Tuya, ESPHome, MQTT, or Home Assistant
-        </span>
-      </button>
+        <Collapsible.Trigger
+          id="custom-credentials-title"
+          className="flex min-h-11 w-full flex-col justify-center gap-0.5 px-3 py-2 text-left hover:bg-subtle/60 sm:flex-row sm:items-center sm:justify-between sm:gap-4 md:px-4"
+        >
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
+            <ChevronRight
+              className="size-3.5 shrink-0 text-ink-3 transition-transform duration-150 group-data-[state=open]/secrets:rotate-90 motion-reduce:transition-none"
+              aria-hidden
+            />
+            Advanced: custom credentials{countLabel}
+          </span>
+          <span className="pl-5 text-[12px] text-ink-3 sm:pl-0">
+            Manual keys for Tuya, ESPHome, MQTT, or Home Assistant
+          </span>
+        </Collapsible.Trigger>
 
-      {open && (
-        <Card tone="bg" className="mt-3 p-3.5">
-          <form
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              saveMutation.mutate();
-            }}
-            className="mb-3 grid gap-3 border-b border-line pb-3"
-          >
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Key name" htmlFor="secret-name">
-                <Input
-                  id="secret-name"
-                  required
-                  className="font-mono"
-                  placeholder="DOMUSD_TUYA_PLUG_KEY"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </Field>
-              <Field label="Value" htmlFor="secret-value">
-                <Input
-                  id="secret-value"
-                  type="password"
-                  required
-                  placeholder="Write-only secret"
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                />
-              </Field>
-              <Field label="Label (optional)" htmlFor="secret-desc">
-                <Input
-                  id="secret-desc"
-                  placeholder="e.g. Bathroom towel warmer key"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </Field>
-            </div>
-            <div>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                disabled={saveMutation.isPending}
-              >
-                {saveMutation.isPending ? "Saving…" : "Save & Reload"}
-              </Button>
-            </div>
-          </form>
-
-          {secrets.length === 0 ? (
-            <p className="text-[12px] text-ink-3">
-              No credentials stored here yet.
-            </p>
-          ) : (
-            <ul className="divide-y divide-line rounded-[5px] border border-line bg-surface">
-              {secrets.map((s) => (
-                <li
-                  key={s.name}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]"
+        <Collapsible.Content className="disclose">
+          <div className="border-t border-line px-3 py-3.5 md:px-4">
+            <div className="grid max-w-2xl gap-3">
+              <Card tone="bg" className="p-3.5">
+                <form
+                  onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    saveMutation.mutate();
+                  }}
+                  className="grid gap-3"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <code className="font-mono font-medium text-ink">
-                        {s.name}
-                      </code>
-                      <span
-                        className="text-[11.5px] text-ink-3"
-                        title={formatTimestamp(s.updated_at)}
-                      >
-                        updated {formatRelative(s.updated_at, now)}
-                      </span>
-                    </div>
-                    {s.description !== "" && (
-                      <p className="text-ink-3">{s.description}</p>
-                    )}
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <Field label="Key name" htmlFor="secret-name">
+                      <Input
+                        id="secret-name"
+                        required
+                        className="font-mono"
+                        placeholder="DOMUSD_TUYA_PLUG_KEY"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Value" htmlFor="secret-value">
+                      <Input
+                        ref={valueInputRef}
+                        id="secret-value"
+                        type="password"
+                        required
+                        placeholder="Write-only secret"
+                        value={value}
+                        onChange={(e) => setValue(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Label (optional)" htmlFor="secret-desc">
+                      <Input
+                        id="secret-desc"
+                        placeholder="e.g. Bathroom towel warmer key"
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                      />
+                    </Field>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div>
                     <Button
-                      size="xs"
-                      variant="subtle"
-                      onClick={() => {
-                        setName(s.name);
-                        setDescription(s.description);
-                      }}
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={saveMutation.isPending}
                     >
-                      Rotate
+                      {saveMutation.isPending ? "Saving…" : "Save & reload"}
                     </Button>
-                    <DeleteSecretButton secret={s} onDeleted={onUpdated} />
                   </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-      )}
-    </div>
+                </form>
+              </Card>
+
+              {isPending && <Loading rows={2} label="Loading credentials" />}
+              {isError && (
+                <ErrorState
+                  error={error}
+                  title="Couldn't load stored credentials"
+                  onRetry={onRetry}
+                />
+              )}
+              {!isPending && !isError && secrets.length === 0 && (
+                <p className="text-[12.5px] text-ink-3">
+                  No credentials stored here yet.
+                </p>
+              )}
+              {!isPending && !isError && secrets.length > 0 && (
+                <ul className="divide-y divide-line rounded-[6px] border border-line bg-surface">
+                  {secrets.map((s) => (
+                    <li
+                      key={s.name}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <code className="font-mono font-medium text-ink">
+                            {s.name}
+                          </code>
+                          <span
+                            className="text-[11.5px] text-ink-3"
+                            title={formatTimestamp(s.updated_at)}
+                          >
+                            updated {formatRelative(s.updated_at, now)}
+                          </span>
+                        </div>
+                        {s.description !== "" && (
+                          <p className="text-ink-3">{s.description}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 pointer-coarse:gap-2">
+                        <Button
+                          size="xs"
+                          variant="subtle"
+                          onClick={() => {
+                            setName(s.name);
+                            setDescription(s.description);
+                            window.requestAnimationFrame(() => {
+                              valueInputRef.current?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "center",
+                              });
+                              valueInputRef.current?.focus();
+                            });
+                          }}
+                        >
+                          Rotate
+                        </Button>
+                        <DeleteSecretButton secret={s} onDeleted={onUpdated} />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </Collapsible.Content>
+      </Collapsible.Root>
+    </section>
   );
 }
 
+/** Paired integrations, interactive setup wizards, and custom credentials. */
 export function IntegrationsPanel() {
   const qc = useQueryClient();
   const me = useQuery(authMeQuery);
@@ -1082,6 +1199,17 @@ export function IntegrationsPanel() {
 
   const [activeFlow, setActiveFlow] = useState<ActiveFlow | null>(null);
   const [justConnected, setJustConnected] = useState(false);
+  const openSeqRef = useRef(0);
+  const flowAnchorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (activeFlow !== null) {
+      flowAnchorRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  }, [activeFlow]);
 
   const refreshAll = () => {
     void qc.invalidateQueries({ queryKey: keys.integrationsStatus });
@@ -1092,7 +1220,21 @@ export function IntegrationsPanel() {
   };
 
   if (me.isPending) {
-    return <Loading label="Checking permissions…" />;
+    return (
+      <Loading rows={3} className="p-3 md:p-4" label="Checking permissions…" />
+    );
+  }
+
+  if (me.isError) {
+    return (
+      <div className="p-3 md:p-4">
+        <ErrorState
+          error={me.error}
+          title="Couldn't check account permissions"
+          onRetry={() => void me.refetch()}
+        />
+      </div>
+    );
   }
 
   if (!isAdmin) {
@@ -1111,7 +1253,7 @@ export function IntegrationsPanel() {
 
   if (status.isError) {
     return (
-      <div className="px-3 py-3 md:px-4">
+      <div className="p-3 md:p-4">
         <ErrorState
           error={status.error}
           title="Couldn't load integrations"
@@ -1121,29 +1263,44 @@ export function IntegrationsPanel() {
     );
   }
 
-  const configured: ConfiguredIntegration[] = status.data?.configured ?? [];
+  const configured: ConfiguredIntegration[] = [
+    ...(status.data?.configured ?? []),
+  ].sort(
+    (a, b) =>
+      statusMeta(a.status).rank - statusMeta(b.status).rank ||
+      a.name.localeCompare(b.name),
+  );
+  const attentionCount = configured.filter(
+    (item) => statusMeta(item.status).attention,
+  ).length;
   const hasNest = configured.some((c) => c.kind === "nest_sdm");
   const hasSmartHq = configured.some((c) => c.kind === "smarthq");
 
+  const nextSeq = () => ++openSeqRef.current;
+
   const openReconnect = (item: ConfiguredIntegration) => {
+    const openSeq = nextSeq();
     if (item.kind === "apple_tv") {
       setActiveFlow({
         kind: "apple_tv",
-        targetId: item.target_id ?? "living_room",
+        targetId: item.target_id ?? "",
         host: item.host ?? "",
         reauth: true,
+        openSeq,
       });
     } else if (item.kind === "nest_sdm") {
       setActiveFlow({
         kind: "nest_sdm",
         projectId: item.project_id ?? "",
         reauth: true,
+        openSeq,
       });
     } else if (item.kind === "smarthq") {
       setActiveFlow({
         kind: "smarthq",
         region: item.region ?? "US",
         reauth: true,
+        openSeq,
       });
     }
   };
@@ -1155,13 +1312,13 @@ export function IntegrationsPanel() {
   };
 
   return (
-    <div className="mx-auto grid max-w-4xl gap-5 px-3 py-4 md:px-4">
+    <>
       {justConnected && (
-        <Card
-          tone="bg"
-          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-3 py-2.5 md:px-4"
         >
-          <p className="text-[12.5px] text-ink-2">
+          <p className="text-[13px] text-ink-2">
             Integration connected. Newly found devices appear in{" "}
             <strong className="font-semibold text-ink">Discovery</strong> so you
             can add them to a room.
@@ -1183,68 +1340,104 @@ export function IntegrationsPanel() {
               Dismiss
             </Button>
           </div>
-        </Card>
+        </div>
       )}
 
       {/* 1. Connected integrations */}
-      <section className="grid gap-2">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-[13px] font-semibold text-ink">Connected</h2>
-            <p className="text-[12px] text-ink-3">
-              Paired devices and linked cloud accounts managed by domusd.
-            </p>
-          </div>
+      <section
+        aria-labelledby="integrations-connected-title"
+        className="border-b border-line"
+      >
+        <div className="flex h-10 items-center justify-between gap-3 px-3 md:px-4">
+          <h2
+            id="integrations-connected-title"
+            className="text-[13px] font-semibold text-ink"
+          >
+            Connected
+          </h2>
+          {status.isSuccess && configured.length > 0 && (
+            <span className="flex items-center gap-1.5 text-[12px] text-ink-2">
+              <Dot tone={attentionCount > 0 ? "warn" : "ok"} size="sm" />
+              {attentionCount > 0
+                ? `${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`
+                : "All connected"}
+            </span>
+          )}
         </div>
 
-        {status.isPending && <Loading label="Loading integrations…" />}
-        {!status.isPending && configured.length === 0 && (
-          <Card tone="bg" className="px-3.5 py-4 text-[12.5px] text-ink-3">
-            No paired integrations yet. Choose one below to get started.
-          </Card>
+        {status.isPending && (
+          <Loading
+            rows={3}
+            className="px-3 pb-3 md:px-4"
+            label="Loading integrations…"
+          />
         )}
-        {!status.isPending && configured.length > 0 && (
-          <ul className="divide-y divide-line overflow-hidden rounded-[6px] border border-line bg-bg">
+        {status.isSuccess && configured.length === 0 && (
+          <div className="px-3 pb-4 md:px-4">
+            <Empty title="No paired integrations yet">
+              Pair an Apple TV or connect a cloud account below to get started.
+            </Empty>
+          </div>
+        )}
+        {status.isSuccess && configured.length > 0 && (
+          <ul className="divide-y divide-line border-t border-line bg-surface">
             {configured.map((item) => {
               const meta = statusMeta(item.status);
-              const needsAttention =
-                item.status === "auth_expired" ||
-                item.status === "degraded" ||
-                item.status === "unreachable";
+              const detail = item.message ?? item.summary;
               return (
                 <li
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+                  className="grid gap-x-4 gap-y-2 px-3 py-2.5 md:grid-cols-[minmax(13rem,17rem)_minmax(0,1fr)_auto] md:items-center md:px-4"
                 >
-                  <div className="flex min-w-0 items-start gap-2.5">
-                    <div className="mt-0.5">
-                      <IntegrationIcon kind={item.kind} />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13.5px] font-medium text-ink">
-                          {item.name}
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-2">
-                          <Dot tone={meta.tone} />
-                          {meta.label}
-                        </span>
-                        {item.read_only && (
-                          <Badge tone="neutral">Read-only</Badge>
-                        )}
-                      </div>
-                      <p className="truncate text-[12px] text-ink-3">
-                        {item.message ?? item.summary}
-                      </p>
-                    </div>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <IntegrationIcon kind={item.kind} />
+                    <span className="min-w-0 truncate text-[13.5px] font-medium text-ink">
+                      {item.name}
+                    </span>
+                    {item.read_only && (
+                      <Badge
+                        tone="steel"
+                        title="Shadow mode: this integration reports state but won't switch devices."
+                      >
+                        Read-only
+                      </Badge>
+                    )}
                   </div>
-                  <Button
-                    size="xs"
-                    variant={needsAttention ? "primary" : "subtle"}
-                    onClick={() => openReconnect(item)}
-                  >
-                    {item.kind === "apple_tv" ? "Re-pair" : "Reconnect"}
-                  </Button>
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[13px]">
+                    <span
+                      className={cx(
+                        "inline-flex shrink-0 items-center gap-1.5",
+                        item.status === "healthy"
+                          ? "text-ink-2"
+                          : "font-medium text-ink",
+                      )}
+                    >
+                      {item.status === "auth_expired" ? (
+                        <KeyRound className="size-3.5 text-fault" aria-hidden />
+                      ) : (
+                        <Dot
+                          tone={meta.tone}
+                          size="sm"
+                          pulse={meta.attention}
+                        />
+                      )}
+                      {meta.label}
+                    </span>
+                    {detail !== "" && (
+                      <span className="min-w-0 text-[12.5px] break-words text-ink-2">
+                        {detail}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center md:justify-end">
+                    <Button
+                      size="xs"
+                      variant={meta.attention ? "primary" : "subtle"}
+                      onClick={() => openReconnect(item)}
+                    >
+                      {item.kind === "apple_tv" ? "Re-pair" : "Reconnect"}
+                    </Button>
+                  </div>
                 </li>
               );
             })}
@@ -1252,149 +1445,188 @@ export function IntegrationsPanel() {
         )}
       </section>
 
-      {/* Active setup / re-auth drawer */}
-      {activeFlow?.kind === "smarthq" && (
-        <SmartHqFlow
-          initialRegion={activeFlow.region}
-          reauth={activeFlow.reauth}
-          onDone={handleDone}
-          onClose={() => setActiveFlow(null)}
-        />
-      )}
-      {activeFlow?.kind === "apple_tv" && (
-        <AppleTvFlow
-          initialTargetId={activeFlow.targetId}
-          initialHost={activeFlow.host}
-          reauth={activeFlow.reauth}
-          onDone={handleDone}
-          onClose={() => setActiveFlow(null)}
-        />
-      )}
-      {activeFlow?.kind === "nest_sdm" && (
-        <NestSdmFlow
-          initialProjectId={activeFlow.projectId}
-          reauth={activeFlow.reauth}
-          onDone={handleDone}
-          onClose={() => setActiveFlow(null)}
-        />
+      {/* Active setup / re-auth wizard */}
+      {activeFlow !== null && (
+        <div
+          ref={flowAnchorRef}
+          className="border-b border-line bg-surface px-3 py-3.5 md:px-4"
+        >
+          {activeFlow.kind === "smarthq" && (
+            <SmartHqFlow
+              key={flowKey(activeFlow)}
+              initialRegion={activeFlow.region}
+              reauth={activeFlow.reauth}
+              onDone={handleDone}
+              onClose={() => setActiveFlow(null)}
+            />
+          )}
+          {activeFlow.kind === "apple_tv" && (
+            <AppleTvFlow
+              key={flowKey(activeFlow)}
+              initialTargetId={activeFlow.targetId}
+              initialHost={activeFlow.host}
+              reauth={activeFlow.reauth}
+              onRefresh={refreshAll}
+              onDone={handleDone}
+              onClose={() => setActiveFlow(null)}
+            />
+          )}
+          {activeFlow.kind === "nest_sdm" && (
+            <NestSdmFlow
+              key={flowKey(activeFlow)}
+              initialProjectId={activeFlow.projectId}
+              reauth={activeFlow.reauth}
+              onRefresh={refreshAll}
+              onDone={handleDone}
+              onClose={() => setActiveFlow(null)}
+            />
+          )}
+        </div>
       )}
 
       {/* 2. Add an integration */}
-      <section className="grid gap-2">
-        <div>
-          <h2 className="text-[13px] font-semibold text-ink">
+      <section
+        aria-labelledby="integrations-add-title"
+        className="border-b border-line"
+      >
+        <div className="flex h-10 items-center justify-between gap-3 px-3 md:px-4">
+          <h2
+            id="integrations-add-title"
+            className="text-[13px] font-semibold text-ink"
+          >
             Add an integration
           </h2>
-          <p className="text-[12px] text-ink-3">
-            Pair a new device or sign into a cloud service. After connecting,
-            adopt discovered devices in Discovery.
-          </p>
+          <Link
+            to="/system"
+            search={{ tab: "discovery" }}
+            className="text-[12px] text-ink-3 hover:text-ink"
+          >
+            Adopt discovered devices in Discovery
+          </Link>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-3">
-          <Card tone="bg" className="flex flex-col justify-between gap-3 p-3">
-            <div className="grid gap-1">
-              <div className="flex items-center gap-2">
-                <Tv className="size-4 text-ink-2" aria-hidden />
-                <span className="text-[13px] font-semibold text-ink">
-                  Apple TV
-                </span>
+        <ul className="divide-y divide-line border-t border-line bg-surface">
+          <li className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 md:px-4">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <Tv className="mt-0.5 size-4 shrink-0 text-ink-2" aria-hidden />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-ink">Apple TV</p>
+                <p className="text-[12.5px] text-ink-3">
+                  Pair an Apple TV on your local network using an on-screen PIN.
+                </p>
               </div>
-              <p className="text-[12px] text-ink-3">
-                Pair an Apple TV on your local network using an on-screen PIN.
-              </p>
             </div>
-            <div>
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={() =>
+                setActiveFlow({
+                  kind: "apple_tv",
+                  targetId: "",
+                  host: "",
+                  reauth: false,
+                  openSeq: nextSeq(),
+                })
+              }
+            >
+              <Plus className="size-3.5" aria-hidden />
+              Pair Apple TV
+            </Button>
+          </li>
+
+          {!hasSmartHq && (
+            <li className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 md:px-4">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <Flame
+                  className="mt-0.5 size-4 shrink-0 text-ink-2"
+                  aria-hidden
+                />
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-ink">
+                    GE Profile / SmartHQ
+                  </p>
+                  <p className="text-[12.5px] text-ink-3">
+                    Connect GE Profile ovens and appliances with your SmartHQ
+                    account.
+                  </p>
+                </div>
+              </div>
               <Button
                 size="xs"
                 variant="subtle"
                 onClick={() =>
                   setActiveFlow({
-                    kind: "apple_tv",
-                    targetId: "",
-                    host: "",
+                    kind: "smarthq",
+                    region: "US",
                     reauth: false,
+                    openSeq: nextSeq(),
                   })
                 }
               >
                 <Plus className="size-3.5" aria-hidden />
-                Pair Apple TV
+                Connect
               </Button>
-            </div>
-          </Card>
-
-          {!hasSmartHq && (
-            <Card tone="bg" className="flex flex-col justify-between gap-3 p-3">
-              <div className="grid gap-1">
-                <div className="flex items-center gap-2">
-                  <Flame className="size-4 text-ink-2" aria-hidden />
-                  <span className="text-[13px] font-semibold text-ink">
-                    GE Profile / SmartHQ
-                  </span>
-                </div>
-                <p className="text-[12px] text-ink-3">
-                  Connect GE Profile ovens and appliances with your SmartHQ
-                  account.
-                </p>
-              </div>
-              <div>
-                <Button
-                  size="xs"
-                  variant="subtle"
-                  onClick={() =>
-                    setActiveFlow({
-                      kind: "smarthq",
-                      region: "US",
-                      reauth: false,
-                    })
-                  }
-                >
-                  <Plus className="size-3.5" aria-hidden />
-                  Connect
-                </Button>
-              </div>
-            </Card>
+            </li>
           )}
 
           {!hasNest && (
-            <Card tone="bg" className="flex flex-col justify-between gap-3 p-3">
-              <div className="grid gap-1">
-                <div className="flex items-center gap-2">
-                  <Thermometer className="size-4 text-ink-2" aria-hidden />
-                  <span className="text-[13px] font-semibold text-ink">
+            <li className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 md:px-4">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <Thermometer
+                  className="mt-0.5 size-4 shrink-0 text-ink-2"
+                  aria-hidden
+                />
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-ink">
                     Google Nest
-                  </span>
+                  </p>
+                  <p className="text-[12.5px] text-ink-3">
+                    Connect Nest thermostats via Google Smart Device Management.
+                  </p>
                 </div>
-                <p className="text-[12px] text-ink-3">
-                  Connect Nest thermostats via Google Smart Device Management.
-                </p>
               </div>
-              <div>
-                <Button
-                  size="xs"
-                  variant="subtle"
-                  onClick={() =>
-                    setActiveFlow({
-                      kind: "nest_sdm",
-                      projectId: "",
-                      reauth: false,
-                    })
-                  }
-                >
-                  <Plus className="size-3.5" aria-hidden />
-                  Connect
-                </Button>
-              </div>
-            </Card>
+              <Button
+                size="xs"
+                variant="subtle"
+                onClick={() =>
+                  setActiveFlow({
+                    kind: "nest_sdm",
+                    projectId: "",
+                    reauth: false,
+                    openSeq: nextSeq(),
+                  })
+                }
+              >
+                <Plus className="size-3.5" aria-hidden />
+                Connect
+              </Button>
+            </li>
           )}
-        </div>
+        </ul>
+
+        <p className="border-t border-line px-3 py-2 text-[12px] text-ink-3 md:px-4">
+          Local LAN bridges like LIFX, Sonos, Lutron Caséta, Tuya, ESPHome, and
+          Home Assistant are configured in{" "}
+          <Link
+            to="/config"
+            search={{ file: "domusd.toml" }}
+            className="font-mono text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink"
+          >
+            domusd.toml
+          </Link>
+          .
+        </p>
       </section>
 
       {/* 3. Collapsible advanced credential vault */}
       <AdvancedSecretsDrawer
         secrets={secrets.data?.secrets ?? []}
+        isPending={secrets.isPending}
+        isError={secrets.isError}
+        error={secrets.error}
+        onRetry={() => void secrets.refetch()}
         onUpdated={refreshAll}
       />
-    </div>
+    </>
   );
 }

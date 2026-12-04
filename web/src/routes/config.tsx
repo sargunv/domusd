@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import {
   AlignLeft,
+  ChevronDown,
   CircleAlert,
   FileCode2,
   FileText,
@@ -335,7 +336,7 @@ function Editor({
           )}
         </div>
         {readOnly === null && (
-          <div className="flex w-full items-center gap-1.5 sm:w-auto">
+          <div className="flex w-full items-center gap-1.5 sm:w-auto pointer-coarse:gap-2.5">
             <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
               <label>
                 <span className="sr-only">Commit message</span>
@@ -345,7 +346,7 @@ function Editor({
                   value={message}
                   onChange={(event) => setMessage(event.target.value)}
                   placeholder={`chore(config): edit ${baseName(path)}`}
-                  className={cx(agentEnabled && "pr-8")}
+                  className={cx(agentEnabled && "pr-8 pointer-coarse:pr-10")}
                 />
               </label>
               {agentEnabled && (
@@ -359,7 +360,7 @@ function Editor({
                       ? "Generate a commit message from this diff"
                       : "Edit the file to generate a commit message"
                   }
-                  className="absolute inset-y-0 right-0.5 my-auto flex size-6 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-accent disabled:pointer-events-none disabled:opacity-40 pointer-coarse:size-9"
+                  className="absolute inset-y-0 right-0.5 my-auto flex size-6 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-accent disabled:pointer-events-none disabled:opacity-40 pointer-coarse:size-8"
                 >
                   <Sparkles
                     className={cx(
@@ -472,6 +473,7 @@ function FilesTab({
 }) {
   const navigate = route.useNavigate();
   const files = useQuery(configFilesQuery);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const list = files.data?.files ?? [];
   const selected =
     file !== undefined && list.some((item) => item.path === file)
@@ -479,11 +481,11 @@ function FilesTab({
       : defaultConfigFile(list);
 
   if (files.isPending) {
-    return <Loading rows={6} className="p-4" label="Loading files" />;
+    return <Loading rows={6} className="p-3 md:p-4" label="Loading files" />;
   }
   if (files.isError) {
     return (
-      <div className="p-4">
+      <div className="p-3 md:p-4">
         <ErrorState
           error={files.error}
           title="Couldn't list config files"
@@ -494,24 +496,63 @@ function FilesTab({
   }
   if (list.length === 0 || selected === undefined) {
     return (
-      <Empty title="No config files" className="px-4">
+      <Empty title="No config files" className="px-3 md:px-4">
         domusd found no declarative files in its config directory.
       </Empty>
     );
   }
+  const dirtySet = new Set(Object.keys(drafts));
+  const selectedStar = selected.endsWith(".star");
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
-      <aside className="max-h-52 shrink-0 overflow-y-auto border-b border-line bg-surface lg:max-h-none lg:border-r lg:border-b-0">
+      <div className="shrink-0 border-b border-line bg-surface lg:hidden">
+        <button
+          type="button"
+          aria-expanded={pickerOpen}
+          aria-controls="config-file-tree"
+          onClick={() => setPickerOpen((open) => !open)}
+          className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-subtle/60"
+        >
+          {selectedStar ? (
+            <FileCode2 className="size-3.5 shrink-0 text-ink-3" />
+          ) : (
+            <FileText className="size-3.5 shrink-0 text-ink-3" />
+          )}
+          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] font-medium text-ink">
+            {selected}
+          </span>
+          {dirtySet.has(selected) && (
+            <Dot tone="lit" size="sm" label="Unsaved changes" />
+          )}
+          <span className="shrink-0 text-[11.5px] text-ink-3 tabular-nums">
+            {list.length} {list.length === 1 ? "file" : "files"}
+          </span>
+          <ChevronDown
+            className={cx(
+              "size-4 shrink-0 text-ink-3 transition-transform duration-150",
+              pickerOpen && "rotate-180",
+            )}
+          />
+        </button>
+      </div>
+      <aside
+        id="config-file-tree"
+        className={cx(
+          "shrink-0 overflow-y-auto border-b border-line bg-surface lg:block lg:max-h-none lg:border-r lg:border-b-0",
+          pickerOpen ? "max-h-64" : "hidden",
+        )}
+      >
         <FileTree
           files={list}
           selected={selected}
-          dirty={new Set(Object.keys(drafts))}
-          onPick={(path) =>
+          dirty={dirtySet}
+          onPick={(path) => {
+            setPickerOpen(false);
             void navigate({
               search: (prev) => ({ ...prev, file: path }),
               replace: true,
-            })
-          }
+            });
+          }}
         />
       </aside>
       <Editor

@@ -16,9 +16,9 @@ const VARIANTS = {
 
 const SIZES = {
   xs: "touch-hit h-6 gap-1 px-2 text-xs pointer-coarse:h-8 pointer-coarse:px-2.5",
-  sm: "touch-hit h-7 gap-1.5 px-2.5 text-[13px] pointer-coarse:h-8 pointer-coarse:px-3",
+  sm: "touch-hit h-7 gap-1.5 px-2.5 text-[13px] pointer-coarse:h-9 pointer-coarse:px-3",
   md: "touch-hit h-8 gap-2 px-3 text-sm pointer-coarse:h-9",
-  icon: "touch-hit size-7 justify-center",
+  icon: "touch-hit size-7 justify-center pointer-coarse:size-9",
 } as const;
 
 export type ButtonVariant = keyof typeof VARIANTS;
