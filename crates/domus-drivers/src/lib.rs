@@ -9,7 +9,9 @@
 //! - **Lutron Caseta LEAP** mTLS client & protocol framing (port 8081).
 //! - **Sonos** local UPnP/SOAP LAN client (port 1400).
 //! - **Tuya** local LAN encrypted DPS client (TCP port 6668, v3.3 / v3.4 / v3.5).
+//! - **Apple TV** local LAN Companion Link + AirPlay 2/MRP client (`atv`).
 
+pub mod apple_tv;
 pub mod dispatcher;
 pub mod esphome;
 pub mod esphome_api;
@@ -19,6 +21,8 @@ pub mod tuya;
 pub mod webos;
 pub mod zigbee2mqtt;
 
+pub use apple_tv::{AppleTvCommandHandle, AppleTvDeviceTarget, spawn_apple_tv_driver};
+pub use atv::HapCredentials as AppleTvCredentials;
 pub use dispatcher::{DispatchOutcome, DriverDispatcher};
 pub use esphome::{
     EspHomeDeviceTarget, esphome_press_button, esphome_set_climate, esphome_set_switch,

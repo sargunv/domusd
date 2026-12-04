@@ -306,6 +306,10 @@ fn toml_completions(
                     "Local Tuya LAN target (array `[[bridges.tuya]]`)",
                 ),
                 (
+                    "bridges.apple_tv",
+                    "Native Apple TV LAN target (array `[[bridges.apple_tv]]`)",
+                ),
+                (
                     "media_presets",
                     "Friendly `content_id` -> audio stream URI mappings",
                 ),

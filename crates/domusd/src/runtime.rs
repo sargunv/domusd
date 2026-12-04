@@ -14,12 +14,12 @@ use domus_core::{
     KernelEvent, KernelState, LeasePriority, TraceSpan, TraitKind, TraitValue, ValueQuality,
 };
 use domus_drivers::{
-    AwairDeviceTarget, DispatchOutcome, DriverDispatcher, DriverEvent, EspHomeDeviceTarget,
-    EspHomeNativeTarget, LutronLeapOptions, SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref,
-    WebOsDeviceTarget, Zigbee2MqttOptions, parse_tuya_local_key, spawn_awair_pollers,
-    spawn_esphome_drivers, spawn_esphome_native_driver, spawn_lifx_poller,
-    spawn_lutron_leap_driver, spawn_sonos_drivers, spawn_tuya_driver, spawn_webos_drivers,
-    spawn_zigbee2mqtt_driver,
+    AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DispatchOutcome, DriverDispatcher,
+    DriverEvent, EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, SonosDeviceTarget,
+    TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions, parse_tuya_local_key,
+    spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers, spawn_esphome_native_driver,
+    spawn_lifx_poller, spawn_lutron_leap_driver, spawn_sonos_drivers, spawn_tuya_driver,
+    spawn_webos_drivers, spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -484,6 +484,69 @@ impl KernelRuntime {
                 handles.push(task);
                 self.dispatcher
                     .register_tuya(t.id.clone(), t.read_only, handle)
+                    .await;
+            }
+        }
+        if !config.bridges.apple_tv.is_empty() {
+            let load_creds = |label: &str,
+                              target_id: &str,
+                              file: Option<&str>,
+                              env_var: Option<&str>|
+             -> Option<AppleTvCredentials> {
+                let raw = file
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .or_else(|| env_var.and_then(|v| std::env::var(v).ok()))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())?;
+                match AppleTvCredentials::parse(&raw) {
+                    Ok(c) => Some(c),
+                    Err(err) => {
+                        warn!(
+                            target = %target_id,
+                            protocol = label,
+                            error = %err,
+                            "invalid Apple TV HAP credentials; ignoring protocol"
+                        );
+                        None
+                    }
+                }
+            };
+            for t in &config.bridges.apple_tv {
+                let companion_credentials = load_creds(
+                    "companion",
+                    &t.id,
+                    t.companion_credentials_file.as_deref(),
+                    t.companion_credentials_env.as_deref(),
+                );
+                let airplay_credentials = load_creds(
+                    "airplay",
+                    &t.id,
+                    t.airplay_credentials_file.as_deref(),
+                    t.airplay_credentials_env.as_deref(),
+                );
+                if companion_credentials.is_none() && airplay_credentials.is_none() {
+                    warn!(
+                        target = %t.id,
+                        "apple_tv target has neither companion nor airplay credentials configured; skipping"
+                    );
+                    continue;
+                }
+                let (task, handle) = spawn_apple_tv_driver(
+                    AppleTvDeviceTarget {
+                        id: t.id.clone(),
+                        host: t.host.clone(),
+                        companion_port: t.companion_port,
+                        airplay_port: t.airplay_port,
+                        companion_credentials,
+                        airplay_credentials,
+                        client_name: t.client_name.clone(),
+                        poll_interval_secs: t.poll_interval_secs,
+                    },
+                    dtx.clone(),
+                );
+                handles.push(task);
+                self.dispatcher
+                    .register_apple_tv(t.id.clone(), t.read_only, handle)
                     .await;
             }
         }

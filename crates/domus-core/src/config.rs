@@ -229,6 +229,47 @@ pub struct TuyaTargetConfig {
     pub read_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AppleTvTargetConfig {
+    pub id: String,
+    pub host: String,
+    /// Optional fixed Companion Link TCP port. When omitted, `domusd` resolves
+    /// the ephemeral `_companion-link._tcp` port via mDNS on each connect.
+    #[serde(default)]
+    pub companion_port: Option<u16>,
+    /// AirPlay 2 TCP port (default `7000`).
+    #[serde(default = "default_airplay_port")]
+    pub airplay_port: u16,
+    /// Environment variable holding Companion Link HAP credentials (`ltpk:ltsk:atv_id:client_id`).
+    #[serde(default)]
+    pub companion_credentials_env: Option<String>,
+    /// Optional path to a file containing Companion Link HAP credentials.
+    #[serde(default)]
+    pub companion_credentials_file: Option<String>,
+    /// Environment variable holding AirPlay 2 HAP credentials (`ltpk:ltsk:atv_id:client_id`).
+    #[serde(default)]
+    pub airplay_credentials_env: Option<String>,
+    /// Optional path to a file containing AirPlay 2 HAP credentials.
+    #[serde(default)]
+    pub airplay_credentials_file: Option<String>,
+    /// Client display name announced to Apple TV (default `"domusd"`).
+    #[serde(default = "default_atv_client_name")]
+    pub client_name: String,
+    /// Periodic Companion power-state refresh interval in seconds (default `30`).
+    #[serde(default = "default_poll_secs")]
+    pub poll_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+}
+
+fn default_airplay_port() -> u16 {
+    7000
+}
+
+fn default_atv_client_name() -> String {
+    "domusd".to_string()
+}
+
 fn default_tuya_port() -> u16 {
     6668
 }
@@ -277,6 +318,8 @@ pub struct BridgesConfig {
     pub sonos: Vec<SonosTargetConfig>,
     #[serde(default)]
     pub tuya: Vec<TuyaTargetConfig>,
+    #[serde(default)]
+    pub apple_tv: Vec<AppleTvTargetConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -722,6 +765,14 @@ impl DomusConfig {
                     .find(|t| t.id == target_id)
                     .is_none_or(|t| t.read_only)
             }
+            "apple_tv" => {
+                let target_id = device.split_once(':').map_or(device, |(id, _)| id);
+                self.bridges
+                    .apple_tv
+                    .iter()
+                    .find(|t| t.id == target_id)
+                    .is_none_or(|t| t.read_only)
+            }
             _ => true,
         }
     }
@@ -754,6 +805,12 @@ impl DomusConfig {
                 "tuya" => self
                     .bridges
                     .tuya
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|t| t.read_only),
+                "apple_tv" => self
+                    .bridges
+                    .apple_tv
                     .iter()
                     .find(|t| t.id == id)
                     .is_some_and(|t| t.read_only),

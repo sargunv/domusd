@@ -7,9 +7,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use atv::MrpCommand;
 use domus_core::{MediaPlaybackState, TraitValue};
 use tokio::sync::{Notify, RwLock};
 
+use crate::apple_tv::AppleTvCommandHandle;
 use crate::esphome::{esphome_press_button, esphome_set_climate, esphome_set_switch};
 use crate::esphome_api::EspHomeNativeHandle;
 use crate::leap::{LeapCommandHandle, parse_zone_id};
@@ -46,6 +48,7 @@ struct DispatcherState {
     esphome_native_targets: HashMap<String, (bool, EspHomeNativeHandle)>,
     webos_targets: HashMap<String, (bool, WebOsCommandHandle)>,
     tuya_targets: HashMap<String, (bool, TuyaCommandHandle)>,
+    apple_tv_targets: HashMap<String, (bool, AppleTvCommandHandle)>,
 }
 
 #[derive(Clone, Default)]
@@ -126,6 +129,16 @@ impl DriverDispatcher {
     pub async fn register_webos(&self, id: String, read_only: bool, handle: WebOsCommandHandle) {
         let mut st = self.state.write().await;
         st.webos_targets.insert(id, (read_only, handle));
+    }
+
+    pub async fn register_apple_tv(
+        &self,
+        id: String,
+        read_only: bool,
+        handle: AppleTvCommandHandle,
+    ) {
+        let mut st = self.state.write().await;
+        st.apple_tv_targets.insert(id, (read_only, handle));
     }
 
     pub async fn register_tuya(&self, id: String, read_only: bool, handle: TuyaCommandHandle) {
@@ -451,6 +464,64 @@ impl DriverDispatcher {
                         Ok(DispatchOutcome::Executed)
                     }
                     _ => anyhow::bail!("tuya driver cannot actuate {desired:?}"),
+                }
+            }
+            "apple_tv" => {
+                let (target_id, default_action) = external_device
+                    .split_once(':')
+                    .map_or((external_device, None), |(id, act)| (id, Some(act)));
+                let target = {
+                    let st = self.state.read().await;
+                    st.apple_tv_targets.get(target_id).cloned()
+                };
+                let Some((read_only, handle)) = target else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                match desired {
+                    TraitValue::MediaPlayer {
+                        state, content_id, ..
+                    } => {
+                        if let Some(app_id) = content_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            handle.launch_app(app_id).await?;
+                            return Ok(DispatchOutcome::Executed);
+                        }
+                        match state {
+                            MediaPlaybackState::Off => handle.sleep().await?,
+                            MediaPlaybackState::Playing => {
+                                handle.wake().await?;
+                                let _ = handle.send_playback(MrpCommand::Play).await;
+                            }
+                            MediaPlaybackState::Paused => {
+                                handle.send_playback(MrpCommand::Pause).await?;
+                            }
+                            MediaPlaybackState::Idle => {
+                                handle.send_playback(MrpCommand::Stop).await?;
+                            }
+                            MediaPlaybackState::Buffering | MediaPlaybackState::Unknown => {}
+                        }
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    TraitValue::Switchable { on } => {
+                        if *on {
+                            handle.wake().await?;
+                        } else {
+                            handle.sleep().await?;
+                        }
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    TraitValue::TriggerOnly { action } => {
+                        let act = action.as_deref().or(default_action).unwrap_or("select");
+                        handle.trigger_action(act).await?;
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    _ => anyhow::bail!("apple_tv driver cannot actuate {desired:?}"),
                 }
             }
             _ => Ok(DispatchOutcome::DryRun),

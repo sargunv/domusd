@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+atv.workspace = true
 chrono.workspace = true
 clap.workspace = true
 domus-core.workspace = true

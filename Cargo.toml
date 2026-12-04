@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/atv",
   "crates/domus-core",
   "crates/domus-store",
   "crates/domus-starlark",
@@ -29,15 +30,22 @@ aes-gcm = "0.11.1"
 anyhow = "1.0"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
 chrono = { version = "0.4.45", features = ["serde"] }
 cipher = "0.5.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+curve25519-dalek = "5.1.0"
+ed25519-dalek = "3.0.0"
 embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }
 futures-util = "0.3.34"
+hex = "0.4.3"
+hkdf = "0.13.0"
 hmac = "0.13.0"
 metrics = "0.25"
 metrics-exporter-prometheus = "0.19.0"
+num-bigint = "0.4.8"
 openidconnect = "4.1.0"
+plist = "1.8"
 rand = "0.10.4"
 reqwest = { version = "0.13.5", default-features = false, features = [
   "json",
@@ -62,6 +70,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11.3"
 snow = "0.10.3"
+socket2 = { version = "0.6.5", features = ["all"] }
 solar-positioning = "0.8.0"
 sqlx = { version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
@@ -89,6 +98,7 @@ tracing-subscriber = { version = "0.3", features = [
 ] }
 uuid = { version = "1.17", features = ["v4", "v7", "serde"] }
 
+atv = { path = "crates/atv" }
 domus-core = { path = "crates/domus-core" }
 domus-store = { path = "crates/domus-store" }
 domus-starlark = { path = "crates/domus-starlark" }

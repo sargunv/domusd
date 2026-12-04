@@ -91,6 +91,29 @@ enum Command {
     },
     /// Trigger hot-reload of the running daemon's config directory.
     Reload,
+    /// Discover Apple TVs on the local network via mDNS (`_companion-link._tcp` & `_airplay._tcp`).
+    AtvDiscover {
+        /// Discovery window in seconds.
+        #[arg(long, default_value_t = 3)]
+        timeout_secs: u64,
+    },
+    /// Interactively pair with an Apple TV (Companion Link and/or AirPlay 2) and print credentials.
+    AtvPair {
+        /// Apple TV IPv4 address or hostname.
+        host: String,
+        /// Protocol to pair: `companion`, `airplay`, or `both`.
+        #[arg(long, default_value = "both")]
+        protocol: String,
+        /// Optional explicit Companion Link port (resolved via mDNS if omitted).
+        #[arg(long)]
+        companion_port: Option<u16>,
+        /// AirPlay 2 port (default 7000).
+        #[arg(long, default_value_t = 7000)]
+        airplay_port: u16,
+        /// Display name shown on the Apple TV during pairing.
+        #[arg(long, default_value = "domusd")]
+        name: String,
+    },
 }
 
 #[tokio::main]
@@ -233,7 +256,69 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&v)?);
             Ok(())
         }
+        Command::AtvDiscover { timeout_secs } => {
+            let found = atv::discover(std::time::Duration::from_secs(timeout_secs.max(1))).await?;
+            println!("{}", serde_json::to_string_pretty(&found)?);
+            Ok(())
+        }
+        Command::AtvPair {
+            host,
+            protocol,
+            companion_port,
+            airplay_port,
+            name,
+        } => {
+            let proto = protocol.trim().to_ascii_lowercase();
+            let do_companion = matches!(proto.as_str(), "companion" | "both");
+            let do_airplay = matches!(proto.as_str(), "airplay" | "both");
+            if !do_companion && !do_airplay {
+                anyhow::bail!("--protocol must be 'companion', 'airplay', or 'both'");
+            }
+            if do_companion {
+                let port = match companion_port {
+                    Some(p) => p,
+                    None => {
+                        let ip: std::net::IpAddr = host.parse().with_context(|| {
+                            format!("pass an IPv4 address or --companion-port (got '{host}')")
+                        })?;
+                        atv::resolve_companion_port(ip, std::time::Duration::from_secs(3))
+                            .await?
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "could not discover _companion-link._tcp port for {host}; pass --companion-port"
+                                )
+                            })?
+                    }
+                };
+                println!("Starting Companion Link pairing with {host}:{port}...");
+                let pairing = atv::CompanionPairing::start(&host, port).await?;
+                let pin = prompt_pin("Enter the 4-digit Companion PIN shown on your Apple TV: ")?;
+                let creds = pairing.finish(&pin, &name).await?;
+                println!("COMPANION_CREDENTIALS={}", creds.to_credential_string());
+            }
+            if do_airplay {
+                println!("Starting AirPlay 2 pairing with {host}:{airplay_port}...");
+                let pairing = atv::AirPlayPairing::start(&host, airplay_port).await?;
+                let pin = prompt_pin("Enter the 4-digit AirPlay PIN shown on your Apple TV: ")?;
+                let creds = pairing.finish(&pin, Some(&name)).await?;
+                println!("AIRPLAY_CREDENTIALS={}", creds.to_credential_string());
+            }
+            Ok(())
+        }
     }
+}
+
+fn prompt_pin(prompt: &str) -> Result<String> {
+    use std::io::{self, Write};
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let trimmed = line.trim().to_string();
+    if trimmed.is_empty() {
+        anyhow::bail!("empty PIN");
+    }
+    Ok(trimmed)
 }
 
 fn client_req(

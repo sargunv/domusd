@@ -11,6 +11,7 @@ workspace = true
 aes.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
+atv.workspace = true
 base64.workspace = true
 chrono.workspace = true
 cipher.workspace = true
