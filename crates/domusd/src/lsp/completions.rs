@@ -314,6 +314,10 @@ fn toml_completions(
                     "Google Smart Device Management (SDM) Nest thermostat bridge",
                 ),
                 (
+                    "bridges.smarthq",
+                    "GE Profile / SmartHQ cloud WebSocket & ERD bridge",
+                ),
+                (
                     "media_presets",
                     "Friendly `content_id` -> audio stream URI mappings",
                 ),

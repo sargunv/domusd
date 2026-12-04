@@ -16,11 +16,11 @@ use domus_core::{
 use domus_drivers::{
     AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DispatchOutcome, DriverDispatcher,
     DriverEvent, EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, NestSdmOptions,
-    SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions,
-    parse_tuya_local_key, spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers,
-    spawn_esphome_native_driver, spawn_lifx_poller, spawn_lutron_leap_driver,
-    spawn_nest_sdm_driver, spawn_sonos_drivers, spawn_tuya_driver, spawn_webos_drivers,
-    spawn_zigbee2mqtt_driver,
+    SmartHqOptions, SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget,
+    Zigbee2MqttOptions, parse_tuya_local_key, spawn_apple_tv_driver, spawn_awair_pollers,
+    spawn_esphome_drivers, spawn_esphome_native_driver, spawn_lifx_poller,
+    spawn_lutron_leap_driver, spawn_nest_sdm_driver, spawn_smarthq_driver, spawn_sonos_drivers,
+    spawn_tuya_driver, spawn_webos_drivers, spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -596,6 +596,35 @@ impl KernelRuntime {
                         "nest_sdm bridge missing client_id, client_secret, or refresh_token; skipping"
                     );
                 }
+            }
+        }
+        if let Some(shq) = &config.bridges.smarthq {
+            let refresh_token = shq
+                .refresh_token_file
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .or_else(|| {
+                    shq.refresh_token_env
+                        .as_deref()
+                        .and_then(|v| std::env::var(v).ok())
+                })
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Some(refresh_token) = refresh_token {
+                let (task, handle) = spawn_smarthq_driver(
+                    SmartHqOptions {
+                        region: shq.region.clone(),
+                        refresh_token,
+                        refresh_token_file: shq.refresh_token_file.as_deref().map(PathBuf::from),
+                    },
+                    dtx.clone(),
+                );
+                handles.push(task);
+                self.dispatcher
+                    .register_smarthq(shq.read_only, handle)
+                    .await;
+            } else {
+                warn!("smarthq bridge missing refresh_token_env or refresh_token_file; skipping");
             }
         }
         drop(dtx);

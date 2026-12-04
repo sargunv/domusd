@@ -16,6 +16,7 @@ use crate::esphome::{esphome_press_button, esphome_set_climate, esphome_set_swit
 use crate::esphome_api::EspHomeNativeHandle;
 use crate::leap::{LeapCommandHandle, parse_zone_id};
 use crate::nest_sdm::NestSdmCommandHandle;
+use crate::smarthq::SmartHqCommandHandle;
 use crate::sonos::{
     SonosMediaCommand, SonosUuidMap, sonos_apply_media_player, sonos_transport_action,
 };
@@ -52,6 +53,8 @@ struct DispatcherState {
     apple_tv_targets: HashMap<String, (bool, AppleTvCommandHandle)>,
     nest_sdm_read_only: bool,
     nest_sdm: Option<NestSdmCommandHandle>,
+    smarthq_read_only: bool,
+    smarthq: Option<SmartHqCommandHandle>,
 }
 
 #[derive(Clone, Default)]
@@ -148,6 +151,12 @@ impl DriverDispatcher {
         let mut st = self.state.write().await;
         st.nest_sdm_read_only = read_only;
         st.nest_sdm = Some(handle);
+    }
+
+    pub async fn register_smarthq(&self, read_only: bool, handle: SmartHqCommandHandle) {
+        let mut st = self.state.write().await;
+        st.smarthq_read_only = read_only;
+        st.smarthq = Some(handle);
     }
 
     pub async fn register_tuya(&self, id: String, read_only: bool, handle: TuyaCommandHandle) {
@@ -556,6 +565,35 @@ impl DriverDispatcher {
                     .set_climate(external_device, mode, *target_temp_c)
                     .await?;
                 Ok(DispatchOutcome::Executed)
+            }
+            "smarthq" => {
+                let (read_only, handle) = {
+                    let st = self.state.read().await;
+                    (st.smarthq_read_only, st.smarthq.clone())
+                };
+                if read_only {
+                    return Ok(DispatchOutcome::DryRun);
+                }
+                let Some(handle) = handle else {
+                    return Ok(DispatchOutcome::DryRun);
+                };
+                match desired {
+                    TraitValue::Climate {
+                        mode,
+                        target_temp_c,
+                        ..
+                    } => {
+                        handle
+                            .set_oven_climate(external_device, mode, *target_temp_c)
+                            .await?;
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    TraitValue::Switchable { on } => {
+                        handle.set_oven_light(external_device, *on).await?;
+                        Ok(DispatchOutcome::Executed)
+                    }
+                    _ => anyhow::bail!("smarthq driver cannot actuate {desired:?}"),
+                }
             }
             _ => Ok(DispatchOutcome::DryRun),
         }

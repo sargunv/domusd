@@ -132,6 +132,15 @@ enum Command {
         #[arg(long)]
         code: Option<String>,
     },
+    /// Authenticate with GE SmartHQ (supports MFA) and print a durable refresh token.
+    SmarthqAuth {
+        /// SmartHQ account email address (prompts if omitted).
+        #[arg(long)]
+        email: Option<String>,
+        /// SmartHQ account region (`US` or `EU`).
+        #[arg(long, default_value = "US")]
+        region: String,
+    },
 }
 
 #[tokio::main]
@@ -370,6 +379,33 @@ async fn main() -> Result<()> {
             println!("DOMUSD_NEST_CLIENT_ID={client_id}");
             println!("DOMUSD_NEST_CLIENT_SECRET={client_secret}");
             println!("DOMUSD_NEST_REFRESH_TOKEN={refresh_token}");
+            Ok(())
+        }
+        Command::SmarthqAuth { email, region } => {
+            let username = match email {
+                Some(e) => e,
+                None => prompt_pin("SmartHQ email: ")?,
+            };
+            let password = prompt_pin("SmartHQ password: ")?;
+            let token =
+                match domus_drivers::smarthq_login_start(&username, &password, &region).await? {
+                    domus_drivers::SmartHqLoginOutcome::Authenticated(tok) => tok,
+                    domus_drivers::SmartHqLoginOutcome::MfaRequired {
+                        mut session,
+                        methods,
+                    } => {
+                        let method = methods.first().map(String::as_str).unwrap_or("email");
+                        println!("MFA required — sending verification code via '{method}'...");
+                        session.send_code(method).await?;
+                        let code = prompt_pin("Enter the SmartHQ MFA verification code: ")?;
+                        session.submit_code(&code).await?
+                    }
+                };
+            let rt = token.refresh_token.ok_or_else(|| {
+                anyhow::anyhow!("SmartHQ did not return a refresh_token in OAuth response")
+            })?;
+            println!("\nAdd to domusd.env:");
+            println!("DOMUSD_SMARTHQ_REFRESH_TOKEN={rt}");
             Ok(())
         }
     }

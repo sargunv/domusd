@@ -285,6 +285,23 @@ pub struct NestSdmBridgeConfig {
     pub read_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SmartHqBridgeConfig {
+    /// SmartHQ account region: `"US"` (default) or `"EU"`.
+    #[serde(default = "default_smarthq_region")]
+    pub region: String,
+    #[serde(default)]
+    pub refresh_token_env: Option<String>,
+    #[serde(default)]
+    pub refresh_token_file: Option<String>,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+}
+
+fn default_smarthq_region() -> String {
+    "US".to_string()
+}
+
 fn default_nest_poll_secs() -> u64 {
     60
 }
@@ -348,6 +365,7 @@ pub struct BridgesConfig {
     #[serde(default)]
     pub apple_tv: Vec<AppleTvTargetConfig>,
     pub nest_sdm: Option<NestSdmBridgeConfig>,
+    pub smarthq: Option<SmartHqBridgeConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -802,6 +820,7 @@ impl DomusConfig {
                     .is_none_or(|t| t.read_only)
             }
             "nest_sdm" => self.bridges.nest_sdm.as_ref().is_none_or(|b| b.read_only),
+            "smarthq" => self.bridges.smarthq.as_ref().is_none_or(|b| b.read_only),
             _ => true,
         }
     }
@@ -864,6 +883,7 @@ impl DomusConfig {
                     .as_ref()
                     .is_some_and(|b| b.read_only),
                 "nest_sdm" => self.bridges.nest_sdm.as_ref().is_some_and(|b| b.read_only),
+                "smarthq" => self.bridges.smarthq.as_ref().is_some_and(|b| b.read_only),
                 _ => false,
             }
         }
