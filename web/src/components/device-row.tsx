@@ -299,12 +299,25 @@ export function DeviceRow({
           {name}
         </DeviceLink>
         <ConflictPill text={conflict} />
+        {showDimmable && (
+          <div className="relative hidden w-20 shrink-0 pointer-fine:block sm:w-24">
+            <BrightnessSlider
+              entity={entity}
+              label={name}
+              showValue={false}
+              onDraftChange={setDraftBrightness}
+            />
+          </div>
+        )}
         <Readout
           entity={entity}
           text={text}
           empty={noDrivers ? "—" : "No reading"}
           lit={lit}
-          className="shrink justify-end text-right text-[12.5px]"
+          className={cx(
+            "shrink justify-end text-right text-[12.5px]",
+            showDimmable && "min-w-9",
+          )}
         />
         {switchable && quality !== "unavailable" && (
           <span className="relative flex">
@@ -317,28 +330,16 @@ export function DeviceRow({
           </span>
         )}
       </div>
-      {showDimmable && (
-        <>
-          <div className="relative -mt-1.5 hidden pb-1.5 pl-6.5 pointer-fine:block">
-            <BrightnessSlider
-              entity={entity}
-              label={name}
-              showValue={false}
-              onDraftChange={setDraftBrightness}
-            />
-          </div>
-          {reportedBrightness !== null && (
-            <div
-              aria-hidden
-              className="pointer-events-none absolute right-2 bottom-0.5 left-8.5 h-0.5 overflow-hidden rounded-full bg-subtle pointer-fine:hidden"
-            >
-              <div
-                className="h-full rounded-full bg-lit transition-[width] duration-150 motion-reduce:transition-none"
-                style={{ width: `${meterPct}%` }}
-              />
-            </div>
-          )}
-        </>
+      {showDimmable && reportedBrightness !== null && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute right-2 bottom-0.5 left-8.5 h-0.5 overflow-hidden rounded-full bg-subtle pointer-fine:hidden"
+        >
+          <div
+            className="h-full rounded-full bg-lit transition-[width] duration-150 motion-reduce:transition-none"
+            style={{ width: `${meterPct}%` }}
+          />
+        </div>
       )}
     </li>
   );

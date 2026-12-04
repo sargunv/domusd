@@ -85,8 +85,25 @@ impl KernelState {
     }
 
     pub fn reload_config(&mut self, config: DomusConfig) {
+        self.observed.retain(|entity_id, traits| {
+            let Some(new_entity) = config.entities.get(entity_id) else {
+                return false;
+            };
+            let old_entity = self.config.entities.get(entity_id);
+            traits.retain(|kind, _| {
+                let Some(new_binding) = new_entity.traits.get(kind) else {
+                    return false;
+                };
+                old_entity
+                    .and_then(|e| e.traits.get(kind))
+                    .is_none_or(|old_binding| old_binding == new_binding)
+            });
+            !traits.is_empty()
+        });
         self.guardrails = PolicyGuardrails::new(config.guardrails.clone());
         self.binding_index = build_binding_index(&config);
+        self.discovery_inbox
+            .retain(|key, _| !self.binding_index.contains_key(key));
         self.config_generation = self.config_generation.wrapping_add(1);
         self.shadow_intents.clear();
         self.config = config;

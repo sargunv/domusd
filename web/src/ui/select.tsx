@@ -18,6 +18,7 @@ export function Select({
   options,
   label,
   showLabel = true,
+  muted = false,
   disabled,
   variant = "default",
   className,
@@ -27,6 +28,8 @@ export function Select({
   options: readonly SelectOption[];
   label: string;
   showLabel?: boolean;
+  /** Renders the selected value in muted text, e.g. for an unset placeholder option. */
+  muted?: boolean;
   disabled?: boolean;
   /** `quiet` drops the border, for toolbars such as a composer's footer. */
   variant?: "default" | "quiet";
@@ -54,8 +57,10 @@ export function Select({
         {showLabel && <span className="text-ink-3">{label}</span>}
         <span
           className={cx(
-            "flex-1 truncate text-left font-medium",
-            variant === "default" && "text-ink",
+            "flex-1 truncate text-left",
+            muted
+              ? "font-normal text-ink-3"
+              : cx("font-medium", variant === "default" && "text-ink"),
           )}
         >
           <Primitive.Value />

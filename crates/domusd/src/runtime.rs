@@ -2,16 +2,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use domus_agent::AgentConfig;
 use domus_bridge_ha::{BridgeMessage, HaBridgeOptions, HaCommandHandle, spawn_ha_bridge};
-use domus_core::config::{AutomationFile, AutomationMode};
+use domus_core::config::{AutomationFile, AutomationMode, BridgesConfig};
 use domus_core::{
     DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth, EventPayload, ExplainReport,
-    KernelEvent, KernelState, LeasePriority, TraceSpan, TraitKind, TraitValue, ValueQuality,
+    KernelEvent, KernelState, LeasePriority, ObservedTrait, TraceSpan, TraitKind, TraitValue,
+    ValueQuality,
 };
 use domus_drivers::{
     AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DispatchOutcome, DriverDispatcher,
@@ -70,6 +72,14 @@ pub struct ActionInvokeResult {
     pub trace_id: Uuid,
 }
 
+#[derive(Clone, Default)]
+struct CachedDeviceObservation {
+    values: HashMap<TraitKind, (TraitValue, chrono::DateTime<Utc>)>,
+    quality: Option<ValueQuality>,
+}
+
+type DriverObservationCache = HashMap<(String, String), CachedDeviceObservation>;
+
 #[derive(Clone)]
 pub struct KernelRuntime {
     pub config_dir: PathBuf,
@@ -92,8 +102,19 @@ pub struct KernelRuntime {
     /// Pending delayed intent tasks keyed by automation name, cancelled when a
     /// newer invocation supersedes them or config reloads.
     pending_delays: Arc<Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>>,
-    /// Handles for native driver and HA bridge background tasks restarted on config reload.
+    /// Handles for native driver and HA bridge background tasks restarted on bridge/secret changes.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// Last active `[bridges]` config snapshot so topology-only edits do not tear down
+    /// healthy live driver connections.
+    last_bridges: Arc<Mutex<Option<BridgesConfig>>>,
+    /// Set whenever admin secrets or pairing flows update credentials, forcing driver restart on reload.
+    bridges_dirty: Arc<AtomicBool>,
+    /// Optional freshly minted SmartHQ `(access_token, expires_at)` from interactive
+    /// login/MFA so the driver starts without burning an immediate `/oauth2/token` refresh.
+    seeded_smarthq_token: Arc<Mutex<Option<(String, Instant)>>>,
+    /// Latest per-trait observations cached by `(driver, external_device)` so newly adopted
+    /// entities receive their initial state immediately after a topology reload.
+    raw_driver_observations: Arc<RwLock<DriverObservationCache>>,
     /// Optional Home Assistant `call_service` pass-through handle (active when `read_only = false`).
     ha_cmd: Arc<RwLock<Option<HaCommandHandle>>>,
     /// Dispatches live hardware commands across native LAN drivers.
@@ -157,6 +178,10 @@ impl KernelRuntime {
             last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
             pending_delays: Arc::new(Mutex::new(HashMap::new())),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
+            last_bridges: Arc::new(Mutex::new(None)),
+            bridges_dirty: Arc::new(AtomicBool::new(false)),
+            seeded_smarthq_token: Arc::new(Mutex::new(None)),
+            raw_driver_observations: Arc::new(RwLock::new(HashMap::new())),
             ha_cmd: Arc::new(RwLock::new(None)),
             dispatcher: DriverDispatcher::new(),
             pairing_sessions: Arc::new(Mutex::new(PairingSessions::default())),
@@ -206,6 +231,19 @@ impl KernelRuntime {
             .clone()
     }
 
+    /// Mark stored bridge credentials dirty so the next `reload_config()` restarts drivers.
+    pub fn mark_bridges_dirty(&self) {
+        self.bridges_dirty.store(true, Ordering::Release);
+    }
+
+    /// Seed a freshly minted SmartHQ access token from interactive login/MFA so the
+    /// SmartHQ driver uses it immediately without an extra refresh round-trip.
+    pub async fn seed_smarthq_access_token(&self, access_token: String, expires_in: u64) {
+        let expires_at =
+            Instant::now() + std::time::Duration::from_secs(expires_in.saturating_sub(120).max(60));
+        *self.seeded_smarthq_token.lock().await = Some((access_token, expires_at));
+    }
+
     async fn spawn_background_tasks(&self, config: &DomusConfig) {
         // 1. Lease expiry ticker (1s)
         let rt_exp = self.clone();
@@ -232,6 +270,9 @@ impl KernelRuntime {
     }
 
     async fn restart_native_drivers(&self, config: &DomusConfig) {
+        *self.last_bridges.lock().await = Some(config.bridges.clone());
+        self.bridges_dirty.store(false, Ordering::Release);
+        self.raw_driver_observations.write().await.clear();
         let mut handles = self.native_driver_tasks.lock().await;
         for h in handles.drain(..) {
             h.abort();
@@ -626,11 +667,13 @@ impl KernelRuntime {
                             as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
                     }) as domus_drivers::TokenRotateCallback
                 });
+                let initial_access_token = self.seeded_smarthq_token.lock().await.take();
                 let (task, handle) = spawn_smarthq_driver(
                     SmartHqOptions {
                         region: shq.region.clone(),
                         refresh_token,
                         refresh_token_file: shq.refresh_token_file.as_deref().map(PathBuf::from),
+                        initial_access_token,
                         on_refresh_token_rotated,
                     },
                     dtx.clone(),
@@ -700,6 +743,19 @@ impl KernelRuntime {
                 values,
                 quality,
             } => {
+                {
+                    let mut cache = self.raw_driver_observations.write().await;
+                    let entry = cache
+                        .entry((driver.clone(), external_device.clone()))
+                        .or_default();
+                    entry.quality = Some(quality);
+                    for val in &values {
+                        // Never cache stateless event pulses (e.g. button presses).
+                        if !matches!(val.kind(), TraitKind::Button | TraitKind::TriggerOnly) {
+                            entry.values.insert(val.kind(), (val.clone(), now));
+                        }
+                    }
+                }
                 let mut emitted_events = Vec::new();
                 let mut metrics_to_record = Vec::new();
                 {
@@ -1554,13 +1610,54 @@ impl KernelRuntime {
         tokio::task::spawn_blocking(move || ScriptEngine::validate_config(&cfg_check, now))
             .await
             .context("starlark validation task panicked")??;
-        // Disable previous write handles before publishing the new config so
-        // commands cannot hit a stale/previously-writable bridge mid-reload.
-        self.dispatcher.reset().await;
-        *self.ha_cmd.write().await = None;
+        let bridges_changed = self.bridges_dirty.load(Ordering::Acquire)
+            || self.last_bridges.lock().await.as_ref() != Some(&cfg.bridges);
+
+        if bridges_changed {
+            // Disable previous write handles before publishing the new config so
+            // commands cannot hit a stale/previously-writable bridge mid-reload.
+            self.dispatcher.reset().await;
+            *self.ha_cmd.write().await = None;
+        } else {
+            // Keep media presets current even when `[bridges]` didn't change.
+            self.dispatcher
+                .set_media_presets(cfg.media_presets.clone())
+                .await;
+        }
         {
             let mut st = self.state.write().await;
             st.reload_config(cfg.clone());
+            if !bridges_changed {
+                // Seed newly bound `(entity_id, trait_kind)` entries directly from
+                // the raw driver observation cache without overwriting existing
+                // observations, duplicating metrics, or triggering automations.
+                let cache = self.raw_driver_observations.read().await;
+                for ((driver, external_device), cached) in cache.iter() {
+                    let quality = cached.quality.unwrap_or(ValueQuality::Ok);
+                    let bindings = st.lookup_bindings(driver, external_device).to_vec();
+                    for (entity_id, declared_kind) in bindings {
+                        let already_present = st
+                            .observed
+                            .get(&entity_id)
+                            .is_some_and(|m| m.contains_key(&declared_kind));
+                        if already_present {
+                            continue;
+                        }
+                        if let Some((val, reported_at)) = cached.values.get(&declared_kind) {
+                            st.observed.entry(entity_id).or_default().insert(
+                                declared_kind,
+                                ObservedTrait {
+                                    value: val.clone(),
+                                    quality,
+                                    last_reported: *reported_at,
+                                    last_changed: *reported_at,
+                                    source_driver: driver.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
         }
         self.cancel_all_pending_delays().await;
         self.last_shadow_intents.lock().await.clear();
@@ -1574,8 +1671,12 @@ impl KernelRuntime {
                 }
             }
         }
-        self.restart_native_drivers(&cfg).await;
-        info!("reloaded declarative config");
+        if bridges_changed {
+            self.restart_native_drivers(&cfg).await;
+            info!("reloaded declarative config (restarted drivers)");
+        } else {
+            info!("reloaded declarative config (kept live drivers connected)");
+        }
         Ok(())
     }
 

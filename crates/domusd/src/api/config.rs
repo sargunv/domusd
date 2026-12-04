@@ -284,6 +284,7 @@ pub async fn config_history(State(rt): State<KernelRuntime>) -> impl IntoRespons
 }
 
 pub async fn reload_config(State(rt): State<KernelRuntime>) -> ApiResult<impl IntoResponse> {
+    rt.mark_bridges_dirty();
     rt.reload_config()
         .await
         .map_err(|err| ApiError::bad_request(err.to_string()))?;

@@ -342,21 +342,6 @@ export function useWriteConfigFile() {
           content: body.content,
         });
       }
-      toast(
-        outcome.applied
-          ? {
-              tone: "ok",
-              title: `Saved ${body.path}`,
-              body: outcome.commit_hash
-                ? `${outcome.summary} Commit ${outcome.commit_hash.slice(0, 7)}.`
-                : outcome.summary,
-            }
-          : {
-              tone: "info",
-              title: `Checked ${body.path}, not written`,
-              body: outcome.summary,
-            },
-      );
       // Everything may have changed: entities, automations, dashboards.
       void queryClient.invalidateQueries({
         predicate: (query) =>

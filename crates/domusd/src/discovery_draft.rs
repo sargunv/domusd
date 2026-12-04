@@ -66,7 +66,7 @@ pub fn insert_discovered_entity(
     };
 
     let mut traits_tbl = Table::new();
-    traits_tbl.set_implicit(false);
+    traits_tbl.set_dotted(true);
     for kind in traits {
         let mut binding = InlineTable::new();
         binding.insert("driver", Value::from(device.driver.clone()));
@@ -203,6 +203,14 @@ traits.switchable = { driver = "lifx", device = "d0:73:d5:00:00:01" }
         assert_eq!(id, "living_room.desk_lamp");
         assert!(updated.contains("# Main home topology — keep this comment intact!"));
         assert!(updated.contains("# Existing lamp"));
+        assert!(
+            updated.contains("traits.switchable = { driver = \"lifx\""),
+            "expected dotted traits.* keys instead of separate .traits subtable:\n{updated}"
+        );
+        assert!(
+            !updated.contains(".traits]"),
+            "did not expect separate .traits table header:\n{updated}"
+        );
 
         // Ensure the resulting TOML parses cleanly into TopologyFragment!
         let parsed: TopologyFragment = toml::from_str(&updated).unwrap();

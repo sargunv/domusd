@@ -981,6 +981,19 @@ function DeleteSecretButton({
   );
 }
 
+function managedByIntegration(secretName: string): string | null {
+  if (secretName.startsWith("DOMUSD_SMARTHQ_")) {
+    return "Managed by SmartHQ";
+  }
+  if (secretName.startsWith("DOMUSD_NEST_")) {
+    return "Managed by Google Nest";
+  }
+  if (secretName.startsWith("DOMUSD_ATV_")) {
+    return "Managed by Apple TV";
+  }
+  return null;
+}
+
 function AdvancedSecretsDrawer({
   secrets,
   isPending,
@@ -1053,10 +1066,11 @@ function AdvancedSecretsDrawer({
               className="size-3.5 shrink-0 text-ink-3 transition-transform duration-150 group-data-[state=open]/secrets:rotate-90 motion-reduce:transition-none"
               aria-hidden
             />
-            Advanced: custom credentials{countLabel}
+            Advanced: stored credentials{countLabel}
           </span>
           <span className="pl-5 text-[12px] text-ink-3 sm:pl-0">
-            Manual keys for Tuya, ESPHome, MQTT, or Home Assistant
+            Integration tokens plus manual keys for Tuya, ESPHome, MQTT, or Home
+            Assistant
           </span>
         </Collapsible.Trigger>
 
@@ -1130,49 +1144,58 @@ function AdvancedSecretsDrawer({
               )}
               {!isPending && !isError && secrets.length > 0 && (
                 <ul className="divide-y divide-line rounded-[6px] border border-line bg-surface">
-                  {secrets.map((s) => (
-                    <li
-                      key={s.name}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <code className="font-mono font-medium text-ink">
-                            {s.name}
-                          </code>
-                          <span
-                            className="text-[11.5px] text-ink-3"
-                            title={formatTimestamp(s.updated_at)}
-                          >
-                            updated {formatRelative(s.updated_at, now)}
-                          </span>
+                  {secrets.map((s) => {
+                    const managedBy = managedByIntegration(s.name);
+                    return (
+                      <li
+                        key={s.name}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <code className="font-mono font-medium text-ink">
+                              {s.name}
+                            </code>
+                            {managedBy !== null && (
+                              <Badge tone="steel">{managedBy}</Badge>
+                            )}
+                            <span
+                              className="text-[11.5px] text-ink-3"
+                              title={formatTimestamp(s.updated_at)}
+                            >
+                              updated {formatRelative(s.updated_at, now)}
+                            </span>
+                          </div>
+                          {s.description !== "" && (
+                            <p className="text-ink-3">{s.description}</p>
+                          )}
                         </div>
-                        {s.description !== "" && (
-                          <p className="text-ink-3">{s.description}</p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 pointer-coarse:gap-2">
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          onClick={() => {
-                            setName(s.name);
-                            setDescription(s.description);
-                            window.requestAnimationFrame(() => {
-                              valueInputRef.current?.scrollIntoView({
-                                behavior: "smooth",
-                                block: "center",
+                        <div className="flex items-center gap-1.5 pointer-coarse:gap-2">
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            onClick={() => {
+                              setName(s.name);
+                              setDescription(s.description);
+                              window.requestAnimationFrame(() => {
+                                valueInputRef.current?.scrollIntoView({
+                                  behavior: "smooth",
+                                  block: "center",
+                                });
+                                valueInputRef.current?.focus();
                               });
-                              valueInputRef.current?.focus();
-                            });
-                          }}
-                        >
-                          Rotate
-                        </Button>
-                        <DeleteSecretButton secret={s} onDeleted={onUpdated} />
-                      </div>
-                    </li>
-                  ))}
+                            }}
+                          >
+                            Rotate
+                          </Button>
+                          <DeleteSecretButton
+                            secret={s}
+                            onDeleted={onUpdated}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

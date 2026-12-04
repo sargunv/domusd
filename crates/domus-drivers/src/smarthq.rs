@@ -80,6 +80,8 @@ pub struct SmartHqOptions {
     pub region: String,
     pub refresh_token: String,
     pub refresh_token_file: Option<PathBuf>,
+    /// Optional freshly minted `(access_token, expires_at)` seeded from interactive login/MFA.
+    pub initial_access_token: Option<(String, Instant)>,
     pub on_refresh_token_rotated: Option<TokenRotateCallback>,
 }
 
@@ -457,6 +459,11 @@ pub async fn smarthq_refresh_token(
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
+        warn!(
+            http_status = %status,
+            response_preview = %text.chars().take(200).collect::<String>(),
+            "SmartHQ /oauth2/token refresh rejected"
+        );
         if status == reqwest::StatusCode::BAD_REQUEST
             || status == reqwest::StatusCode::UNAUTHORIZED
             || text.contains("invalid_grant")
@@ -467,7 +474,18 @@ pub async fn smarthq_refresh_token(
         }
         bail!("SmartHQ OAuth refresh failed (HTTP {status}): {text}");
     }
-    serde_json::from_str(&text).context("parsing SmartHQ refresh token response")
+    let parsed: SmartHqToken =
+        serde_json::from_str(&text).context("parsing SmartHQ refresh token response")?;
+    info!(
+        expires_in = parsed.expires_in,
+        rotated_refresh_token = parsed
+            .refresh_token
+            .as_deref()
+            .is_some_and(|rt| !rt.is_empty() && rt != refresh_token),
+        has_refresh_token_field = parsed.refresh_token.is_some(),
+        "SmartHQ OAuth token refreshed"
+    );
+    Ok(parsed)
 }
 
 async fn fetch_wss_credentials(
@@ -985,7 +1003,20 @@ pub fn spawn_smarthq_driver(
         let refresh_token = Arc::new(Mutex::new(opts.refresh_token.clone()));
         let appliances: Arc<RwLock<HashMap<String, ApplianceCache>>> =
             Arc::new(RwLock::new(HashMap::new()));
-        let mut cached_token: Option<(SmartHqToken, Instant)> = None;
+        let mut cached_token: Option<(SmartHqToken, Instant)> = opts
+            .initial_access_token
+            .filter(|(_, exp)| Instant::now() < *exp)
+            .map(|(access_token, exp)| {
+                let remaining = exp.saturating_duration_since(Instant::now()).as_secs();
+                (
+                    SmartHqToken {
+                        access_token,
+                        refresh_token: Some(opts.refresh_token.clone()),
+                        expires_in: remaining,
+                    },
+                    exp,
+                )
+            });
         let mut backoff = Duration::from_secs(2);
 
         loop {
@@ -1170,7 +1201,6 @@ pub fn spawn_smarthq_driver(
                                     };
                                     if msg_id == "List-appliances" {
                                         if let Some(items) = body.get("items").and_then(Value::as_array) {
-                                            let now = Utc::now();
                                             let mut to_query = Vec::new();
                                             {
                                                 let mut map = appliances.write().await;
@@ -1190,28 +1220,12 @@ pub fn spawn_smarthq_driver(
                                                         .and_then(Value::as_str)
                                                         .is_some_and(|s| s.eq_ignore_ascii_case("ONLINE"));
                                                     let entry = map.entry(mac_u.clone()).or_default();
-                                                    entry.nickname = nickname.clone();
+                                                    entry.nickname = nickname;
                                                     entry.online = online;
-                                                    to_query.push((mac_u.clone(), nickname));
+                                                    to_query.push(mac_u);
                                                 }
                                             }
-                                            for (mac_u, nickname) in to_query {
-                                                let _ = tx
-                                                    .send(DriverEvent::Discovery(DiscoveredDevice {
-                                                        driver: "smarthq".to_string(),
-                                                        external_id: mac_u.clone(),
-                                                        name: nickname,
-                                                        manufacturer: Some("GE Appliances".to_string()),
-                                                        model: Some("SmartHQ Appliance".to_string()),
-                                                        suggested_traits: vec![
-                                                            TraitKind::Climate,
-                                                            TraitKind::Sensor,
-                                                            TraitKind::BinarySensor,
-                                                        ],
-                                                        first_seen: now,
-                                                        last_seen: now,
-                                                    }))
-                                                    .await;
+                                            for mac_u in to_query {
                                                 let req = json!({
                                                     "kind": "websocket#api",
                                                     "action": "api",
@@ -1255,6 +1269,97 @@ pub fn spawn_smarthq_driver(
                                             entry.clone()
                                         };
                                         emit_appliance_observations(&mac_u, &snapshot, &tx).await;
+                                        let now = Utc::now();
+                                        let has_upper_oven = snapshot.erds.contains_key(&ERD_UPPER_OVEN_COOK_MODE)
+                                            || snapshot.erds.contains_key(&ERD_UPPER_OVEN_CURRENT_STATE)
+                                            || snapshot.erds.contains_key(&ERD_UPPER_OVEN_DISPLAY_TEMP);
+                                        if has_upper_oven {
+                                            let _ = tx
+                                                .send(DriverEvent::Discovery(DiscoveredDevice {
+                                                    driver: "smarthq".to_string(),
+                                                    external_id: mac_u.clone(),
+                                                    name: snapshot.nickname.clone(),
+                                                    manufacturer: Some("GE Appliances".to_string()),
+                                                    model: Some("SmartHQ Oven".to_string()),
+                                                    suggested_traits: vec![TraitKind::Climate],
+                                                    first_seen: now,
+                                                    last_seen: now,
+                                                }))
+                                                .await;
+                                        }
+                                        if snapshot.erds.contains_key(&ERD_UPPER_OVEN_LIGHT) {
+                                            let _ = tx
+                                                .send(DriverEvent::Discovery(DiscoveredDevice {
+                                                    driver: "smarthq".to_string(),
+                                                    external_id: format!("{mac_u}:light"),
+                                                    name: format!("{} Light", snapshot.nickname),
+                                                    manufacturer: Some("GE Appliances".to_string()),
+                                                    model: Some("SmartHQ Oven Light".to_string()),
+                                                    suggested_traits: vec![TraitKind::Switchable],
+                                                    first_seen: now,
+                                                    last_seen: now,
+                                                }))
+                                                .await;
+                                        }
+                                        if snapshot.erds.contains_key(&ERD_UPPER_OVEN_DOOR_STATE) {
+                                            let _ = tx
+                                                .send(DriverEvent::Discovery(DiscoveredDevice {
+                                                    driver: "smarthq".to_string(),
+                                                    external_id: format!("{mac_u}:door_open"),
+                                                    name: format!("{} Door", snapshot.nickname),
+                                                    manufacturer: Some("GE Appliances".to_string()),
+                                                    model: Some("SmartHQ Oven Door".to_string()),
+                                                    suggested_traits: vec![TraitKind::BinarySensor],
+                                                    first_seen: now,
+                                                    last_seen: now,
+                                                }))
+                                                .await;
+                                        }
+                                        let has_lower_oven = snapshot.erds.contains_key(&ERD_LOWER_OVEN_COOK_MODE)
+                                            || snapshot.erds.contains_key(&ERD_LOWER_OVEN_CURRENT_STATE)
+                                            || snapshot.erds.contains_key(&ERD_LOWER_OVEN_DISPLAY_TEMP);
+                                        if has_lower_oven {
+                                            let _ = tx
+                                                .send(DriverEvent::Discovery(DiscoveredDevice {
+                                                    driver: "smarthq".to_string(),
+                                                    external_id: format!("{mac_u}:lower"),
+                                                    name: format!("{} Lower", snapshot.nickname),
+                                                    manufacturer: Some("GE Appliances".to_string()),
+                                                    model: Some("SmartHQ Lower Oven".to_string()),
+                                                    suggested_traits: vec![TraitKind::Climate],
+                                                    first_seen: now,
+                                                    last_seen: now,
+                                                }))
+                                                .await;
+                                        }
+                                        if snapshot.erds.contains_key(&ERD_LOWER_OVEN_LIGHT) {
+                                            let _ = tx
+                                                .send(DriverEvent::Discovery(DiscoveredDevice {
+                                                    driver: "smarthq".to_string(),
+                                                    external_id: format!("{mac_u}:lower_light"),
+                                                    name: format!("{} Lower Light", snapshot.nickname),
+                                                    manufacturer: Some("GE Appliances".to_string()),
+                                                    model: Some("SmartHQ Oven Light".to_string()),
+                                                    suggested_traits: vec![TraitKind::Switchable],
+                                                    first_seen: now,
+                                                    last_seen: now,
+                                                }))
+                                                .await;
+                                        }
+                                        if snapshot.erds.contains_key(&ERD_LOWER_OVEN_DOOR_STATE) {
+                                            let _ = tx
+                                                .send(DriverEvent::Discovery(DiscoveredDevice {
+                                                    driver: "smarthq".to_string(),
+                                                    external_id: format!("{mac_u}:lower_door_open"),
+                                                    name: format!("{} Lower Door", snapshot.nickname),
+                                                    manufacturer: Some("GE Appliances".to_string()),
+                                                    model: Some("SmartHQ Oven Door".to_string()),
+                                                    suggested_traits: vec![TraitKind::BinarySensor],
+                                                    first_seen: now,
+                                                    last_seen: now,
+                                                }))
+                                                .await;
+                                        }
                                     }
                                 }
                             }

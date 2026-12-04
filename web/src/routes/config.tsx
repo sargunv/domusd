@@ -1,15 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import {
   AlignLeft,
+  CheckCircle2,
   ChevronDown,
   CircleAlert,
   FileCode2,
+  FilePlus2,
   FileText,
+  History,
+  LoaderCircle,
   Lock,
   Save,
   Sparkles,
   Undo2,
+  X,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
@@ -17,11 +22,16 @@ import { useEffect, useRef, useState } from "react";
 import { CodeEditor } from "../components/code-editor";
 import { ReloadButton } from "../components/config-actions";
 import { ConfigHistoryTab } from "../components/config-history-tab";
-import { errorMessage, type ConfigFileSummary } from "../lib/api";
+import {
+  errorMessage,
+  type ConfigFileSummary,
+  type WriteConfigOutcome,
+} from "../lib/api";
 import {
   clearConfigJump,
   requestConfigJump,
   setConfigDraft,
+  useConfigDraftHint,
   useConfigDrafts,
   useConfigJump,
 } from "../lib/config-drafts";
@@ -41,7 +51,7 @@ import {
   healthQuery,
 } from "../lib/queries";
 import { toast } from "../lib/toast";
-import { Button } from "../ui/button";
+import { Button, buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
 import { Input } from "../ui/input";
@@ -150,7 +160,30 @@ function FileTree({
   );
 }
 
-function SaveError({ message }: { message: string }) {
+function classifySaveError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("simulation")) {
+    return "24-hour simulation failed";
+  }
+  if (lower.includes("starlark")) {
+    return "Starlark validation failed";
+  }
+  if (lower.includes("validation") || lower.includes("unknown room")) {
+    return "Configuration validation failed";
+  }
+  if (lower.includes("toml")) {
+    return "TOML syntax error";
+  }
+  return "Save rejected";
+}
+
+function SaveError({
+  message,
+  onDismiss,
+}: {
+  message: string;
+  onDismiss: () => void;
+}) {
   return (
     <div
       role="alert"
@@ -159,12 +192,104 @@ function SaveError({ message }: { message: string }) {
       <CircleAlert className="mt-0.5 size-4 shrink-0 text-fault" />
       <div className="grid min-w-0 flex-1 gap-1">
         <p className="text-[13px] font-semibold text-ink">
-          Not saved. The kernel rejected this change, and the running
-          configuration is unchanged.
+          {classifySaveError(message)} — not saved; the running configuration is
+          unchanged.
         </p>
         <pre className="max-h-48 overflow-auto font-mono text-[12px] leading-relaxed break-words whitespace-pre-wrap text-fault">
           {message}
         </pre>
+      </div>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Dismiss error"
+        onClick={onDismiss}
+      >
+        <X className="size-3.5" />
+      </Button>
+    </div>
+  );
+}
+
+function SaveProgress({ formatting }: { formatting: boolean }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center gap-2.5 border-b border-line bg-bg px-3 py-2 text-[12.5px] text-ink-2 md:px-4"
+    >
+      <LoaderCircle className="size-3.5 shrink-0 animate-spin text-ink-3 motion-reduce:animate-none" />
+      <span className="min-w-0">
+        {formatting ? (
+          <>
+            <strong className="font-medium text-ink">Formatting</strong> file…
+          </>
+        ) : (
+          <>
+            <strong className="font-medium text-ink">Running checks:</strong>{" "}
+            validate TOML &amp; Starlark → 24h replay simulation → commit &amp;
+            reload…
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function SaveSuccess({
+  outcome,
+  onDismiss,
+}: {
+  outcome: WriteConfigOutcome;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-ok/25 bg-ok/5 px-3 py-2 text-[12.5px] text-ink-2 md:px-4"
+    >
+      <CheckCircle2 className="size-4 shrink-0 text-ok" />
+      <p className="min-w-0 flex-1">
+        <strong className="font-medium text-ink">
+          {outcome.applied
+            ? `Saved ${outcome.path}`
+            : `Checked ${outcome.path}`}
+        </strong>
+        {" — "}
+        {outcome.summary}
+        {outcome.commit_hash && (
+          <>
+            {" "}
+            <span className="font-mono text-[12px] text-ink-3">
+              ({outcome.commit_hash.slice(0, 7)})
+            </span>
+          </>
+        )}
+      </p>
+      <div className="flex items-center gap-1.5">
+        {outcome.commit_hash && (
+          <Link
+            to="/config"
+            search={(prev) => ({
+              ...prev,
+              tab: "history",
+              commit: outcome.commit_hash ?? undefined,
+            })}
+            className={buttonStyles({ variant: "subtle", size: "xs" })}
+          >
+            <History className="size-3.5" />
+            View diff
+          </Link>
+        )}
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Dismiss save confirmation"
+          onClick={onDismiss}
+        >
+          <X className="size-3.5" />
+        </Button>
       </div>
     </div>
   );
@@ -190,8 +315,12 @@ function Editor({
   const write = useWriteConfigFile();
   const suggest = useSuggestCommitMessage();
   const jump = useConfigJump(path);
+  const draftHint = useConfigDraftHint(path);
   const [message, setMessage] = useState("");
   const [formatting, setFormatting] = useState(false);
+  const [savedBanner, setSavedBanner] = useState<WriteConfigOutcome | null>(
+    null,
+  );
   const [formatSync, setFormatSync] = useState<
     { text: string; seq: number } | undefined
   >(undefined);
@@ -278,6 +407,7 @@ function Editor({
       },
       {
         onSuccess: (outcome) => {
+          setSavedBanner(outcome);
           if (outcome.applied) {
             onDraft(path, undefined);
             setMessage("");
@@ -317,6 +447,12 @@ function Editor({
     outcome !== undefined && outcome.path === path
       ? outcome.simulation_errors
       : [];
+  let saveLabel = "Save & reload";
+  if (formatting) {
+    saveLabel = "Formatting…";
+  } else if (write.isPending) {
+    saveLabel = "Validating…";
+  }
 
   return (
     <section
@@ -394,6 +530,7 @@ function Editor({
                   suggestGen.current++;
                   onDraft(path, undefined);
                   setMessage("");
+                  setSavedBanner(null);
                   write.reset();
                 }}
               >
@@ -406,8 +543,12 @@ function Editor({
               onClick={() => void save()}
               title="Format, validate, simulate the last 24 hours, commit and hot-reload (Cmd/Ctrl+S)"
             >
-              <Save className="size-3.5" />
-              {write.isPending ? "Checking" : "Save & reload"}
+              {busy ? (
+                <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Save className="size-3.5" />
+              )}
+              {saveLabel}
               <kbd className="ml-0.5 hidden font-sans text-[11px] opacity-60 md:inline">
                 ⌘S
               </kbd>
@@ -415,17 +556,41 @@ function Editor({
           </div>
         )}
       </div>
-      {write.isError && <SaveError message={errorMessage(write.error)} />}
+      {busy && <SaveProgress formatting={formatting} />}
+      {!busy && write.isError && (
+        <SaveError
+          message={errorMessage(write.error)}
+          onDismiss={() => write.reset()}
+        />
+      )}
+      {!busy &&
+        !write.isError &&
+        savedBanner !== null &&
+        (!dirty || !savedBanner.applied) && (
+          <SaveSuccess
+            outcome={savedBanner}
+            onDismiss={() => setSavedBanner(null)}
+          />
+        )}
+      {!busy && !write.isError && dirty && draftHint !== undefined && (
+        <div
+          role="status"
+          className="flex items-center gap-2 border-b border-line bg-bg px-3 py-2 text-[12.5px] text-ink-2 md:px-4"
+        >
+          <FilePlus2 className="size-3.5 shrink-0 text-ink-3" />
+          <span className="min-w-0 flex-1">{draftHint}</span>
+        </div>
+      )}
       {warnings.length > 0 && (
         <div className="border-b border-line bg-warn/5 px-3 py-2 text-[12.5px] text-warn md:px-4">
           {warnings.join("\n")}
         </div>
       )}
       {file.isPending && (
-        <Loading rows={8} className="p-4" label="Loading file" />
+        <Loading rows={8} className="p-3 md:p-4" label="Loading file" />
       )}
       {file.isError && (
-        <div className="p-4">
+        <div className="p-3 md:p-4">
           <ErrorState
             error={file.error}
             title={`Couldn't open ${path}`}
@@ -443,9 +608,12 @@ function Editor({
           originalValue={content}
           readOnly={readOnly !== null || busy}
           label={`Edit ${path}`}
-          onChange={(next) =>
-            onDraft(path, next === content ? undefined : next)
-          }
+          onChange={(next) => {
+            if (savedBanner !== null) {
+              setSavedBanner(null);
+            }
+            onDraft(path, next === content ? undefined : next);
+          }}
           onSave={() => void saveRef.current()}
           onFormat={() => void formatRef.current()}
           onJumpToLocation={onOpenLocation}

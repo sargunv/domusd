@@ -11,10 +11,11 @@ export type EditorJump = { line: number; character: number; seq: number };
 
 type Snapshot = {
   drafts: Readonly<Record<string, string>>;
+  hints: Readonly<Record<string, string>>;
   jumps: Readonly<Record<string, EditorJump>>;
 };
 
-const EMPTY: Snapshot = { drafts: {}, jumps: {} };
+const EMPTY: Snapshot = { drafts: {}, hints: {}, jumps: {} };
 
 let state: Snapshot = EMPTY;
 let nextSeq = 1;
@@ -53,21 +54,32 @@ export function getConfigDrafts(): Readonly<Record<string, string>> {
 }
 
 /** Stores `text` as the unsaved draft for `path`, or drops it when undefined. */
-export function setConfigDraft(path: string, text: string | undefined) {
+export function setConfigDraft(
+  path: string,
+  text: string | undefined,
+  hint?: string,
+) {
   const drafts = state.drafts;
+  const hints = state.hints;
   if (text === undefined) {
-    if (!(path in drafts)) {
+    if (!(path in drafts) && !(path in hints)) {
       return;
     }
-    const next = { ...drafts };
-    delete next[path];
-    commit({ ...state, drafts: next });
+    const nextDrafts = { ...drafts };
+    delete nextDrafts[path];
+    const nextHints = { ...hints };
+    delete nextHints[path];
+    commit({ ...state, drafts: nextDrafts, hints: nextHints });
     return;
   }
-  if (drafts[path] === text) {
+  const nextHints =
+    hint !== undefined && hints[path] !== hint
+      ? { ...hints, [path]: hint }
+      : hints;
+  if (drafts[path] === text && nextHints === hints) {
     return;
   }
-  commit({ ...state, drafts: { ...drafts, [path]: text } });
+  commit({ ...state, drafts: { ...drafts, [path]: text }, hints: nextHints });
 }
 
 /** Asks the editor for `path` to move its cursor to this position. */
@@ -102,6 +114,11 @@ export function resetConfigDrafts() {
 
 export function useConfigDrafts(): Readonly<Record<string, string>> {
   return useSyncExternalStore(subscribe, getConfigDrafts, getConfigDrafts);
+}
+
+export function useConfigDraftHint(path: string): string | undefined {
+  const get = () => state.hints[path];
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 export function useConfigJump(path: string): EditorJump | undefined {

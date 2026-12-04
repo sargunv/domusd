@@ -160,6 +160,7 @@ pub async fn upsert_secret(
         .set_secret(&name, &req.value, desc)
         .await
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    rt.mark_bridges_dirty();
     if req.reload {
         let _ = rt.reload_config().await;
     }
@@ -178,6 +179,7 @@ pub async fn delete_secret(
     if !deleted {
         return Err(ApiError::not_found(format!("secret '{name}' not found")));
     }
+    rt.mark_bridges_dirty();
     let _ = rt.reload_config().await;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -335,6 +337,7 @@ pub async fn apple_tv_pair_finish(
         )
         .await
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    rt.mark_bridges_dirty();
 
     let mut configured = false;
     if req.configure_bridge
@@ -439,6 +442,8 @@ pub async fn smarthq_login(
             let refresh_token = tok.refresh_token.ok_or_else(|| {
                 ApiError::internal("SmartHQ login did not return a refresh_token")
             })?;
+            rt.seed_smarthq_access_token(tok.access_token, tok.expires_in)
+                .await;
             let configured = finalize_smarthq_auth(
                 &rt,
                 &req.secret_name,
@@ -518,6 +523,8 @@ pub async fn smarthq_mfa_submit(
     let refresh_token = tok
         .refresh_token
         .ok_or_else(|| ApiError::internal("SmartHQ MFA did not return a refresh_token"))?;
+    rt.seed_smarthq_access_token(tok.access_token, tok.expires_in)
+        .await;
     let region = if req.region.eq_ignore_ascii_case("EU") {
         "EU"
     } else {
@@ -553,6 +560,7 @@ async fn finalize_smarthq_auth(
         .set_secret(key, refresh_token, "GE SmartHQ OAuth2 refresh token")
         .await
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    rt.mark_bridges_dirty();
 
     let configured = if configure_bridge {
         maybe_update_domusd_toml(rt, "feat(smarthq): configure SmartHQ bridge", |doc| {
@@ -715,6 +723,7 @@ pub async fn nest_exchange(
         })
         .collect();
 
+    rt.mark_bridges_dirty();
     let configured = if req.configure_bridge {
         maybe_update_domusd_toml(&rt, "feat(nest_sdm): configure Nest SDM bridge", |doc| {
             upsert_nest_bridge(doc, project_id, req.read_only.unwrap_or(false))
