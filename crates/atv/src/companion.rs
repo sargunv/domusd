@@ -224,7 +224,12 @@ pub enum CompanionEvent {
     TextInputStarted(TextInputSession),
     TextInputUpdated(TextInputSession),
     TextInputStopped,
-    Event { name: String },
+    /// Apple TV signaled Siri end-of-speech (`_siriEndpoint`) so the remote
+    /// should stop capturing audio.
+    SiriEndpoint,
+    Event {
+        name: String,
+    },
     Disconnected(String),
 }
 
@@ -652,6 +657,9 @@ impl CompanionClient {
                                     *text_input_reader.lock().unwrap_or_else(|e| e.into_inner()) =
                                         None;
                                     let _ = events_reader.send(CompanionEvent::TextInputStopped);
+                                }
+                                "_siriEndpoint" => {
+                                    let _ = events_reader.send(CompanionEvent::SiriEndpoint);
                                 }
                                 _ => {
                                     let _ = events_reader.send(CompanionEvent::Event { name });
@@ -1268,6 +1276,56 @@ impl CompanionClient {
         Ok(())
     }
 
+    /// Toggle closed captions/subtitles on modern tvOS (tvOS 17+) via
+    /// Companion `ToggleCaptions` (`CaptionsEnabled = "YES" | "NO"`).
+    pub async fn toggle_captions(&self, enabled: bool) -> Result<()> {
+        self.request(
+            "ToggleCaptions",
+            OpackValue::dict([(
+                "CaptionsEnabled",
+                OpackValue::from(if enabled { "YES" } else { "NO" }),
+            )]),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Siri Push-to-Talk Audio Streaming (`_siriStart`, `_siA`, `_siriStop`)
+    // -----------------------------------------------------------------------
+
+    /// Begin a Companion Siri audio streaming session (`_siriStart`).
+    /// Typically paired with `hid_command(true, RemoteButton::Siri)`.
+    pub async fn siri_start(&self) -> Result<()> {
+        self.request("_siriStart", OpackValue::Dict(Vec::new()))
+            .await?;
+        Ok(())
+    }
+
+    /// Stream one or more 16 kHz mono 20 ms Opus packets to Apple TV Siri
+    /// (`_siA`), matching Apple `RPSiriSession`'s integer-keyed OPACK payload.
+    ///
+    /// - `opus_data`: raw concatenated Opus packet bytes.
+    /// - `gain`: linear RMS amplitude (`0.0..=1.0`, must be finite).
+    /// - `packet_sizes`: byte length of each Opus packet within `opus_data`.
+    pub async fn siri_audio(
+        &self,
+        opus_data: Vec<u8>,
+        gain: f32,
+        packet_sizes: &[u32],
+    ) -> Result<()> {
+        let content = siri_audio_content(opus_data, gain, packet_sizes)?;
+        self.send_event("_siA", content).await
+    }
+
+    /// End the active Companion Siri audio streaming session (`_siriStop`).
+    /// Typically paired with `hid_command(false, RemoteButton::Siri)`.
+    pub async fn siri_stop(&self) -> Result<()> {
+        self.request("_siriStop", OpackValue::Dict(Vec::new()))
+            .await?;
+        Ok(())
+    }
+
     /// Wake the Apple TV.
     pub async fn wake(&self) -> Result<()> {
         self.press_button(RemoteButton::Wake).await
@@ -1364,6 +1422,37 @@ fn touch_event_content(x: u16, y: u16, action: TouchAction, timestamp_ns: u64) -
     ])
 }
 
+fn siri_audio_content(opus_data: Vec<u8>, gain: f32, packet_sizes: &[u32]) -> Result<OpackValue> {
+    if !gain.is_finite() {
+        bail!("Siri audio gain must be finite (got {gain})");
+    }
+    let mut descriptors = Vec::with_capacity(packet_sizes.len());
+    let mut offset: u64 = 0;
+    for &size in packet_sizes {
+        descriptors.push(OpackValue::Dict(vec![
+            (OpackValue::from(1u64), OpackValue::from(u64::from(size))),
+            (OpackValue::from(2u64), OpackValue::from(offset)),
+        ]));
+        offset = offset
+            .checked_add(u64::from(size))
+            .ok_or_else(|| anyhow::anyhow!("Siri packet offset overflow"))?;
+    }
+    if offset > opus_data.len() as u64 {
+        bail!(
+            "Siri packet sizes sum ({offset}) exceeds opus_data length ({})",
+            opus_data.len()
+        );
+    }
+    Ok(OpackValue::Dict(vec![
+        (OpackValue::from(3u64), OpackValue::Bytes(opus_data)),
+        (
+            OpackValue::from(4u64),
+            OpackValue::Float(f64::from(gain.clamp(0.0, 1.0))),
+        ),
+        (OpackValue::from(5u64), OpackValue::Array(descriptors)),
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1397,5 +1486,17 @@ mod tests {
         assert_eq!(unpacked.get("_cx").and_then(OpackValue::as_u64), Some(1000));
         assert_eq!(unpacked.get("_cy").and_then(OpackValue::as_u64), Some(420));
         assert_eq!(unpacked.get("_tPh").and_then(OpackValue::as_u64), Some(3));
+    }
+
+    #[test]
+    fn siri_audio_content_encodes_integer_keys_and_validates() {
+        let payload = siri_audio_content(vec![1, 2, 3, 4, 5], 0.42, &[3, 2]).unwrap();
+        let packed = opack::pack(&payload);
+        let (unpacked, rest) = opack::unpack(&packed).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(unpacked, payload);
+
+        assert!(siri_audio_content(vec![1, 2], f32::NAN, &[2]).is_err());
+        assert!(siri_audio_content(vec![1, 2], 0.5, &[3]).is_err());
     }
 }
