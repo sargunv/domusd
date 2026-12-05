@@ -78,11 +78,6 @@ function inferRoom(
   return best?.value;
 }
 
-/** Native drivers sort ahead of Home Assistant bridge noise. */
-function driverRank(driver: string): number {
-  return driver === "home_assistant" ? 1 : 0;
-}
-
 function DiscoveredRow({
   device,
   rooms,
@@ -266,9 +261,7 @@ export function DiscoveryPanel() {
     const raw = discovery.data?.devices ?? [];
     return [...raw].sort(
       (a, b) =>
-        driverRank(a.driver) - driverRank(b.driver) ||
-        a.driver.localeCompare(b.driver) ||
-        a.name.localeCompare(b.name),
+        a.driver.localeCompare(b.driver) || a.name.localeCompare(b.name),
     );
   }, [discovery.data?.devices]);
 
@@ -277,9 +270,7 @@ export function DiscoveryPanel() {
     for (const dev of allDevices) {
       counts.set(dev.driver, (counts.get(dev.driver) ?? 0) + 1);
     }
-    return [...counts.entries()].sort(
-      ([a], [b]) => driverRank(a) - driverRank(b) || a.localeCompare(b),
-    );
+    return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [allDevices]);
 
   const effectiveDriver =

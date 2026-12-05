@@ -81,17 +81,25 @@ function describeEvent(
       };
     case "command_emitted":
       return {
-        title: bool(payload, "dry_run") ? "Command (dry run)" : "Command sent",
+        title: "Command sent",
         detail: `${desired} via ${str(payload, "driver") ?? "driver"}`,
-        tone: bool(payload, "dry_run") ? "off" : "ok",
+        tone: "ok",
         category: "command",
       };
-    case "shadow_intent":
+    case "input_changed":
       return {
-        title: "Shadow intent",
-        detail:
-          `${str(payload, "automation") ?? "An automation"} would set ${desired}. ${str(payload, "reason") ?? ""}`.trim(),
-        tone: "off",
+        title: "Input changed",
+        detail: `${str(payload, "key") ?? "input"} = ${JSON.stringify(payload.value)} (${str(payload, "updated_by") ?? "user"})`,
+        tone: "ok",
+        category: "automation",
+      };
+    case "automation_toggled":
+      return {
+        title: bool(payload, "enabled")
+          ? "Automation enabled"
+          : "Automation disabled",
+        detail: `${str(payload, "name") ?? "automation"} (${str(payload, "updated_by") ?? "user"})`,
+        tone: bool(payload, "enabled") ? "ok" : "off",
         category: "automation",
       };
     case "guardrail_denied":

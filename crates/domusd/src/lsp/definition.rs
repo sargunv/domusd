@@ -28,8 +28,8 @@ pub(super) fn compute_definition(
         let is_entity = cfg.entities.contains_key(&lit);
         let is_room = cfg.rooms.contains_key(&lit);
         let is_scene = cfg.scenes.contains_key(&lit);
-        let is_param = cfg.params.contains_key(&lit);
-        if is_entity || is_room || is_scene || is_param {
+        let is_input = cfg.inputs.contains_key(&lit);
+        if is_entity || is_room || is_scene || is_input {
             let sources = collect_toml_sources(config_dir, open_toml);
             if is_entity && let Some(loc) = find_toml_section_in_sources(&sources, "entities", &lit)
             {
@@ -41,7 +41,7 @@ pub(super) fn compute_definition(
             if is_scene && let Some(loc) = find_toml_section_in_sources(&sources, "scenes", &lit) {
                 return Some(loc);
             }
-            if is_param && let Some(loc) = find_param_in_sources(&sources, &lit) {
+            if is_input && let Some(loc) = find_toml_section_in_sources(&sources, "inputs", &lit) {
                 return Some(loc);
             }
         }
@@ -81,34 +81,6 @@ fn find_toml_section_in_sources(
             {
                 let start = line.find('[').unwrap_or(0);
                 let range = line_byte_range(line, idx as u32, start, line.len());
-                return Some(json!({
-                    "uri": format!("file:///{rel}"),
-                    "range": range,
-                }));
-            }
-        }
-    }
-    None
-}
-
-fn find_param_in_sources(sources: &[(String, String)], key: &str) -> Option<Value> {
-    for (rel, content) in sources {
-        if rel != "domusd.toml" {
-            continue;
-        }
-        let mut in_params = false;
-        for (idx, line) in content.lines().enumerate() {
-            let t = line.split('#').next().unwrap_or(line).trim();
-            if t.starts_with('[') {
-                in_params = t == "[params]";
-                continue;
-            }
-            if in_params
-                && let Some((lhs, _)) = t.split_once('=')
-                && lhs.trim().trim_matches('"') == key
-            {
-                let start = line.find(key).unwrap_or(0);
-                let range = line_byte_range(line, idx as u32, start, start + key.len());
                 return Some(json!({
                     "uri": format!("file:///{rel}"),
                     "range": range,

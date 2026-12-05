@@ -8,13 +8,17 @@ pub mod traits;
 
 pub use config::{
     AutomationFile, ConfigError, DashboardFile, DomusConfig, EntitySpec, GitMode, GroupSpec,
-    HomeLocation, RoomSpec, SceneSpec, TemperatureUnit, TraitBinding,
+    HomeLocation, InputSpec, RoomSpec, SceneSpec, TemperatureUnit, TraitBinding,
 };
 pub use dashboard::{DashboardPage, DashboardSection, DashboardWidget};
 pub use events::{
-    DiscoveredDevice, DriverHealth, DriverStatus, EventPayload, KernelEvent, TraceSpan,
+    BridgeMessage, DiscoveredDevice, DriverHealth, DriverStatus, EventPayload, KernelEvent,
+    TraceSpan,
 };
-pub use graph::{EntitySnapshot, EntityView, KernelState, StateMutation};
+pub use graph::{
+    AutomationState, EntitySnapshot, EntityView, InputOverride, InputView, KernelState,
+    StateMutation,
+};
 pub use guardrails::{GuardrailDecision, GuardrailRule, PolicyGuardrails};
 pub use lease::{ExplainReport, Lease, LeaseArbitrator, LeasePriority, TraitExplanation};
 pub use traits::{

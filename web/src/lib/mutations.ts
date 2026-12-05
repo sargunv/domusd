@@ -185,14 +185,6 @@ export function useInvokeAction() {
       ),
     onSuccess: (result, input) => {
       const label = input.label ?? input.action;
-      if (result.shadow) {
-        toast({
-          tone: "info",
-          title: `${label} (shadow mode)`,
-          body: "Recorded in shadow mode; set automation mode to enforce to dispatch.",
-        });
-        return;
-      }
       const parts: string[] = [];
       if (result.immediate_actions > 0) {
         parts.push(
@@ -218,6 +210,74 @@ export function useInvokeAction() {
       toast({
         tone: "fault",
         title: `Couldn't run ${input.label ?? input.action}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+export function useSetInput() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (input: { key: string; value: unknown; label?: string }) =>
+      unwrap(
+        api.PUT("/api/v1/inputs/{key}", {
+          params: { path: { key: input.key } },
+          body: { value: input.value },
+        }),
+      ),
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't update ${input.label ?? input.key}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+export function useResetInput() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (input: { key: string; label?: string }) =>
+      unwrap(
+        api.DELETE("/api/v1/inputs/{key}", {
+          params: { path: { key: input.key } },
+        }),
+      ),
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't reset ${input.label ?? input.key}`,
+        body: errorMessage(error),
+      });
+    },
+    onSettled: invalidate,
+  });
+}
+
+export function useSetAutomationEnabled() {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (input: { name: string; enabled: boolean; title?: string }) =>
+      unwrap(
+        api.PUT("/api/v1/automations/{name}", {
+          params: { path: { name: input.name } },
+          body: { enabled: input.enabled },
+        }),
+      ),
+    onSuccess: (result, input) => {
+      toast({
+        tone: "ok",
+        title: `${input.title ?? input.name} ${result.enabled ? "enabled" : "disabled"}`,
+      });
+    },
+    onError: (error, input) => {
+      toast({
+        tone: "fault",
+        title: `Couldn't update ${input.title ?? input.name}`,
         body: errorMessage(error),
       });
     },

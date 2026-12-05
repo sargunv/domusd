@@ -96,7 +96,6 @@ model EntityView {
   observed: Record<ObservedTrait>;
   active_leases: Lease[];
   matter_expose: boolean;
-  read_only: boolean;
   automation_wants: Record<unknown>;
   trigger_actions?: string[];
 }
@@ -145,7 +144,6 @@ model ActionInvokeResult {
   handled_by: string[];
   immediate_actions: int32;
   delayed_actions: int32;
-  shadow: boolean;
   trace_id: string;
 }
 
@@ -160,6 +158,7 @@ model DashboardWidget {
   title?: string | null;
   entity_ids?: string[];
   metrics?: string[];
+  key?: string | null;
 }
 
 model DashboardSection {
@@ -179,20 +178,51 @@ model DashboardsResponse {
   dashboards: DashboardPage[];
 }
 
-enum AutomationMode {
-  shadow,
-  enforce,
+model InputView {
+  key: string;
+  label: string;
+  value: unknown;
+  default: unknown;
+  overridden: boolean;
+  min?: float64 | null;
+  max?: float64 | null;
+  step?: float64 | null;
+  unit?: string | null;
+  options?: string[];
+  updated_at?: utcDateTime | null;
+  updated_by?: string | null;
+}
+
+model InputsResponse {
+  inputs: InputView[];
+}
+
+model SetInputRequest {
+  value: unknown;
 }
 
 model AutomationFile {
   name: string;
   path: string;
-  mode: AutomationMode;
   source: string;
+  enabled: boolean;
+  updated_at?: utcDateTime | null;
+  updated_by?: string | null;
 }
 
 model AutomationsResponse {
   automations: AutomationFile[];
+}
+
+model SetAutomationEnabledRequest {
+  enabled: boolean;
+}
+
+model AutomationStateResponse {
+  name: string;
+  enabled: boolean;
+  updated_at: utcDateTime;
+  updated_by: string;
 }
 
 model DiscoveredDevice {
@@ -229,7 +259,6 @@ model DriverHealth {
   status: DriverStatus;
   message?: string | null;
   last_seen: utcDateTime;
-  read_only: boolean;
 }
 
 model DriversResponse {
@@ -703,7 +732,6 @@ model AppleTvPairFinishRequest {
   target_id?: string | null;
   host?: string | null;
   configure_bridge?: boolean;
-  read_only?: boolean | null;
 }
 
 model AppleTvPairFinishResponse {
@@ -719,7 +747,6 @@ model SmartHqLoginRequest {
   region?: string;
   secret_name?: string;
   configure_bridge?: boolean;
-  read_only?: boolean | null;
 }
 
 model SmartHqMfaRequest {
@@ -728,7 +755,6 @@ model SmartHqMfaRequest {
   region?: string;
   secret_name?: string;
   configure_bridge?: boolean;
-  read_only?: boolean | null;
 }
 
 model SmartHqAuthResponse {
@@ -757,7 +783,6 @@ model NestExchangeRequest {
   redirect_uri?: string;
   code_or_url: string;
   configure_bridge?: boolean;
-  read_only?: boolean | null;
 }
 
 model NestDiscoveredDevice {
@@ -779,7 +804,6 @@ model ConfiguredIntegration {
   summary: string;
   status: string;
   message?: string | null;
-  read_only: boolean;
   target_id?: string | null;
   host?: string | null;
   project_id?: string | null;
@@ -836,8 +860,38 @@ interface KernelApi {
     @body body?: InvokeActionRequest,
   ): ActionInvokeResult;
 
+  @get @route("/inputs") listInputs(): InputsResponse;
+  @put @route("/inputs/{key}") setInput(
+    @path key: string,
+    @body body: SetInputRequest,
+  ):
+    | InputView
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 404;
+        @body body: ApiError;
+      };
+  @delete @route("/inputs/{key}") resetInput(@path key: string):
+    | InputView
+    | {
+        @statusCode statusCode: 404;
+        @body body: ApiError;
+      };
+
   @get @route("/dashboards") listDashboards(): DashboardsResponse;
   @get @route("/automations") listAutomations(): AutomationsResponse;
+  @put @route("/automations/{name}") setAutomationEnabled(
+    @path name: string,
+    @body body: SetAutomationEnabledRequest,
+  ):
+    | AutomationStateResponse
+    | {
+        @statusCode statusCode: 404;
+        @body body: ApiError;
+      };
   @get @route("/discovery") listDiscovery(): DiscoveryResponse;
   @post @route("/discovery/draft") draftDiscoveryEntity(
     @body body: DiscoveryDraftRequest,
@@ -957,10 +1011,6 @@ interface KernelApi {
   @post @route("/agent/sessions/{id}/cancel") cancelAgentRun(
     @path id: string,
   ): CancelAgentRunResponse;
-  @post @route("/agent/triage") runAgentTriage(): {
-    @statusCode statusCode: 202;
-    @body body: AgentRunAcceptedResponse;
-  };
   @get @route("/agent/proposals/{id}") getAgentProposal(
     @path id: string,
   ): AgentConfigProposal;

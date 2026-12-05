@@ -106,16 +106,23 @@ fn starlark_string_completions(
             })
             .collect();
     }
-    // `param(world, "...`
-    if prefix.contains("param(") && !prefix[prefix.rfind("param(").unwrap_or(0)..].contains(')') {
+    // `input(world, "...` or `input_slider("...` / `input_toggle("...` / `input_select("...`
+    if ["input(", "input_slider(", "input_toggle(", "input_select("]
+        .iter()
+        .any(|fn_pat| {
+            prefix
+                .rfind(fn_pat)
+                .is_some_and(|p| !prefix[p..].contains(')'))
+        })
+    {
         return cfg
-            .params
+            .inputs
             .iter()
-            .map(|(k, v)| {
+            .map(|(k, spec)| {
                 json!({
                     "label": k,
                     "kind": 12, // Value
-                    "detail": format!("param = {v}"),
+                    "detail": format!("default = {}", spec.default),
                 })
             })
             .collect();
@@ -272,10 +279,6 @@ fn toml_completions(
         let headers: &[(&str, &str)] = if rel_path == "domusd.toml" {
             &[
                 ("location", "Home latitude/longitude/timezone"),
-                (
-                    "bridges.home_assistant",
-                    "Home Assistant bridge configuration",
-                ),
                 ("bridges.lifx", "LIFX local UDP driver configuration"),
                 (
                     "bridges.lutron_leap",
@@ -322,12 +325,8 @@ fn toml_completions(
                     "Friendly `content_id` -> audio stream URI mappings",
                 ),
                 (
-                    "params",
-                    "Typed parameters readable via `param(world, key, default)`",
-                ),
-                (
-                    "automation_modes",
-                    "Per-automation `enforce` or `shadow` mode overrides",
+                    "inputs.",
+                    "Mutable automation input `[inputs.<key>]` with explicit `default`",
                 ),
             ]
         } else {
@@ -359,22 +358,20 @@ fn toml_completions(
         &["name", "members"]
     } else if section.starts_with("scenes.") {
         &["name", "description", "actions"]
+    } else if section.starts_with("inputs.") {
+        &["default", "label", "min", "max", "step", "unit", "options"]
     } else if section == "location" {
         &["latitude", "longitude", "timezone"]
     } else if section.starts_with("bridges.") {
         &[
             "id",
-            "url",
             "host",
             "port",
             "hosts",
             "broadcast",
             "mac",
             "client_key",
-            "read_only",
             "poll_interval_secs",
-            "token_file",
-            "token_env",
             "api_key_env",
             "api_key_file",
             "ca_cert_file",

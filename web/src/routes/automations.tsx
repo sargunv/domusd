@@ -15,26 +15,14 @@ import {
 } from "../lib/automations";
 import { requestConfigJump } from "../lib/config-drafts";
 import { automationConflict } from "../lib/devices";
+import { useSetAutomationEnabled } from "../lib/mutations";
 import { automationsQuery, entitiesQuery } from "../lib/queries";
 import { useTemperatureUnit } from "../lib/units";
 import { Badge } from "../ui/badge";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { ErrorState, Loading } from "../ui/state";
-import { Tip } from "../ui/tooltip";
-
-const MODE = {
-  enforce: {
-    tone: "ok",
-    label: "Enforce",
-    hint: "Commands devices when its rules say so.",
-  },
-  shadow: {
-    tone: "steel",
-    label: "Shadow",
-    hint: "Computes what it would do and shows it, without commanding anything.",
-  },
-} as const;
+import { Toggle } from "../ui/toggle";
 
 const linkButton = buttonStyles({ variant: "default" });
 
@@ -47,30 +35,44 @@ function AutomationCard({
 }) {
   const navigate = useNavigate();
   const unit = useTemperatureUnit();
+  const toggleAutomation = useSetAutomationEnabled();
   const touched = entitiesInSource(automation.source, new Set(byId.keys()));
   const summary = sourceSummary(automation.source);
-  const mode = MODE[automation.mode];
   const title = automationTitle(automation.name);
   const source = automation.source.replace(/\s+$/, "");
   return (
-    <li className="grid min-w-0 gap-3 rounded-[8px] border border-line bg-surface px-4 py-3.5">
+    <li
+      className={cx(
+        "grid min-w-0 gap-3 rounded-[8px] border border-line bg-surface px-4 py-3.5",
+        !automation.enabled && "opacity-75",
+      )}
+    >
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <div className="grid min-w-[min(12rem,100%)] flex-1 gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {title}
             </h2>
-            <Tip content={mode.hint}>
-              <Badge tone={mode.tone} className="cursor-help">
-                {mode.label}
-              </Badge>
-            </Tip>
+            {!automation.enabled && <Badge tone="neutral">Disabled</Badge>}
           </div>
           <p className="truncate font-mono text-[12px] text-ink-3">
             {automation.path}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
+          <Toggle
+            checked={automation.enabled}
+            tone="focus"
+            label={`${automation.enabled ? "Disable" : "Enable"} ${title}`}
+            pending={toggleAutomation.isPending}
+            onCheckedChange={(enabled) =>
+              toggleAutomation.mutate({
+                name: automation.name,
+                enabled,
+                title,
+              })
+            }
+          />
           <Link
             to="/config"
             search={{ file: automation.path }}
@@ -165,8 +167,7 @@ function EmptyAutomations() {
         <p className="max-w-prose text-[13.5px] leading-relaxed text-ink-2">
           Automations are small Starlark files under{" "}
           <code className="font-mono text-[12px] text-ink">automations/</code>{" "}
-          that reconcile your devices toward what they should be. New ones start
-          in shadow mode, so you can watch what they would do first.
+          that reconcile your devices toward what they should be.
         </p>
       </div>
       <Link
@@ -174,7 +175,7 @@ function EmptyAutomations() {
         search={{
           new: true,
           prompt:
-            "Draft a new Starlark automation for my home in shadow mode. Ask me what it should do first.",
+            "Draft a new Starlark automation for my home. Ask me what it should do first.",
         }}
         className={buttonStyles({ variant: "primary", size: "md" })}
       >
@@ -185,7 +186,7 @@ function EmptyAutomations() {
   );
 }
 
-/** Every Starlark automation, its mode, and the devices it steers. */
+/** Every Starlark automation, its live enabled state, and the devices it steers. */
 export function AutomationsRoute() {
   const automations = useQuery(automationsQuery);
   const entities = useQuery(entitiesQuery);
@@ -199,7 +200,7 @@ export function AutomationsRoute() {
   const list = [...(automations.data?.automations ?? [])].sort((a, b) =>
     a.name.localeCompare(b.name),
   );
-  const enforced = list.filter((item) => item.mode === "enforce").length;
+  const enabledCount = list.filter((item) => item.enabled).length;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="shrink-0 border-b border-line bg-bg">
@@ -209,7 +210,7 @@ export function AutomationsRoute() {
           </h1>
           {list.length > 0 && (
             <span className="text-[12.5px] text-ink-3 tabular-nums">
-              {enforced} enforced, {list.length - enforced} in shadow
+              {enabledCount} of {list.length} enabled
             </span>
           )}
         </div>

@@ -15,7 +15,6 @@ base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 domus-agent.workspace = true
-domus-bridge-ha.workspace = true
 domus-core.workspace = true
 domus-drivers.workspace = true
 domus-matter.workspace = true

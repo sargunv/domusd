@@ -1,6 +1,6 @@
 # Level-triggered solar-noon centered grow light reconciler.
 def reconcile(world, clock):
-    hours = param(world, "grow_light_daily_hours", 5.0)
+    hours = input(world, "grow_light_daily_hours", 5.0)
     half = duration(hours=hours / 2.0)
     noon = clock["solar_noon"]
     should_be_on = (noon - half) <= clock["now"] and clock["now"] <= (

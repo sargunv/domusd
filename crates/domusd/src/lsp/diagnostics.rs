@@ -296,7 +296,6 @@ fn diagnose_toml(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDiagno
                     valid_entities.insert(e.as_str());
                 }
                 const KNOWN_DRIVERS: &[&str] = &[
-                    "home_assistant",
                     "lifx",
                     "sonos",
                     "awair",

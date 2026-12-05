@@ -160,7 +160,6 @@ function SmartHqFlow({
             password,
             region,
             configure_bridge: true,
-            read_only: false,
           },
         }),
       ),
@@ -202,7 +201,6 @@ function SmartHqFlow({
             code: mfaCode.trim(),
             region,
             configure_bridge: true,
-            read_only: false,
           },
         }),
       ),
@@ -449,7 +447,6 @@ function AppleTvFlow({
             target_id: normalizedId,
             host: host.trim(),
             configure_bridge: true,
-            read_only: false,
           },
         }),
       ),
@@ -715,7 +712,6 @@ function NestSdmFlow({
             redirect_uri: redirectUri.trim(),
             code_or_url: codeOrUrl.trim(),
             configure_bridge: true,
-            read_only: false,
           },
         }),
       ),
@@ -1417,14 +1413,6 @@ export function IntegrationsPanel() {
                     <span className="min-w-0 truncate text-[13.5px] font-medium text-ink">
                       {item.name}
                     </span>
-                    {item.read_only && (
-                      <Badge
-                        tone="steel"
-                        title="Shadow mode: this integration reports state but won't switch devices."
-                      >
-                        Read-only
-                      </Badge>
-                    )}
                   </div>
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[13px]">
                     <span

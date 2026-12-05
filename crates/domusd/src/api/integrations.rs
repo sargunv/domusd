@@ -30,7 +30,6 @@ pub struct ConfiguredIntegration {
     pub summary: String,
     pub status: String,
     pub message: Option<String>,
-    pub read_only: bool,
     pub target_id: Option<String>,
     pub host: Option<String>,
     pub project_id: Option<String>,
@@ -74,7 +73,6 @@ pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoRe
                 .map(|h| driver_status_str(h.status).to_string())
                 .unwrap_or_else(|| "connecting".to_string()),
             message: health.and_then(|h| h.message.clone()),
-            read_only: atv.read_only,
             target_id: Some(atv.id.clone()),
             host: Some(atv.host.clone()),
             project_id: None,
@@ -93,7 +91,6 @@ pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoRe
                 .map(|h| driver_status_str(h.status).to_string())
                 .unwrap_or_else(|| "connecting".to_string()),
             message: health.and_then(|h| h.message.clone()),
-            read_only: nest.read_only,
             target_id: None,
             host: None,
             project_id: Some(nest.project_id.clone()),
@@ -112,7 +109,6 @@ pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoRe
                 .map(|h| driver_status_str(h.status).to_string())
                 .unwrap_or_else(|| "connecting".to_string()),
             message: health.and_then(|h| h.message.clone()),
-            read_only: shq.read_only,
             target_id: None,
             host: None,
             project_id: None,
@@ -209,8 +205,6 @@ pub struct AppleTvPairFinishRequest {
     host: Option<String>,
     #[serde(default)]
     configure_bridge: bool,
-    #[serde(default)]
-    read_only: Option<bool>,
 }
 
 pub async fn discover_apple_tvs() -> ApiResult<impl IntoResponse> {
@@ -352,17 +346,7 @@ pub async fn apple_tv_pair_finish(
         configured = maybe_update_domusd_toml(
             &rt,
             &format!("feat(apple_tv): configure {target_id} ({protocol})"),
-            |doc| {
-                upsert_apple_tv_bridge(
-                    doc,
-                    target_id,
-                    host,
-                    protocol,
-                    &secret_name,
-                    client_name,
-                    req.read_only.unwrap_or(false),
-                )
-            },
+            |doc| upsert_apple_tv_bridge(doc, target_id, host, protocol, &secret_name, client_name),
         )
         .await?;
     }
@@ -392,8 +376,6 @@ pub struct SmartHqLoginRequest {
     secret_name: String,
     #[serde(default = "default_true")]
     configure_bridge: bool,
-    #[serde(default)]
-    read_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -406,8 +388,6 @@ pub struct SmartHqMfaRequest {
     secret_name: String,
     #[serde(default = "default_true")]
     configure_bridge: bool,
-    #[serde(default)]
-    read_only: Option<bool>,
 }
 
 fn default_smarthq_region() -> String {
@@ -450,7 +430,6 @@ pub async fn smarthq_login(
                 &refresh_token,
                 region,
                 req.configure_bridge,
-                req.read_only.unwrap_or(false),
             )
             .await?;
             Ok(Json(json!({
@@ -536,7 +515,6 @@ pub async fn smarthq_mfa_submit(
         &refresh_token,
         region,
         req.configure_bridge,
-        req.read_only.unwrap_or(false),
     )
     .await?;
 
@@ -553,7 +531,6 @@ async fn finalize_smarthq_auth(
     refresh_token: &str,
     region: &str,
     configure_bridge: bool,
-    read_only: bool,
 ) -> ApiResult<bool> {
     let key = secret_name.trim();
     rt.store
@@ -564,7 +541,7 @@ async fn finalize_smarthq_auth(
 
     let configured = if configure_bridge {
         maybe_update_domusd_toml(rt, "feat(smarthq): configure SmartHQ bridge", |doc| {
-            upsert_smarthq_bridge(doc, region, key, read_only)
+            upsert_smarthq_bridge(doc, region, key)
         })
         .await?
     } else {
@@ -599,8 +576,6 @@ pub struct NestExchangeRequest {
     code_or_url: String,
     #[serde(default = "default_true")]
     configure_bridge: bool,
-    #[serde(default)]
-    read_only: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -726,7 +701,7 @@ pub async fn nest_exchange(
     rt.mark_bridges_dirty();
     let configured = if req.configure_bridge {
         maybe_update_domusd_toml(&rt, "feat(nest_sdm): configure Nest SDM bridge", |doc| {
-            upsert_nest_bridge(doc, project_id, req.read_only.unwrap_or(false))
+            upsert_nest_bridge(doc, project_id)
         })
         .await?
     } else {
@@ -801,16 +776,15 @@ fn ensure_bridges_table(doc: &mut DocumentMut) -> &mut Table {
         .expect("bridges is a TOML table")
 }
 
-fn upsert_smarthq_bridge(doc: &mut DocumentMut, region: &str, secret_name: &str, read_only: bool) {
+fn upsert_smarthq_bridge(doc: &mut DocumentMut, region: &str, secret_name: &str) {
     let bridges = ensure_bridges_table(doc);
     let mut tbl = Table::new();
     tbl["region"] = value(region);
     tbl["refresh_token_env"] = value(secret_name);
-    tbl["read_only"] = value(read_only);
     bridges["smarthq"] = Item::Table(tbl);
 }
 
-fn upsert_nest_bridge(doc: &mut DocumentMut, project_id: &str, read_only: bool) {
+fn upsert_nest_bridge(doc: &mut DocumentMut, project_id: &str) {
     let bridges = ensure_bridges_table(doc);
     let mut tbl = Table::new();
     tbl["project_id"] = value(project_id);
@@ -818,7 +792,6 @@ fn upsert_nest_bridge(doc: &mut DocumentMut, project_id: &str, read_only: bool) 
     tbl["client_secret_env"] = value("DOMUSD_NEST_CLIENT_SECRET");
     tbl["refresh_token_env"] = value("DOMUSD_NEST_REFRESH_TOKEN");
     tbl["poll_interval_secs"] = value(60i64);
-    tbl["read_only"] = value(read_only);
     bridges["nest_sdm"] = Item::Table(tbl);
 }
 
@@ -829,7 +802,6 @@ fn upsert_apple_tv_bridge(
     protocol: &str,
     secret_name: &str,
     client_name: &str,
-    read_only: bool,
 ) {
     let bridges = ensure_bridges_table(doc);
     if !bridges.contains_key("apple_tv") {
@@ -861,6 +833,5 @@ fn upsert_apple_tv_bridge(
     tbl[cred_key] = value(secret_name);
     tbl["client_name"] = value(client_name);
     tbl["poll_interval_secs"] = value(15i64);
-    tbl["read_only"] = value(read_only);
     arr.push(tbl);
 }

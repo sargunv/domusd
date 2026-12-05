@@ -47,7 +47,6 @@ export function entity(overrides: Partial<EntityView> = {}): EntityView {
     observed: {},
     active_leases: [],
     matter_expose: false,
-    read_only: false,
     automation_wants: {},
     ...overrides,
   };

@@ -39,7 +39,6 @@ import {
   BrightnessSlider,
   mediaDesired,
   PowerToggle,
-  ReadOnlyTip,
   usePower,
   type OverrideOptions,
 } from "./controls";
@@ -115,34 +114,28 @@ export function MediaKey({
   const value = observed(entity, "media_player")?.value;
   const playing = str(value, "state") === "playing";
   return (
-    <ReadOnlyTip entity={entity}>
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label={playing ? `Pause ${label}` : `Play ${label}`}
-        disabled={value === undefined || entity.read_only}
-        onClick={() =>
-          acquire.mutate({
-            entityId: entity.id,
-            label,
-            desired: mediaDesired(entity, {
-              state: playing ? "paused" : "playing",
-            }),
-            reason:
-              options?.reason ??
-              (playing ? "Paused from Home" : "Played from Home"),
-            ttlSeconds: options?.ttlSeconds,
-            quiet: true,
-          })
-        }
-      >
-        {playing ? (
-          <Pause className="size-3.5" />
-        ) : (
-          <Play className="size-3.5" />
-        )}
-      </Button>
-    </ReadOnlyTip>
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={playing ? `Pause ${label}` : `Play ${label}`}
+      disabled={value === undefined}
+      onClick={() =>
+        acquire.mutate({
+          entityId: entity.id,
+          label,
+          desired: mediaDesired(entity, {
+            state: playing ? "paused" : "playing",
+          }),
+          reason:
+            options?.reason ??
+            (playing ? "Paused from Home" : "Played from Home"),
+          ttlSeconds: options?.ttlSeconds,
+          quiet: true,
+        })
+      }
+    >
+      {playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+    </Button>
   );
 }
 

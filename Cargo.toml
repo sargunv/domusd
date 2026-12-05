@@ -5,7 +5,6 @@ members = [
   "crates/domus-core",
   "crates/domus-store",
   "crates/domus-starlark",
-  "crates/domus-bridge-ha",
   "crates/domus-drivers",
   "crates/domus-matter",
   "crates/domus-agent",
@@ -102,7 +101,6 @@ atv = { path = "crates/atv" }
 domus-core = { path = "crates/domus-core" }
 domus-store = { path = "crates/domus-store" }
 domus-starlark = { path = "crates/domus-starlark" }
-domus-bridge-ha = { path = "crates/domus-bridge-ha" }
 domus-drivers = { path = "crates/domus-drivers" }
 domus-matter = { path = "crates/domus-matter" }
 domus-agent = { path = "crates/domus-agent" }

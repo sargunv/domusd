@@ -116,11 +116,10 @@ export function isControllable(entity: EntityView): boolean {
 /**
  * The override in effect for a trait, but only while it is still on its way
  * to the device: newer than the device's last change, and asking for
- * something the device doesn't report yet. Read-only entities never act on
- * overrides, so they never have one in flight.
+ * something the device doesn't report yet.
  */
 export function inFlight(entity: EntityView | undefined, kind: TraitKind) {
-  if (entity === undefined || entity.read_only) {
+  if (entity === undefined) {
     return undefined;
   }
   const lease = winningLease(entity, kind);
@@ -298,7 +297,7 @@ function isFields(value: unknown): value is Fields {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** What an automation (enforced or shadow) asks of one of an entity's traits. */
+/** What an automation asks of one of an entity's traits. */
 export function automationWant(
   entity: EntityView,
   kind: TraitKind,
@@ -308,9 +307,9 @@ export function automationWant(
 }
 
 /**
- * Whether any automation, enforced or in shadow mode, targets this entity
- * right now. Without one, "auto" means nothing for the device, and views
- * never mention overrides, following automations or resuming auto.
+ * Whether any automation targets this entity right now. Without one, "auto"
+ * means nothing for the device, and views never mention overrides, following
+ * automations or resuming auto.
  */
 export function hasAutomationIntent(entity: EntityView): boolean {
   return Object.keys(entity.automation_wants ?? {}).length > 0;
@@ -405,19 +404,12 @@ export function automationConflict(
  * The switch a person sees and taps. It shows where the device is heading
  * (a tap in flight, then a command the device hasn't confirmed, then what
  * it reports), so a mistaken tap can be undone straight away. It is never
- * disabled while reconciling; only read-only (shadow) devices refuse taps.
+ * disabled while reconciling.
  */
 export function powerToggleState(
   entity: EntityView,
   intent: boolean | null = null,
 ): { checked: boolean; disabled: boolean; reconciling: boolean } {
-  if (entity.read_only) {
-    return {
-      checked: powerState(entity).on,
-      disabled: true,
-      reconciling: false,
-    };
-  }
   const power = powerState(entity);
   const checked = intent ?? power.pending ?? power.on;
   return {

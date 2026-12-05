@@ -12,6 +12,43 @@ use crate::lease::{ExplainReport, Lease, LeaseArbitrator, LeasePriority};
 use crate::traits::{ObservedTrait, TraitKind, TraitValue, ValueQuality};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InputOverride {
+    pub value: serde_json::Value,
+    pub updated_at: DateTime<Utc>,
+    pub updated_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InputView {
+    pub key: String,
+    pub label: String,
+    pub value: serde_json::Value,
+    pub default: serde_json::Value,
+    pub overridden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AutomationState {
+    pub enabled: bool,
+    pub updated_at: DateTime<Utc>,
+    pub updated_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EntityView {
     pub id: String,
     pub name: String,
@@ -21,13 +58,8 @@ pub struct EntityView {
     pub observed: BTreeMap<TraitKind, ObservedTrait>,
     pub active_leases: Vec<Lease>,
     pub matter_expose: bool,
-    /// True when this entity has controllable traits whose bound driver(s) are
-    /// currently in read-only / shadow mode.
-    #[serde(default)]
-    pub read_only: bool,
-    /// Desired trait targets currently expressed by automations (either
-    /// enforced automation overrides or shadow-mode intents). Empty when no
-    /// automation manages this entity.
+    /// Desired trait targets currently held by active automation leases.
+    /// Empty when no automation manages this entity.
     #[serde(default)]
     pub automation_wants: BTreeMap<TraitKind, TraitValue>,
     /// Named action keys declared on this entity's `trigger_only` binding, if any.
@@ -40,7 +72,7 @@ pub struct EntitySnapshot {
     pub entities: BTreeMap<String, EntityView>,
     pub rooms: BTreeMap<String, String>,
     pub groups: BTreeMap<String, Vec<String>>,
-    pub params: BTreeMap<String, serde_json::Value>,
+    pub inputs: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,12 +89,10 @@ pub struct KernelState {
     pub guardrails: PolicyGuardrails,
     pub drivers: BTreeMap<String, DriverHealth>,
     pub discovery_inbox: BTreeMap<(String, String), DiscoveredDevice>,
-    /// Monotonic counter incremented on every config reload so stale in-flight
-    /// script evaluations cannot repopulate `shadow_intents`.
-    pub config_generation: u64,
-    /// Latest shadow-mode automation intents grouped by automation name ->
-    /// `(entity_id, trait_kind) -> desired`.
-    pub shadow_intents: BTreeMap<String, BTreeMap<(String, TraitKind), TraitValue>>,
+    /// Runtime overrides for declarative `[inputs.<key>]` entries.
+    pub input_overrides: BTreeMap<String, InputOverride>,
+    /// Runtime enabled/disabled overrides for `automations/*.star` (defaults to enabled).
+    pub automation_states: BTreeMap<String, AutomationState>,
     /// Reverse index `(driver, device_id)` -> list of `(entity_id, trait_kind)`.
     binding_index: BTreeMap<(String, String), Vec<(String, TraitKind)>>,
 }
@@ -78,8 +108,8 @@ impl KernelState {
             guardrails,
             drivers: BTreeMap::new(),
             discovery_inbox: BTreeMap::new(),
-            config_generation: 0,
-            shadow_intents: BTreeMap::new(),
+            input_overrides: BTreeMap::new(),
+            automation_states: BTreeMap::new(),
             binding_index,
         }
     }
@@ -104,41 +134,63 @@ impl KernelState {
         self.binding_index = build_binding_index(&config);
         self.discovery_inbox
             .retain(|key, _| !self.binding_index.contains_key(key));
-        self.config_generation = self.config_generation.wrapping_add(1);
-        self.shadow_intents.clear();
+        self.input_overrides.retain(|key, ov| {
+            config
+                .inputs
+                .get(key)
+                .is_some_and(|spec| spec.validate_value(key, &ov.value).is_ok())
+        });
         self.config = config;
     }
 
-    pub fn replace_shadow_intents(
-        &mut self,
-        automation: &str,
-        generation: u64,
-        intents: BTreeMap<(String, TraitKind), TraitValue>,
-    ) {
-        if generation != self.config_generation {
-            return;
-        }
-        if intents.is_empty() {
-            self.shadow_intents.remove(automation);
-        } else {
-            self.shadow_intents.insert(automation.to_string(), intents);
-        }
+    pub fn is_automation_enabled(&self, name: &str) -> bool {
+        self.automation_states
+            .get(name)
+            .map(|s| s.enabled)
+            .unwrap_or(true)
     }
 
-    pub fn record_shadow_intent(
+    pub fn input_views(&self) -> Vec<InputView> {
+        self.config
+            .inputs
+            .iter()
+            .map(|(key, spec)| {
+                let ov = self.input_overrides.get(key);
+                InputView {
+                    key: key.clone(),
+                    label: spec.label.clone().unwrap_or_else(|| humanize_key(key)),
+                    value: ov
+                        .map(|o| o.value.clone())
+                        .unwrap_or_else(|| spec.default.clone()),
+                    default: spec.default.clone(),
+                    overridden: ov.is_some(),
+                    min: spec.min,
+                    max: spec.max,
+                    step: spec.step,
+                    unit: spec.unit.clone(),
+                    options: spec.options.clone(),
+                    updated_at: ov.map(|o| o.updated_at),
+                    updated_by: ov.map(|o| o.updated_by.clone()),
+                }
+            })
+            .collect()
+    }
+
+    pub fn release_owner_everywhere(
         &mut self,
-        automation: &str,
-        generation: u64,
-        entity_id: &str,
-        desired: TraitValue,
-    ) {
-        if generation != self.config_generation {
-            return;
+        owner: &str,
+        now: DateTime<Utc>,
+        trace_id: Uuid,
+    ) -> StateMutation {
+        let entity_ids: Vec<String> = self.config.entities.keys().cloned().collect();
+        let mut events = Vec::new();
+        let mut commands = Vec::new();
+        for eid in entity_ids {
+            let m = self.release_lease(&eid, owner, now, trace_id);
+            events.extend(m.events);
+            commands.extend(m.commands);
         }
-        self.shadow_intents
-            .entry(automation.to_string())
-            .or_default()
-            .insert((entity_id.to_string(), desired.kind()), desired);
+        StateMutation { events, commands }
     }
 
     pub fn lookup_bindings(&self, driver: &str, external_device: &str) -> &[(String, TraitKind)] {
@@ -489,11 +541,24 @@ impl KernelState {
             .keys()
             .map(|id| (id.clone(), self.config.expand_target(id)))
             .collect();
+        let inputs = self
+            .config
+            .inputs
+            .iter()
+            .map(|(key, spec)| {
+                let val = self
+                    .input_overrides
+                    .get(key)
+                    .map(|ov| ov.value.clone())
+                    .unwrap_or_else(|| spec.default.clone());
+                (key.clone(), val)
+            })
+            .collect();
         EntitySnapshot {
             entities,
             rooms,
             groups,
-            params: self.config.params.clone(),
+            inputs,
         }
     }
 
@@ -514,52 +579,20 @@ impl KernelState {
             .filter(|l| l.entity_id == id)
             .cloned()
             .collect();
-        let controllable: Vec<_> = spec
-            .traits
-            .iter()
-            .filter(|(k, _)| {
-                matches!(
-                    k,
-                    TraitKind::Switchable
-                        | TraitKind::Dimmable
-                        | TraitKind::ColorTemp
-                        | TraitKind::MediaPlayer
-                        | TraitKind::Climate
-                        | TraitKind::TriggerOnly
-                )
-            })
-            .collect();
-        let read_only = !controllable.is_empty()
-            && controllable.iter().all(|(_, b)| {
-                self.config
-                    .binding_is_read_only(&b.driver, b.primary_device())
-            });
         let trigger_actions = spec
             .traits
             .get(&TraitKind::TriggerOnly)
             .map(|b| b.actions.keys().cloned().collect())
             .unwrap_or_default();
-        let mut automation_wants: BTreeMap<TraitKind, TraitValue> = BTreeMap::new();
-        for per_auto in self.shadow_intents.values() {
-            for ((eid, kind), val) in per_auto {
-                if eid == id {
-                    automation_wants.insert(*kind, val.clone());
-                }
-            }
-        }
         // `active_leases` is ordered winning-first (newest first at equal
-        // priority), so keep the first automation lease per trait and let it
-        // override any shadow-mode intent.
-        let mut enforced_auto: BTreeMap<TraitKind, TraitValue> = BTreeMap::new();
+        // priority), so keep the first automation lease per trait.
+        let mut automation_wants: BTreeMap<TraitKind, TraitValue> = BTreeMap::new();
         for l in &active_leases {
             if l.priority == LeasePriority::Automation {
-                enforced_auto
+                automation_wants
                     .entry(l.trait_kind)
                     .or_insert_with(|| l.desired.clone());
             }
-        }
-        for (kind, val) in enforced_auto {
-            automation_wants.insert(kind, val);
         }
         EntityView {
             id: id.to_string(),
@@ -570,11 +603,24 @@ impl KernelState {
             observed: self.observed.get(id).cloned().unwrap_or_default(),
             active_leases,
             matter_expose: spec.matter_expose,
-            read_only,
             automation_wants,
             trigger_actions,
         }
     }
+}
+
+fn humanize_key(key: &str) -> String {
+    key.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn build_binding_index(

@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use domus_core::{
-    DiscoveredDevice, DriverHealth, DriverStatus, EventPayload, KernelEvent, Lease, LeasePriority,
-    TraceSpan, TraitKind, TraitValue,
+    AutomationState, DiscoveredDevice, DriverHealth, DriverStatus, EventPayload, InputOverride,
+    KernelEvent, Lease, LeasePriority, TraceSpan, TraitKind, TraitValue,
 };
 use sqlx::Row;
 
@@ -370,6 +372,114 @@ impl Store {
         .await?;
         Ok(())
     }
+
+    pub async fn load_input_overrides(
+        &self,
+    ) -> Result<BTreeMap<String, InputOverride>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT key, value_json, updated_at, updated_by
+             FROM input_overrides
+             ORDER BY key ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let key: String = row.get("key");
+            let value_s: String = row.get("value_json");
+            let updated_s: String = row.get("updated_at");
+            let updated_by: String = row.get("updated_by");
+            out.insert(
+                key,
+                InputOverride {
+                    value: serde_json::from_str(&value_s)?,
+                    updated_at: parse_dt(&updated_s)?,
+                    updated_by,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    pub async fn upsert_input_override(
+        &self,
+        key: &str,
+        ov: &InputOverride,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO input_overrides (key, value_json, updated_at, updated_by)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at,
+               updated_by = excluded.updated_by",
+        )
+        .bind(key)
+        .bind(serde_json::to_string(&ov.value)?)
+        .bind(ov.updated_at.to_rfc3339())
+        .bind(&ov.updated_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_input_override(&self, key: &str) -> Result<bool, StoreError> {
+        let res = sqlx::query("DELETE FROM input_overrides WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn load_automation_states(
+        &self,
+    ) -> Result<BTreeMap<String, AutomationState>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT name, enabled, updated_at, updated_by
+             FROM automation_state
+             ORDER BY name ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let name: String = row.get("name");
+            let enabled_i: i64 = row.get("enabled");
+            let updated_s: String = row.get("updated_at");
+            let updated_by: String = row.get("updated_by");
+            out.insert(
+                name,
+                AutomationState {
+                    enabled: enabled_i != 0,
+                    updated_at: parse_dt(&updated_s)?,
+                    updated_by,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    pub async fn upsert_automation_state(
+        &self,
+        name: &str,
+        state: &AutomationState,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO automation_state (name, enabled, updated_at, updated_by)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(name) DO UPDATE SET
+               enabled = excluded.enabled,
+               updated_at = excluded.updated_at,
+               updated_by = excluded.updated_by",
+        )
+        .bind(name)
+        .bind(if state.enabled { 1_i64 } else { 0_i64 })
+        .bind(state.updated_at.to_rfc3339())
+        .bind(&state.updated_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
 
 fn event_meta(payload: &EventPayload) -> (&'static str, Option<&str>) {
@@ -391,7 +501,8 @@ fn event_meta(payload: &EventPayload) -> (&'static str, Option<&str>) {
         EventPayload::CommandEmitted { entity_id, .. } => {
             ("command_emitted", Some(entity_id.as_str()))
         }
-        EventPayload::ShadowIntent { entity_id, .. } => ("shadow_intent", Some(entity_id.as_str())),
+        EventPayload::InputChanged { .. } => ("input_changed", None),
+        EventPayload::AutomationToggled { .. } => ("automation_toggled", None),
         EventPayload::GuardrailDenied { entity_id, .. } => {
             ("guardrail_denied", Some(entity_id.as_str()))
         }

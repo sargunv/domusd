@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -31,12 +31,18 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         )
         .route("/scenes/{id}/activate", post(entities::activate_scene))
         .route("/actions/{action}", post(entities::invoke_action))
+        .route("/inputs", get(entities::list_inputs))
+        .route(
+            "/inputs/{key}",
+            put(entities::set_input).delete(entities::reset_input),
+        )
         .route("/dashboards", get(entities::list_dashboards))
         .route("/ws", get(entities::ws_handler));
 
     // Accessible by member and admin roles (`PUT /config/file` additionally requires admin).
     let member_routes = Router::new()
         .route("/automations", get(entities::list_automations))
+        .route("/automations/{name}", put(entities::set_automation_enabled))
         .route("/discovery", get(config::list_discovery))
         .route("/discovery/draft", post(config::draft_discovery_entity))
         .route("/drivers", get(entities::list_drivers))
@@ -79,7 +85,6 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
             "/agent/sessions/{id}/stream",
             get(agent::stream_agent_session),
         )
-        .route("/agent/triage", post(agent::run_agent_triage))
         .route("/agent/proposals/{id}", get(agent::get_agent_proposal))
         .route("/matter/status", get(entities::get_matter_status))
         .layer(middleware::from_fn(auth::require_member_middleware));
@@ -712,6 +717,201 @@ mod tests {
 
         // Clean up the background run so it does not linger past the test.
         let _ = rt.agent_runs.cancel_run(&rt, session.id).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mutable_inputs_and_runtime_automation_toggle_work_end_to_end() {
+        use axum::body::to_bytes;
+
+        let dir = std::env::temp_dir().join(format!("domusd-inputs-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("automations")).unwrap();
+        std::fs::write(
+            dir.join("domusd.toml"),
+            r#"
+name = "Test Home"
+git_mode = "readonly"
+
+[inputs.grow_light_daily_hours]
+default = 5.0
+min = 0.0
+max = 16.0
+step = 0.5
+unit = "h"
+label = "Grow Light Hours"
+
+[rooms.living_room]
+name = "Living Room"
+
+[entities."living_room.grow_light"]
+name = "Grow Light"
+room = "living_room"
+[entities."living_room.grow_light".traits.switchable]
+driver = "mock"
+device = "grow1"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("automations/grow_lights.star"),
+            r#"
+def reconcile(world, clock):
+    hours = input(world, "grow_light_daily_hours", 5.0)
+    return [intent("living_room.grow_light", power = hours >= 8.0, reason = "threshold")]
+"#,
+        )
+        .unwrap();
+
+        let store = Store::open_in_memory().await.unwrap();
+        let prom = PrometheusBuilder::new().build_recorder().handle();
+        let rt = KernelRuntime::boot(
+            dir.clone(),
+            store,
+            prom,
+            Some("bootstrap-secret".to_string()),
+            HashSet::new(),
+            vec![],
+            None,
+            None,
+            MatterBridgeConfig::default(),
+        )
+        .await
+        .unwrap();
+        let app = build_router(rt.clone(), None);
+
+        // 1. GET /api/v1/inputs returns declared default.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/inputs")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["inputs"][0]["key"], "grow_light_daily_hours");
+        assert_eq!(body["inputs"][0]["value"], 5.0);
+        assert_eq!(body["inputs"][0]["overridden"], false);
+
+        // 2. Out-of-bounds PUT returns 400.
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"value":24.0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Valid PUT persists override and triggers immediate reconcile -> power=true.
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"value":10.0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let updated: serde_json::Value =
+            serde_json::from_slice(&to_bytes(ok.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(updated["value"], 10.0);
+        assert_eq!(updated["overridden"], true);
+        {
+            let st = rt.state.read().await;
+            let leases = st.arbitrator.active_leases(chrono::Utc::now());
+            assert!(leases.iter().any(|l| {
+                l.entity_id == "living_room.grow_light"
+                    && l.owner == "auto:grow_lights"
+                    && l.desired == domus_core::TraitValue::Switchable { on: true }
+            }));
+        }
+
+        // 4. Disabling automation releases its auto:grow_lights lease immediately.
+        let disable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/automations/grow_lights")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disable.status(), StatusCode::OK);
+        {
+            let st = rt.state.read().await;
+            assert!(!st.is_automation_enabled("grow_lights"));
+            assert!(
+                st.arbitrator
+                    .active_leases(chrono::Utc::now())
+                    .iter()
+                    .all(|l| l.owner != "auto:grow_lights")
+            );
+        }
+
+        // 5. Re-enabling automation + resetting input reconciles back to default (power=false).
+        let enable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/automations/grow_lights")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(enable.status(), StatusCode::OK);
+
+        let reset = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset.status(), StatusCode::OK);
+        let reset_val: serde_json::Value =
+            serde_json::from_slice(&to_bytes(reset.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(reset_val["value"], 5.0);
+        assert_eq!(reset_val["overridden"], false);
+        {
+            let st = rt.state.read().await;
+            let leases = st.arbitrator.active_leases(chrono::Utc::now());
+            assert!(leases.iter().any(|l| {
+                l.entity_id == "living_room.grow_light"
+                    && l.owner == "auto:grow_lights"
+                    && l.desired == domus_core::TraitValue::Switchable { on: false }
+            }));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

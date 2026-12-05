@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
-use domus_core::config::AutomationMode;
 use domus_core::{
     DashboardPage, DashboardSection, DashboardWidget, DomusConfig, EntitySnapshot, EventPayload,
     KernelEvent, KernelState, LeasePriority, MediaPlaybackState, TraitValue,
@@ -183,7 +182,7 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok((s + m * 60.0 + h * 3600.0).round() as i64)
     }
 
-    fn param<'v>(
+    fn input<'v>(
         world: Value<'v>,
         key: &str,
         default: Value<'v>,
@@ -191,7 +190,7 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         let json: serde_json::Value = serde_json::from_str(&world.to_json()?)?;
         if let Some(val) = json
-            .get("params")
+            .get("inputs")
             .and_then(|p| p.get(key))
             .filter(|v| !v.is_null())
         {
@@ -592,6 +591,45 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
             "type": "status_badge",
             "label": label,
             "entity_id": entity_id,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn input_slider<'v>(
+        key: &str,
+        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "type": "input_slider",
+            "key": key,
+            "label": label.into_option(),
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn input_toggle<'v>(
+        key: &str,
+        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "type": "input_toggle",
+            "key": key,
+            "label": label.into_option(),
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn input_select<'v>(
+        key: &str,
+        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "type": "input_select",
+            "key": key,
+            "label": label.into_option(),
         });
         Ok(json_to_starlark(&payload, heap))
     }
@@ -1083,6 +1121,50 @@ fn validate_dashboard_refs(
                         });
                     }
                 }
+                DashboardWidget::InputSlider { key, .. } => {
+                    let Some(spec) = config.inputs.get(key) else {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!("input_slider references unknown input '{key}'"),
+                        });
+                    };
+                    if spec.default.as_f64().is_none() {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!("input_slider '{key}' requires a numeric input"),
+                        });
+                    }
+                }
+                DashboardWidget::InputToggle { key, .. } => {
+                    let Some(spec) = config.inputs.get(key) else {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!("input_toggle references unknown input '{key}'"),
+                        });
+                    };
+                    if !spec.default.is_boolean() {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!("input_toggle '{key}' requires a boolean input"),
+                        });
+                    }
+                }
+                DashboardWidget::InputSelect { key, .. } => {
+                    let Some(spec) = config.inputs.get(key) else {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!("input_select references unknown input '{key}'"),
+                        });
+                    };
+                    if !spec.default.is_string() || spec.options.is_empty() {
+                        return Err(ScriptError::ReturnShape {
+                            file: file.to_string(),
+                            message: format!(
+                                "input_select '{key}' requires a string input with non-empty options"
+                            ),
+                        });
+                    }
+                }
             }
         }
     }
@@ -1093,7 +1175,6 @@ fn validate_dashboard_refs(
 pub struct SimulatedAction {
     pub timestamp: DateTime<Utc>,
     pub automation: String,
-    pub mode: AutomationMode,
     pub entity_id: String,
     pub driver: Option<String>,
     pub desired: Option<TraitValue>,
@@ -1207,7 +1288,6 @@ pub fn simulate(
                             Ok(list) => apply_sim_actions(
                                 &mut state,
                                 &auto.name,
-                                auto.mode,
                                 list,
                                 ts,
                                 trace_id,
@@ -1226,7 +1306,6 @@ pub fn simulate(
                         Ok(list) => apply_sim_actions(
                             &mut state,
                             &auto.name,
-                            auto.mode,
                             list,
                             t,
                             trace_id,
@@ -1261,7 +1340,6 @@ pub fn simulate(
 fn apply_sim_actions(
     state: &mut KernelState,
     auto_name: &str,
-    mode: AutomationMode,
     list: Vec<ScriptAction>,
     ts: DateTime<Utc>,
     trace_id: Uuid,
@@ -1279,38 +1357,25 @@ fn apply_sim_actions(
                     Some(ms) if ms > 0 => ts + Duration::milliseconds(ms as i64),
                     _ => ts,
                 };
-                if mode == AutomationMode::Shadow {
+                let m = state.apply_lease_request(
+                    &entity_id,
+                    format!("auto:{auto_name}"),
+                    LeasePriority::Automation,
+                    desired,
+                    reason.clone(),
+                    None,
+                    effective_ts,
+                    trace_id,
+                );
+                for (eid, drv, val) in m.commands {
                     out.push(SimulatedAction {
-                        timestamp: effective_ts,
+                        timestamp: ts,
                         automation: auto_name.to_string(),
-                        mode,
-                        driver: state.driver_for(&entity_id, desired.kind()),
-                        entity_id,
-                        desired: Some(desired),
-                        description: format!("shadow intent: {reason}"),
+                        entity_id: eid,
+                        driver: Some(drv),
+                        desired: Some(val),
+                        description: reason.clone(),
                     });
-                } else {
-                    let m = state.apply_lease_request(
-                        &entity_id,
-                        format!("auto:{auto_name}"),
-                        LeasePriority::Automation,
-                        desired,
-                        reason.clone(),
-                        None,
-                        effective_ts,
-                        trace_id,
-                    );
-                    for (eid, drv, val) in m.commands {
-                        out.push(SimulatedAction {
-                            timestamp: ts,
-                            automation: auto_name.to_string(),
-                            mode,
-                            entity_id: eid,
-                            driver: Some(drv),
-                            desired: Some(val),
-                            description: reason.clone(),
-                        });
-                    }
                 }
             }
             ScriptAction::AcquireLease {
@@ -1321,50 +1386,32 @@ fn apply_sim_actions(
                 reason,
                 desired,
             } => {
-                if mode == AutomationMode::Shadow {
+                let m = state.apply_lease_request(
+                    &entity_id,
+                    owner.clone(),
+                    priority,
+                    desired,
+                    reason.clone(),
+                    ttl_seconds.map(Duration::seconds),
+                    ts,
+                    trace_id,
+                );
+                for (eid, drv, val) in m.commands {
                     out.push(SimulatedAction {
                         timestamp: ts,
                         automation: auto_name.to_string(),
-                        mode,
-                        driver: state.driver_for(&entity_id, desired.kind()),
-                        entity_id,
-                        desired: Some(desired),
-                        description: format!(
-                            "shadow lease ({owner}, ttl={ttl_seconds:?}): {reason}"
-                        ),
+                        entity_id: eid,
+                        driver: Some(drv),
+                        desired: Some(val),
+                        description: format!("lease {owner}: {reason}"),
                     });
-                } else {
-                    let m = state.apply_lease_request(
-                        &entity_id,
-                        owner.clone(),
-                        priority,
-                        desired,
-                        reason.clone(),
-                        ttl_seconds.map(Duration::seconds),
-                        ts,
-                        trace_id,
-                    );
-                    for (eid, drv, val) in m.commands {
-                        out.push(SimulatedAction {
-                            timestamp: ts,
-                            automation: auto_name.to_string(),
-                            mode,
-                            entity_id: eid,
-                            driver: Some(drv),
-                            desired: Some(val),
-                            description: format!("lease {owner}: {reason}"),
-                        });
-                    }
                 }
             }
             ScriptAction::ReleaseLease { entity_id, owner } => {
-                if mode == AutomationMode::Enforce {
-                    let _ = state.release_lease(&entity_id, &owner, ts, trace_id);
-                }
+                let _ = state.release_lease(&entity_id, &owner, ts, trace_id);
                 out.push(SimulatedAction {
                     timestamp: ts,
                     automation: auto_name.to_string(),
-                    mode,
                     entity_id,
                     driver: None,
                     desired: None,
@@ -1379,7 +1426,6 @@ fn apply_sim_actions(
                 out.push(SimulatedAction {
                     timestamp: ts,
                     automation: auto_name.to_string(),
-                    mode,
                     entity_id: String::new(),
                     driver: None,
                     desired: None,
@@ -1402,15 +1448,11 @@ mod tests {
     #[test]
     fn validates_and_simulates_demo_home() {
         let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo-home");
-        let mut cfg = DomusConfig::load_dir(&demo).unwrap();
+        let cfg = DomusConfig::load_dir(&demo).unwrap();
         let noon_seattle_utc = Utc.with_ymd_and_hms(2026, 6, 21, 20, 10, 0).unwrap();
         let midnight_seattle_utc = Utc.with_ymd_and_hms(2026, 6, 21, 8, 0, 0).unwrap();
 
         ScriptEngine::validate_config(&cfg, noon_seattle_utc).unwrap();
-
-        for a in &mut cfg.automations {
-            a.mode = AutomationMode::Enforce;
-        }
 
         let button_press = KernelEvent {
             id: Uuid::now_v7(),
@@ -1462,7 +1504,7 @@ def on_action(action, args, world, clock):
             entities: BTreeMap::new(),
             rooms: BTreeMap::new(),
             groups: BTreeMap::new(),
-            params: BTreeMap::new(),
+            inputs: BTreeMap::new(),
         };
         let now = Utc.with_ymd_and_hms(2026, 6, 21, 20, 0, 0).unwrap();
         let mut args = BTreeMap::new();
@@ -1546,7 +1588,7 @@ def dashboard(world):
             entities: BTreeMap::new(),
             rooms: BTreeMap::new(),
             groups: BTreeMap::new(),
-            params: BTreeMap::new(),
+            inputs: BTreeMap::new(),
         };
         let page = ScriptEngine::eval_dashboard("media.star", src, &snap).unwrap();
         assert_eq!(page.id, "media_center");

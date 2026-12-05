@@ -27,7 +27,7 @@ pub mod zigbee2mqtt;
 
 pub use apple_tv::{AppleTvCommandHandle, AppleTvDeviceTarget, spawn_apple_tv_driver};
 pub use atv::HapCredentials as AppleTvCredentials;
-pub use dispatcher::{DispatchOutcome, DriverDispatcher};
+pub use dispatcher::DriverDispatcher;
 pub use esphome::{
     EspHomeDeviceTarget, esphome_press_button, esphome_set_climate, esphome_set_switch,
     spawn_esphome_drivers,

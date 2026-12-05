@@ -1,7 +1,4 @@
 //! Unified local hardware command dispatcher across all native LAN drivers.
-//!
-//! Enforces per-driver `read_only` safety so Strangler-Fig migration off Home
-//! Assistant can proceed one native protocol at a time.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -25,35 +22,21 @@ use crate::webos::{WebOsCommand, WebOsCommandHandle};
 use crate::zigbee2mqtt::Z2mCommandHandle;
 use crate::{LifxBulbState, lifx_set_color_temp, lifx_set_power, parse_mac_bytes};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DispatchOutcome {
-    /// Command was dispatched to live hardware.
-    Executed,
-    /// Driver is configured `read_only = true` or has no native write backend;
-    /// command logged as dry-run only.
-    DryRun,
-}
-
 #[derive(Default)]
 struct DispatcherState {
-    lifx_read_only: bool,
     lifx_bulbs: Arc<RwLock<HashMap<String, LifxBulbState>>>,
     lifx_poll_now: Option<Arc<Notify>>,
-    z2m_read_only: bool,
     z2m: Option<Z2mCommandHandle>,
-    leap_read_only: bool,
     leap: Option<LeapCommandHandle>,
-    sonos_targets: HashMap<String, (String, bool, Option<Arc<Notify>>)>,
+    sonos_targets: HashMap<String, (String, Option<Arc<Notify>>)>,
     sonos_uuids: SonosUuidMap,
     media_presets: BTreeMap<String, String>,
-    esphome_targets: HashMap<String, (String, bool)>,
-    esphome_native_targets: HashMap<String, (bool, EspHomeNativeHandle)>,
-    webos_targets: HashMap<String, (bool, WebOsCommandHandle)>,
-    tuya_targets: HashMap<String, (bool, TuyaCommandHandle)>,
-    apple_tv_targets: HashMap<String, (bool, AppleTvCommandHandle)>,
-    nest_sdm_read_only: bool,
+    esphome_targets: HashMap<String, String>,
+    esphome_native_targets: HashMap<String, EspHomeNativeHandle>,
+    webos_targets: HashMap<String, WebOsCommandHandle>,
+    tuya_targets: HashMap<String, TuyaCommandHandle>,
+    apple_tv_targets: HashMap<String, AppleTvCommandHandle>,
     nest_sdm: Option<NestSdmCommandHandle>,
-    smarthq_read_only: bool,
     smarthq: Option<SmartHqCommandHandle>,
 }
 
@@ -79,25 +62,21 @@ impl DriverDispatcher {
 
     pub async fn register_lifx(
         &self,
-        read_only: bool,
         bulbs: Arc<RwLock<HashMap<String, LifxBulbState>>>,
         poll_now: Arc<Notify>,
     ) {
         let mut st = self.state.write().await;
-        st.lifx_read_only = read_only;
         st.lifx_bulbs = bulbs;
         st.lifx_poll_now = Some(poll_now);
     }
 
-    pub async fn register_z2m(&self, read_only: bool, handle: Z2mCommandHandle) {
+    pub async fn register_z2m(&self, handle: Z2mCommandHandle) {
         let mut st = self.state.write().await;
-        st.z2m_read_only = read_only;
         st.z2m = Some(handle);
     }
 
-    pub async fn register_leap(&self, read_only: bool, handle: LeapCommandHandle) {
+    pub async fn register_leap(&self, handle: LeapCommandHandle) {
         let mut st = self.state.write().await;
-        st.leap_read_only = read_only;
         st.leap = Some(handle);
     }
 
@@ -106,62 +85,44 @@ impl DriverDispatcher {
         st.sonos_uuids = uuids;
     }
 
-    pub async fn register_sonos(
-        &self,
-        id: String,
-        host: String,
-        read_only: bool,
-        poll_now: Option<Arc<Notify>>,
-    ) {
+    pub async fn register_sonos(&self, id: String, host: String, poll_now: Option<Arc<Notify>>) {
         let mut st = self.state.write().await;
-        st.sonos_targets.insert(id, (host, read_only, poll_now));
+        st.sonos_targets.insert(id, (host, poll_now));
     }
 
-    pub async fn register_esphome(&self, id: String, host: String, read_only: bool) {
+    pub async fn register_esphome(&self, id: String, host: String) {
         let mut st = self.state.write().await;
-        st.esphome_targets.insert(id, (host, read_only));
+        st.esphome_targets.insert(id, host);
     }
 
-    pub async fn register_esphome_native(
-        &self,
-        id: String,
-        read_only: bool,
-        handle: EspHomeNativeHandle,
-    ) {
+    pub async fn register_esphome_native(&self, id: String, handle: EspHomeNativeHandle) {
         let mut st = self.state.write().await;
-        st.esphome_native_targets.insert(id, (read_only, handle));
+        st.esphome_native_targets.insert(id, handle);
     }
 
-    pub async fn register_webos(&self, id: String, read_only: bool, handle: WebOsCommandHandle) {
+    pub async fn register_webos(&self, id: String, handle: WebOsCommandHandle) {
         let mut st = self.state.write().await;
-        st.webos_targets.insert(id, (read_only, handle));
+        st.webos_targets.insert(id, handle);
     }
 
-    pub async fn register_apple_tv(
-        &self,
-        id: String,
-        read_only: bool,
-        handle: AppleTvCommandHandle,
-    ) {
+    pub async fn register_apple_tv(&self, id: String, handle: AppleTvCommandHandle) {
         let mut st = self.state.write().await;
-        st.apple_tv_targets.insert(id, (read_only, handle));
+        st.apple_tv_targets.insert(id, handle);
     }
 
-    pub async fn register_nest_sdm(&self, read_only: bool, handle: NestSdmCommandHandle) {
+    pub async fn register_nest_sdm(&self, handle: NestSdmCommandHandle) {
         let mut st = self.state.write().await;
-        st.nest_sdm_read_only = read_only;
         st.nest_sdm = Some(handle);
     }
 
-    pub async fn register_smarthq(&self, read_only: bool, handle: SmartHqCommandHandle) {
+    pub async fn register_smarthq(&self, handle: SmartHqCommandHandle) {
         let mut st = self.state.write().await;
-        st.smarthq_read_only = read_only;
         st.smarthq = Some(handle);
     }
 
-    pub async fn register_tuya(&self, id: String, read_only: bool, handle: TuyaCommandHandle) {
+    pub async fn register_tuya(&self, id: String, handle: TuyaCommandHandle) {
         let mut st = self.state.write().await;
-        st.tuya_targets.insert(id, (read_only, handle));
+        st.tuya_targets.insert(id, handle);
     }
 
     pub async fn dispatch(
@@ -169,20 +130,13 @@ impl DriverDispatcher {
         driver: &str,
         external_device: &str,
         desired: &TraitValue,
-    ) -> anyhow::Result<DispatchOutcome> {
+    ) -> anyhow::Result<()> {
         match driver {
             "lifx" => {
-                let (read_only, bulbs, poll_now) = {
+                let (bulbs, poll_now) = {
                     let st = self.state.read().await;
-                    (
-                        st.lifx_read_only,
-                        st.lifx_bulbs.clone(),
-                        st.lifx_poll_now.clone(),
-                    )
+                    (st.lifx_bulbs.clone(), st.lifx_poll_now.clone())
                 };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
                 let mac_norm = external_device.trim().to_ascii_lowercase();
                 let bulb = {
                     let map = bulbs.read().await;
@@ -217,28 +171,15 @@ impl DriverDispatcher {
                         notify.notify_one();
                     });
                 }
-                Ok(DispatchOutcome::Executed)
+                Ok(())
             }
             "zigbee2mqtt" => {
-                let (read_only, handle) = {
-                    let st = self.state.read().await;
-                    (st.z2m_read_only, st.z2m.clone())
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let handle = self.state.read().await.z2m.clone();
                 let handle = handle.ok_or_else(|| anyhow::anyhow!("zigbee2mqtt not connected"))?;
-                handle.apply_trait(external_device, desired).await?;
-                Ok(DispatchOutcome::Executed)
+                handle.apply_trait(external_device, desired).await
             }
             "lutron_leap" => {
-                let (read_only, leap) = {
-                    let st = self.state.read().await;
-                    (st.leap_read_only, st.leap.clone())
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let leap = self.state.read().await.leap.clone();
                 let leap = leap.ok_or_else(|| anyhow::anyhow!("lutron_leap not connected"))?;
                 let zone_id = parse_zone_id(external_device)
                     .ok_or_else(|| anyhow::anyhow!("invalid Lutron zone '{external_device}'"))?;
@@ -255,8 +196,7 @@ impl DriverDispatcher {
                     }
                     _ => anyhow::bail!("lutron_leap cannot actuate {desired:?}"),
                 };
-                leap.send_zone_level(zone_id, level_pct)?;
-                Ok(DispatchOutcome::Executed)
+                leap.send_zone_level(zone_id, level_pct)
             }
             "sonos" => {
                 let (target, presets, uuids, all_hosts) = {
@@ -264,7 +204,7 @@ impl DriverDispatcher {
                     let all_hosts: Vec<(String, String)> = st
                         .sonos_targets
                         .iter()
-                        .map(|(id, (host, _, _))| (id.clone(), host.clone()))
+                        .map(|(id, (host, _))| (id.clone(), host.clone()))
                         .collect();
                     (
                         st.sonos_targets.get(external_device).cloned(),
@@ -273,12 +213,9 @@ impl DriverDispatcher {
                         all_hosts,
                     )
                 };
-                let Some((host, read_only, poll_now)) = target else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let (host, poll_now) = target.ok_or_else(|| {
+                    anyhow::anyhow!("sonos target '{external_device}' not configured")
+                })?;
                 let res = match desired {
                     TraitValue::MediaPlayer {
                         state,
@@ -321,14 +258,13 @@ impl DriverDispatcher {
                 if let Some(notify) = poll_now {
                     notify.notify_one();
                 }
-                res?;
-                Ok(DispatchOutcome::Executed)
+                res
             }
             "esphome" => {
                 // external_device format: "<node_id>:<domain>-<object_id>"
-                let Some((node_id, entity_part)) = external_device.split_once(':') else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
+                let (node_id, entity_part) = external_device
+                    .split_once(':')
+                    .ok_or_else(|| anyhow::anyhow!("invalid esphome device '{external_device}'"))?;
                 let (native, http_target) = {
                     let st = self.state.read().await;
                     (
@@ -336,13 +272,9 @@ impl DriverDispatcher {
                         st.esphome_targets.get(node_id).cloned(),
                     )
                 };
-                if let Some((read_only, handle)) = native {
-                    if read_only {
-                        return Ok(DispatchOutcome::DryRun);
-                    }
+                if let Some(handle) = native {
                     if let Some(btn_id) = entity_part.strip_prefix("button-") {
-                        handle.press_button(btn_id).await?;
-                        return Ok(DispatchOutcome::Executed);
+                        return handle.press_button(btn_id).await;
                     } else if let Some(climate_id) = entity_part.strip_prefix("climate-") {
                         let TraitValue::Climate {
                             mode,
@@ -352,32 +284,24 @@ impl DriverDispatcher {
                         else {
                             anyhow::bail!("esphome climate entity cannot actuate {desired:?}");
                         };
-                        handle.set_climate(climate_id, mode, *target_temp_c).await?;
-                        return Ok(DispatchOutcome::Executed);
+                        return handle.set_climate(climate_id, mode, *target_temp_c).await;
                     } else if let Some(sw_id) = entity_part.strip_prefix("switch-") {
                         let TraitValue::Switchable { on } = desired else {
                             anyhow::bail!("esphome switch entity cannot actuate {desired:?}");
                         };
-                        handle.set_switch(sw_id, *on).await?;
-                        return Ok(DispatchOutcome::Executed);
+                        return handle.set_switch(sw_id, *on).await;
                     } else if let Some(light_id) = entity_part.strip_prefix("light-") {
                         let TraitValue::Switchable { on } = desired else {
                             anyhow::bail!("esphome light entity cannot actuate {desired:?}");
                         };
-                        handle.set_light(light_id, *on).await?;
-                        return Ok(DispatchOutcome::Executed);
+                        return handle.set_light(light_id, *on).await;
                     }
-                    return Ok(DispatchOutcome::DryRun);
+                    anyhow::bail!("unsupported esphome entity '{entity_part}'");
                 }
-                let Some((host, read_only)) = http_target else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let host = http_target
+                    .ok_or_else(|| anyhow::anyhow!("esphome node '{node_id}' not configured"))?;
                 if let Some(btn_id) = entity_part.strip_prefix("button-") {
-                    esphome_press_button(&host, btn_id).await?;
-                    Ok(DispatchOutcome::Executed)
+                    esphome_press_button(&host, btn_id).await
                 } else if let Some(climate_id) = entity_part.strip_prefix("climate-") {
                     let TraitValue::Climate {
                         mode,
@@ -387,35 +311,32 @@ impl DriverDispatcher {
                     else {
                         anyhow::bail!("esphome climate entity cannot actuate {desired:?}");
                     };
-                    esphome_set_climate(&host, climate_id, mode, *target_temp_c).await?;
-                    Ok(DispatchOutcome::Executed)
+                    esphome_set_climate(&host, climate_id, mode, *target_temp_c).await
                 } else if let Some(sw_id) = entity_part.strip_prefix("switch-") {
                     let TraitValue::Switchable { on } = desired else {
                         anyhow::bail!("esphome switch entity cannot actuate {desired:?}");
                     };
-                    esphome_set_switch(&host, "switch", sw_id, *on).await?;
-                    Ok(DispatchOutcome::Executed)
+                    esphome_set_switch(&host, "switch", sw_id, *on).await
                 } else if let Some(light_id) = entity_part.strip_prefix("light-") {
                     let TraitValue::Switchable { on } = desired else {
                         anyhow::bail!("esphome light entity cannot actuate {desired:?}");
                     };
-                    esphome_set_switch(&host, "light", light_id, *on).await?;
-                    Ok(DispatchOutcome::Executed)
+                    esphome_set_switch(&host, "light", light_id, *on).await
                 } else {
-                    Ok(DispatchOutcome::DryRun)
+                    anyhow::bail!("unsupported esphome entity '{entity_part}'")
                 }
             }
             "webos" => {
-                let target = {
-                    let st = self.state.read().await;
-                    st.webos_targets.get(external_device).cloned()
-                };
-                let Some((read_only, handle)) = target else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let handle = self
+                    .state
+                    .read()
+                    .await
+                    .webos_targets
+                    .get(external_device)
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("webos target '{external_device}' not configured")
+                    })?;
                 match desired {
                     TraitValue::MediaPlayer {
                         state,
@@ -458,7 +379,7 @@ impl DriverDispatcher {
                             }
                             _ => {}
                         }
-                        Ok(DispatchOutcome::Executed)
+                        Ok(())
                     }
                     TraitValue::Switchable { on } => {
                         if *on {
@@ -468,28 +389,23 @@ impl DriverDispatcher {
                         } else if handle.is_connected() {
                             handle.send(WebOsCommand::PowerOff)?;
                         }
-                        Ok(DispatchOutcome::Executed)
+                        Ok(())
                     }
                     _ => anyhow::bail!("webos driver cannot actuate {desired:?}"),
                 }
             }
             "tuya" => {
                 let (target_id, dp_override) = parse_tuya_device_selector(external_device);
-                let target = {
-                    let st = self.state.read().await;
-                    st.tuya_targets.get(target_id).cloned()
-                };
-                let Some((read_only, handle)) = target else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let handle = self
+                    .state
+                    .read()
+                    .await
+                    .tuya_targets
+                    .get(target_id)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("tuya target '{target_id}' not configured"))?;
                 match desired {
-                    TraitValue::Switchable { on } => {
-                        handle.set_switch(dp_override, *on).await?;
-                        Ok(DispatchOutcome::Executed)
-                    }
+                    TraitValue::Switchable { on } => handle.set_switch(dp_override, *on).await,
                     _ => anyhow::bail!("tuya driver cannot actuate {desired:?}"),
                 }
             }
@@ -497,16 +413,16 @@ impl DriverDispatcher {
                 let (target_id, default_action) = external_device
                     .split_once(':')
                     .map_or((external_device, None), |(id, act)| (id, Some(act)));
-                let target = {
-                    let st = self.state.read().await;
-                    st.apple_tv_targets.get(target_id).cloned()
-                };
-                let Some((read_only, handle)) = target else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
+                let handle = self
+                    .state
+                    .read()
+                    .await
+                    .apple_tv_targets
+                    .get(target_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("apple_tv target '{target_id}' not configured")
+                    })?;
                 match desired {
                     TraitValue::MediaPlayer {
                         state, content_id, ..
@@ -516,8 +432,7 @@ impl DriverDispatcher {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
-                            handle.launch_app(app_id).await?;
-                            return Ok(DispatchOutcome::Executed);
+                            return handle.launch_app(app_id).await;
                         }
                         match state {
                             MediaPlaybackState::Off => handle.sleep().await?,
@@ -533,35 +448,30 @@ impl DriverDispatcher {
                             }
                             MediaPlaybackState::Buffering | MediaPlaybackState::Unknown => {}
                         }
-                        Ok(DispatchOutcome::Executed)
+                        Ok(())
                     }
                     TraitValue::Switchable { on } => {
                         if *on {
-                            handle.wake().await?;
+                            handle.wake().await
                         } else {
-                            handle.sleep().await?;
+                            handle.sleep().await
                         }
-                        Ok(DispatchOutcome::Executed)
                     }
                     TraitValue::TriggerOnly { action } => {
                         let act = action.as_deref().or(default_action).unwrap_or("select");
-                        handle.trigger_action(act).await?;
-                        Ok(DispatchOutcome::Executed)
+                        handle.trigger_action(act).await
                     }
                     _ => anyhow::bail!("apple_tv driver cannot actuate {desired:?}"),
                 }
             }
             "nest_sdm" => {
-                let (read_only, handle) = {
-                    let st = self.state.read().await;
-                    (st.nest_sdm_read_only, st.nest_sdm.clone())
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
-                let Some(handle) = handle else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
+                let handle = self
+                    .state
+                    .read()
+                    .await
+                    .nest_sdm
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("nest_sdm not configured"))?;
                 let TraitValue::Climate {
                     mode,
                     target_temp_c,
@@ -572,20 +482,16 @@ impl DriverDispatcher {
                 };
                 handle
                     .set_climate(external_device, mode, *target_temp_c)
-                    .await?;
-                Ok(DispatchOutcome::Executed)
+                    .await
             }
             "smarthq" => {
-                let (read_only, handle) = {
-                    let st = self.state.read().await;
-                    (st.smarthq_read_only, st.smarthq.clone())
-                };
-                if read_only {
-                    return Ok(DispatchOutcome::DryRun);
-                }
-                let Some(handle) = handle else {
-                    return Ok(DispatchOutcome::DryRun);
-                };
+                let handle = self
+                    .state
+                    .read()
+                    .await
+                    .smarthq
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("smarthq not configured"))?;
                 match desired {
                     TraitValue::Climate {
                         mode,
@@ -594,17 +500,15 @@ impl DriverDispatcher {
                     } => {
                         handle
                             .set_oven_climate(external_device, mode, *target_temp_c)
-                            .await?;
-                        Ok(DispatchOutcome::Executed)
+                            .await
                     }
                     TraitValue::Switchable { on } => {
-                        handle.set_oven_light(external_device, *on).await?;
-                        Ok(DispatchOutcome::Executed)
+                        handle.set_oven_light(external_device, *on).await
                     }
                     _ => anyhow::bail!("smarthq driver cannot actuate {desired:?}"),
                 }
             }
-            _ => Ok(DispatchOutcome::DryRun),
+            other => anyhow::bail!("driver '{other}' does not support actuation"),
         }
     }
 }

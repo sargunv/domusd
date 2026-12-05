@@ -9,6 +9,7 @@ def dashboard(world):
                     scene_button("Evening Lights", "evening_lights"),
                     toggle("bathroom.towel_warmer", label="Towel Warmer"),
                     dimmer("bedroom.lamp", label="Bedroom Lamp"),
+                    input_slider("grow_light_daily_hours"),
                 ],
             ),
             section(

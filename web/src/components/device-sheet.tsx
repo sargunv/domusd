@@ -39,7 +39,6 @@ import {
   BrightnessSlider,
   ColorTempSlider,
   PowerToggle,
-  ReadOnlyTip,
   VolumeSlider,
   type OverrideOptions,
 } from "./controls";
@@ -130,31 +129,29 @@ function ClimateStepper({
     });
   };
   return (
-    <ReadOnlyTip entity={entity}>
-      <span className="inline-flex items-center gap-2">
-        <Button
-          variant="subtle"
-          size="icon"
-          aria-label={`Lower ${entity.name} target`}
-          disabled={entity.read_only || target === null}
-          onClick={() => nudge(-1)}
-        >
-          <Minus className="size-3.5" />
-        </Button>
-        <span className="min-w-16 text-center text-[13.5px] font-medium text-ink tabular-nums">
-          {target === null ? "—" : formatTemperature(target, unit)}
-        </span>
-        <Button
-          variant="subtle"
-          size="icon"
-          aria-label={`Raise ${entity.name} target`}
-          disabled={entity.read_only || target === null}
-          onClick={() => nudge(1)}
-        >
-          <Plus className="size-3.5" />
-        </Button>
+    <span className="inline-flex items-center gap-2">
+      <Button
+        variant="subtle"
+        size="icon"
+        aria-label={`Lower ${entity.name} target`}
+        disabled={target === null}
+        onClick={() => nudge(-1)}
+      >
+        <Minus className="size-3.5" />
+      </Button>
+      <span className="min-w-16 text-center text-[13.5px] font-medium text-ink tabular-nums">
+        {target === null ? "—" : formatTemperature(target, unit)}
       </span>
-    </ReadOnlyTip>
+      <Button
+        variant="subtle"
+        size="icon"
+        aria-label={`Raise ${entity.name} target`}
+        disabled={target === null}
+        onClick={() => nudge(1)}
+      >
+        <Plus className="size-3.5" />
+      </Button>
+    </span>
   );
 }
 
@@ -171,48 +168,44 @@ function TriggerPad({ entity }: { entity: EntityView }) {
   if (actions.length === 0) {
     return (
       <Field label="Trigger">
-        <ReadOnlyTip entity={entity}>
-          <Button
-            variant="subtle"
-            size="sm"
-            disabled={entity.read_only || trigger.isPending}
-            onClick={() =>
-              trigger.mutate({ entityId: entity.id, label: entity.name })
-            }
-          >
-            Trigger
-          </Button>
-        </ReadOnlyTip>
+        <Button
+          variant="subtle"
+          size="sm"
+          disabled={trigger.isPending}
+          onClick={() =>
+            trigger.mutate({ entityId: entity.id, label: entity.name })
+          }
+        >
+          Trigger
+        </Button>
       </Field>
     );
   }
   return (
     <div className="mt-1.5 grid gap-1.5">
       <span className="text-[13px] text-ink-2">Actions</span>
-      <ReadOnlyTip entity={entity}>
-        <div className="flex flex-wrap gap-1.5">
-          {actions.map((action) => {
-            const label = formatActionLabel(action);
-            return (
-              <Button
-                key={action}
-                variant="subtle"
-                size="sm"
-                disabled={entity.read_only || trigger.isPending}
-                onClick={() =>
-                  trigger.mutate({
-                    entityId: entity.id,
-                    action,
-                    label: `${entity.name}: ${label}`,
-                  })
-                }
-              >
-                {label}
-              </Button>
-            );
-          })}
-        </div>
-      </ReadOnlyTip>
+      <div className="flex flex-wrap gap-1.5">
+        {actions.map((action) => {
+          const label = formatActionLabel(action);
+          return (
+            <Button
+              key={action}
+              variant="subtle"
+              size="sm"
+              disabled={trigger.isPending}
+              onClick={() =>
+                trigger.mutate({
+                  entityId: entity.id,
+                  action,
+                  label: `${entity.name}: ${label}`,
+                })
+              }
+            >
+              {label}
+            </Button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -361,9 +354,7 @@ function AutomationStatus({
           </p>
           {wants.length > 0 && (
             <p className="text-[12.5px] [overflow-wrap:anywhere] text-ink-2">
-              {entity.read_only
-                ? "A shadow automation would set "
-                : "Automation wants "}
+              Automation wants{" "}
               <span className="font-medium text-ink">{wants.join(", ")}</span>
             </p>
           )}
@@ -376,7 +367,7 @@ function AutomationStatus({
             </p>
           )}
         </div>
-        {override !== undefined && !entity.read_only && (
+        {override !== undefined && (
           <ReleaseButton
             lease={override}
             label={entity.name}
@@ -577,14 +568,6 @@ function SheetBody({ entity, room }: { entity: EntityView; room: string }) {
           <Dialog.Description className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-3">
             <span>{room}</span>
             {entity.matter_expose && <Badge tone="focus">Matter</Badge>}
-            {entity.read_only && (
-              <Badge
-                tone="steel"
-                title="domusd watches this device but won't switch it"
-              >
-                Read-only
-              </Badge>
-            )}
             {quality === "stale" && <Badge tone="warn">Stale</Badge>}
             {quality === "unavailable" && (
               <Badge tone="fault">Unavailable</Badge>
@@ -621,18 +604,7 @@ function SheetBody({ entity, room }: { entity: EntityView; room: string }) {
 
         <Controls entity={entity} unit={unit} options={options} />
 
-        {entity.read_only ? (
-          <p className="-mt-2 text-[12px] leading-relaxed text-ink-3">
-            Read-only shadow mode: domusd shows what this device reports but
-            won't switch it until its driver's{" "}
-            <code className="font-mono text-[11.5px] text-ink-2">
-              read_only
-            </code>{" "}
-            setting is turned off.
-          </p>
-        ) : (
-          auto && <Duration ttl={ttl} onChange={setTtl} />
-        )}
+        {auto && <Duration ttl={ttl} onChange={setTtl} />}
 
         <Observed entity={entity} unit={unit} />
 

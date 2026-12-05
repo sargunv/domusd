@@ -11,18 +11,16 @@ A declarative, agent-friendly microkernel for local-first home automation.
   loader, composite entity graph, lease arbitrator (`explain`), and policy
   guardrails.
 - `crates/domus-store/` — Embedded SQLite WAL persistence (`sqlx` migrations)
-  for events, durable leases, causal trace spans, metric samples, driver health,
-  and discovery inbox.
+  for events, durable leases, input overrides, automation state, causal trace
+  spans, metric samples, driver health, and discovery inbox.
 - `crates/domus-starlark/` — Embedded sandboxed Starlark engine
   (`starlark-rust`) for pure automations, astronomical solar clock
   (`solar-positioning`), Starlark dashboards, and deterministic offline replay
   simulator.
-- `crates/domus-bridge-ha/` — Home Assistant WebSocket bridge (read-only shadow
-  mode by default) for Strangler-Fig migration.
 - `crates/domus-drivers/` — Native local device drivers (Awair Element local
-  HTTP, LIFX LAN UDP, Zigbee2MQTT MQTT, ESPHome HTTP/SSE, LG webOS SSAP, Lutron
-  Caseta LEAP mTLS, Sonos UPnP/SOAP) and unified per-driver `read_only`
-  `DriverDispatcher`.
+  HTTP, LIFX LAN UDP, Zigbee2MQTT MQTT, ESPHome native Noise API / HTTP SSE, LG
+  webOS SSAP, Lutron Caseta LEAP mTLS, Sonos UPnP/SOAP, Tuya LAN, Apple TV
+  Companion/AirPlay, Nest SDM, SmartHQ) and unified `DriverDispatcher`.
 - `crates/domus-matter/` — Embedded Rust Matter bridge (`rs-matter`) exposing
   `matter_expose = true` entities with CSA QR & manual pairing codes.
 - `crates/domus-agent/` — Embedded `rig-core` + `rig-agent` home steward with

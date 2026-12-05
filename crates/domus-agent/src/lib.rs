@@ -293,7 +293,7 @@ struct QueryEntitiesArgs {
     query: Option<String>,
     /// Optional room id filter (e.g. "kitchen", "living_room").
     room: Option<String>,
-    /// Optional source driver filter (e.g. "lifx", "smarthq", "lutron_leap", "home_assistant").
+    /// Optional source driver filter (e.g. "lifx", "smarthq", "lutron_leap", "zigbee2mqtt").
     driver: Option<String>,
     /// Optional observed quality filter: "ok", "unavailable", "stale", or "no_reading".
     quality: Option<String>,
@@ -307,7 +307,7 @@ struct QueryEntitiesArgs {
 struct QueryDiscoveryArgs {
     /// Optional case-insensitive substring matched against name, external_id, driver, manufacturer, model, or suggested traits.
     query: Option<String>,
-    /// Optional exact driver filter (e.g. "smarthq", "lifx", "home_assistant").
+    /// Optional exact driver filter (e.g. "smarthq", "lifx", "zigbee2mqtt").
     driver: Option<String>,
     /// Maximum devices to return (default 50, max 200).
     limit: Option<usize>,
@@ -624,7 +624,7 @@ impl Tool for QueryDiscoveryTool {
     type Error = ToolErr;
 
     fn description(&self) -> String {
-        "Search, filter, and paginate unadopted devices in the discovery inbox (native drivers sorted before home_assistant, with per-driver counts)."
+        "Search, filter, and paginate unadopted devices in the discovery inbox, with per-driver counts."
             .to_string()
     }
     fn parameters(&self) -> Value {
@@ -656,12 +656,9 @@ impl Tool for QueryDiscoveryTool {
         for d in &devices {
             *driver_counts.entry(d.driver.clone()).or_insert(0) += 1;
         }
-        // Native drivers first, then alphabetical by driver, name, external_id.
         devices.sort_by(|a, b| {
-            let a_ha = a.driver == "home_assistant";
-            let b_ha = b.driver == "home_assistant";
-            a_ha.cmp(&b_ha)
-                .then_with(|| a.driver.cmp(&b.driver))
+            a.driver
+                .cmp(&b.driver)
                 .then_with(|| {
                     a.name
                         .to_ascii_lowercase()
@@ -1124,12 +1121,6 @@ impl Tool for RollbackConfigTool {
     }
 }
 
-pub const TRIAGE_PROMPT: &str = "\
-Perform a concise system health triage of this home. \
-Inspect driver health (`list_drivers`), declared entities (`query_entities`), and recent events/traces (`query_events`). \
-Report: (1) any degraded/auth_expired/unreachable drivers or read-only shadow bridges, (2) any unavailable or stale sensors/entities (like dead batteries), \
-(3) any active overrides or limit denials, and (4) clear, prioritized next actions.";
-
 const DASHBOARD_DSL_GUIDE: &str = "\
 Starlark Dashboard DSL (`dashboards/*.star`):
 Define `dashboard(world)` returning `page(title, sections=[...])`.
@@ -1147,6 +1138,9 @@ Row widgets inside cards:
 - `media_card(entity_id, label=None)` — speaker/TV row with playback state, track title, and play/pause.
 - `climate_card(entity_id, label=None)` — thermostat/AC row with mode and current/target temperature.
 - `status_badge(label, entity_id)` — read-only status row (doors, windows, sensors).
+- `input_slider(key, label=None)` — mutable numeric input slider backed by `[inputs.<key>]` in `domusd.toml`.
+- `input_toggle(key, label=None)` — mutable boolean input switch backed by `[inputs.<key>]` in `domusd.toml`.
+- `input_select(key, label=None)` — mutable select control backed by `[inputs.<key>]` with `options` in `domusd.toml`.
 Keep dashboards scannable: group into 4-8 balanced cards (by room or by function), avoid duplicate devices across cards, and use concise labels.";
 
 fn build_preamble(autonomy: AgentAutonomy) -> String {
@@ -1167,7 +1161,7 @@ fn build_preamble(autonomy: AgentAutonomy) -> String {
          - Use `query_discovery` and `query_entities` with `query`/`driver`/`room`/`quality` filters instead of scanning everything.\n\
          - In topology TOML, prefer inline dotted traits matching the surrounding file style (e.g. `traits.switchable = {{ driver = \"...\", device = \"...\" }}`).\n\
          Use plain, human-friendly language (say \"override\" or \"paused automation\", never jargon like \"lease\" or \"arbitrator\").\n\
-         Starlark Automations (`automations/*.star`): define pure `reconcile(world, clock)` and/or `on_event(event, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, or `alert(...)`. Builtins: `param(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
+         Starlark Automations (`automations/*.star`): define pure `reconcile(world, clock)` and/or `on_event(event, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, or `alert(...)`. Builtins: `input(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
          {DASHBOARD_DSL_GUIDE}\n\
          {mode_note}\n\
          History may include `[Tools executed in this turn: ...]` notes summarizing prior tool calls and proposal outcomes; never echo those bracketed notes in your own replies.\n\

@@ -37,10 +37,10 @@ const GIT_MODE = {
   },
 } as const;
 
-const BRIDGE_SNIPPET = `[bridges.home_assistant]
-url = "http://homeassistant.local:8123"
-read_only = true          # shadow mode: observe, never command
-token_env = "DOMUSD_HA_TOKEN"
+const BRIDGE_SNIPPET = `[bridges.zigbee2mqtt]
+broker_host = "127.0.0.1"
+broker_port = 1883
+base_topic = "zigbee2mqtt"
 `;
 
 const BRIDGES = [
@@ -169,14 +169,11 @@ function ConnectDriver() {
               <code className="font-mono text-[12px] text-ink">
                 domusd.toml
               </code>
-              , like the Home Assistant example.
+              , like the Zigbee2MQTT example.
             </>,
             <>
-              Put its token in{" "}
-              <code className="font-mono text-[12px] text-ink">
-                DOMUSD_HA_TOKEN
-              </code>{" "}
-              on the kernel.
+              Or pair Apple TV, Google Nest, or GE SmartHQ in the Integrations
+              tab.
             </>,
             <>Commit the change and reload the configuration.</>,
           ].map((step, index) => (
@@ -277,14 +274,6 @@ export function DriversPanel() {
                     <span className="font-medium text-ink">
                       {driver.driver}
                     </span>
-                    {driver.read_only && (
-                      <Badge
-                        tone="steel"
-                        title="Shadow mode: this driver reports state but won't switch devices. Turn off read_only in its configuration to let it act."
-                      >
-                        Read-only
-                      </Badge>
-                    )}
                   </div>
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px]">
                     <span

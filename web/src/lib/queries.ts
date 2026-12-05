@@ -9,6 +9,7 @@ export const keys = {
   entity: (id: string) => ["entities", id] as const,
   explain: (id: string) => ["entities", id, "explain"] as const,
   dashboards: ["dashboards"] as const,
+  inputs: ["inputs"] as const,
   discovery: ["discovery"] as const,
   drivers: ["drivers"] as const,
   events: (entityId?: string) => ["events", entityId ?? null] as const,
@@ -72,6 +73,11 @@ export const explainQuery = (id: string) =>
 export const dashboardsQuery = queryOptions({
   queryKey: keys.dashboards,
   queryFn: ({ signal }) => unwrap(api.GET("/api/v1/dashboards", { signal })),
+});
+
+export const inputsQuery = queryOptions({
+  queryKey: keys.inputs,
+  queryFn: ({ signal }) => unwrap(api.GET("/api/v1/inputs", { signal })),
 });
 
 export const discoveryQuery = queryOptions({

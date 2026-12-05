@@ -85,17 +85,6 @@ describe("reported state comes first", () => {
     expect(readout(desk)).toBe("Off");
   });
 
-  test("read-only devices never show a command on its way", () => {
-    const desk = entity({
-      read_only: true,
-      observed: { switchable: obs({ kind: "switchable", on: false }) },
-      active_leases: [lease("switchable", { kind: "switchable", on: true })],
-    });
-    expect(isLit(desk)).toBe(false);
-    expect(powerState(desk).pending).toBeNull();
-    expect(pendingTarget(desk)).toBeNull();
-  });
-
   test("a light with no report says nothing, even when commanded", () => {
     const desk = entity({
       active_leases: [lease("switchable", { kind: "switchable", on: true })],
@@ -241,15 +230,6 @@ describe("automation intent", () => {
     expect(automationConflict(desk)).toBeNull();
   });
 
-  test("shadow automations still show what they'd want", () => {
-    const desk = entity({
-      read_only: true,
-      observed: { switchable: obs({ kind: "switchable", on: true }) },
-      automation_wants: { switchable: { kind: "switchable", on: false } },
-    });
-    expect(automationConflict(desk)).toBe("Auto wants Off");
-  });
-
   test("thermostat targets read in the household unit", () => {
     const hall = entity({
       id: "climate.hall",
@@ -312,19 +292,6 @@ describe("the power switch is never disabled while reconciling", () => {
       checked: true,
       disabled: false,
       reconciling: true,
-    });
-  });
-
-  test("only read-only devices refuse taps", () => {
-    const desk = entity({
-      read_only: true,
-      observed: { switchable: obs({ kind: "switchable", on: true }) },
-      active_leases: [lease("switchable", { kind: "switchable", on: false })],
-    });
-    expect(powerToggleState(desk, false)).toEqual({
-      checked: true,
-      disabled: true,
-      reconciling: false,
     });
   });
 });

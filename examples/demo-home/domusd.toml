@@ -6,12 +6,13 @@ latitude = 47.6062
 longitude = -122.3321
 timezone = "America/Los_Angeles"
 
-[params]
-grow_light_daily_hours = 5.0
-
-[automation_modes]
-grow_lights = "shadow"
-sleep_audio = "shadow"
+[inputs.grow_light_daily_hours]
+default = 5.0
+min = 0.0
+max = 16.0
+step = 0.5
+unit = "h"
+label = "Grow Light Hours"
 
 [[guardrails]]
 name = "towel-warmer-max-runtime"

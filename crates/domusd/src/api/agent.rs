@@ -6,9 +6,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use domus_agent::{
-    AgentAutonomy, AgentRunOptions, AgentStreamEvent, TRIAGE_PROMPT, generate_session_title,
-};
+use domus_agent::{AgentAutonomy, AgentRunOptions, AgentStreamEvent, generate_session_title};
 use domus_store::{AgentAttachment, UserRole};
 use futures_util::stream;
 use serde::Deserialize;
@@ -446,40 +444,6 @@ pub async fn stream_agent_session(
     Ok(Sse::new(sse_stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response())
-}
-
-pub async fn run_agent_triage(State(rt): State<KernelRuntime>) -> ApiResult<impl IntoResponse> {
-    let agent_cfg = rt
-        .agent_config
-        .clone()
-        .ok_or_else(|| ApiError::service_unavailable("agent is not configured"))?;
-    let session = rt.store.create_agent_session("System Triage").await?;
-    let user_msg = rt
-        .store
-        .append_agent_message(session.id, "user", TRIAGE_PROMPT, "", &[], &[])
-        .await?;
-    rt.agent_runs
-        .start_run(
-            rt.clone(),
-            agent_cfg,
-            session.id,
-            Vec::new(),
-            TRIAGE_PROMPT.to_string(),
-            AgentRunOptions {
-                autonomy: Some(AgentAutonomy::Propose),
-                ..AgentRunOptions::default()
-            },
-        )
-        .await
-        .map_err(|err| ApiError::internal(err.to_string()))?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "session_id": session.id,
-            "running": true,
-            "user_message": user_msg,
-        })),
-    ))
 }
 
 pub async fn get_agent_proposal(

@@ -1,8 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { ArrowRight, Eye, Lightbulb, Sparkles, Unplug } from "lucide-react";
+import {
+  ArrowRight,
+  Lightbulb,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Unplug,
+} from "lucide-react";
 import { Tabs } from "radix-ui";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { PowerToggle } from "../components/controls";
 import { DeviceLink } from "../components/device-link";
@@ -14,13 +21,7 @@ import {
   Readout,
 } from "../components/device-row";
 import type { EntityView, TemperatureUnit } from "../lib/api";
-import {
-  deviceKind,
-  entityQuality,
-  isControllable,
-  isLit,
-  readout,
-} from "../lib/devices";
+import { deviceKind, entityQuality, isLit, readout } from "../lib/devices";
 import {
   fromPage,
   fromTopology,
@@ -33,14 +34,25 @@ import {
 import {
   useActivateScene,
   useInvokeAction,
+  useResetInput,
+  useSetInput,
   useTriggerEntity,
 } from "../lib/mutations";
-import { dashboardsQuery, driversQuery, entitiesQuery } from "../lib/queries";
+import {
+  dashboardsQuery,
+  driversQuery,
+  entitiesQuery,
+  inputsQuery,
+} from "../lib/queries";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
+import { Select } from "../ui/select";
+import { Slider } from "../ui/slider";
 import { Empty, ErrorState } from "../ui/state";
 import { TabBar, TabBarItem } from "../ui/tabs";
+import { Toggle } from "../ui/toggle";
+import { Tip } from "../ui/tooltip";
 
 function ScenePill({ scene }: { scene: Scene }) {
   const activate = useActivateScene();
@@ -188,8 +200,7 @@ function TriggerTile({
     return (
       <button
         type="button"
-        disabled={row.readOnly || trigger.isPending}
-        title={row.readOnly ? "Driver is in read-only mode" : undefined}
+        disabled={trigger.isPending}
         onClick={fire}
         className={cx(
           "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink pointer-coarse:h-11",
@@ -205,8 +216,7 @@ function TriggerTile({
     return (
       <button
         type="button"
-        disabled={row.readOnly || trigger.isPending}
-        title={row.readOnly ? "Driver is in read-only mode" : undefined}
+        disabled={trigger.isPending}
         onClick={fire}
         className={cx(
           "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[6px] border border-line bg-bg px-2 py-1.5 text-center text-[12.5px] leading-tight font-medium text-ink pointer-coarse:min-h-11",
@@ -222,8 +232,7 @@ function TriggerTile({
     <li className="flex min-h-10 items-center justify-between gap-2 py-1">
       <button
         type="button"
-        disabled={row.readOnly || trigger.isPending}
-        title={row.readOnly ? "Driver is in read-only mode" : undefined}
+        disabled={trigger.isPending}
         onClick={fire}
         className={cx(
           "inline-flex w-full items-center justify-between gap-2 rounded-[6px] border border-line bg-bg px-3 py-1.5 text-[13.5px] font-medium text-ink",
@@ -233,6 +242,138 @@ function TriggerTile({
         <span className="truncate">{row.label}</span>
         {trigger.isPending && <Dot tone="accent" size="sm" pulse />}
       </button>
+    </li>
+  );
+}
+
+function formatInputValue(value: number, unit?: string | null): string {
+  const num = Number.isInteger(value)
+    ? String(value)
+    : Number(value.toFixed(2)).toString();
+  return unit ? `${num} ${unit}` : num;
+}
+
+function InputRow({ row }: { row: Extract<Row, { kind: "input" }> }) {
+  const { input } = row;
+  const label = row.label ?? input.label;
+  const setInput = useSetInput();
+  const resetInput = useResetInput();
+  const [draft, setDraft] = useState<number | null>(null);
+
+  const resetButton = input.overridden ? (
+    <Tip content={`Reset to default (${String(input.default)})`}>
+      <button
+        type="button"
+        aria-label={`Reset ${label} to default`}
+        disabled={resetInput.isPending}
+        onClick={() => resetInput.mutate({ key: input.key, label })}
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-ink disabled:opacity-50"
+      >
+        <RotateCcw className="size-3.5" strokeWidth={1.75} />
+      </button>
+    </Tip>
+  ) : null;
+
+  if (row.widget === "slider") {
+    const current = typeof input.value === "number" ? input.value : 0;
+    const shown = draft ?? current;
+    const min = input.min ?? 0;
+    const max = input.max ?? 100;
+    const step = input.step ?? 1;
+    return (
+      <li className="grid min-h-10 gap-1 py-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
+            <SlidersHorizontal
+              className="size-3.5 shrink-0 text-ink-3"
+              strokeWidth={1.75}
+            />
+            <span className="truncate">{label}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            <span className="font-mono text-[12.5px] text-ink-2 tabular-nums">
+              {formatInputValue(shown, input.unit)}
+            </span>
+            {resetButton}
+          </span>
+        </div>
+        <div className="pl-[22px]">
+          <Slider
+            label={label}
+            value={shown}
+            min={min}
+            max={max}
+            step={step}
+            tone="focus"
+            disabled={setInput.isPending}
+            onChange={(next) => setDraft(next)}
+            onCancel={() => setDraft(null)}
+            onCommit={(next) => {
+              setDraft(null);
+              if (next !== current) {
+                setInput.mutate({ key: input.key, value: next, label });
+              }
+            }}
+          />
+        </div>
+      </li>
+    );
+  }
+
+  if (row.widget === "toggle") {
+    const checked = Boolean(input.value);
+    return (
+      <li className="flex min-h-10 items-center justify-between gap-2 py-1">
+        <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
+          <SlidersHorizontal
+            className="size-3.5 shrink-0 text-ink-3"
+            strokeWidth={1.75}
+          />
+          <span className="truncate">{label}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {resetButton}
+          <Toggle
+            label={label}
+            checked={checked}
+            tone="focus"
+            pending={setInput.isPending}
+            onCheckedChange={(next) =>
+              setInput.mutate({ key: input.key, value: next, label })
+            }
+          />
+        </span>
+      </li>
+    );
+  }
+
+  const current = typeof input.value === "string" ? input.value : "";
+  const options = (input.options ?? []).map((opt) => ({
+    value: opt,
+    label: opt,
+  }));
+  return (
+    <li className="flex min-h-10 items-center justify-between gap-2 py-1">
+      <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
+        <SlidersHorizontal
+          className="size-3.5 shrink-0 text-ink-3"
+          strokeWidth={1.75}
+        />
+        <span className="truncate">{label}</span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        {resetButton}
+        <Select
+          label={label}
+          showLabel={false}
+          value={current}
+          options={options}
+          disabled={setInput.isPending}
+          onValueChange={(next) =>
+            setInput.mutate({ key: input.key, value: next, label })
+          }
+        />
+      </span>
     </li>
   );
 }
@@ -331,6 +472,9 @@ function PanelView({ panel, noDrivers }: { panel: Panel; noDrivers: boolean }) {
                 />
               );
             }
+            if (row.kind === "input") {
+              return <InputRow key={row.key} row={row} />;
+            }
             if (row.kind === "action") {
               return <ActionTile key={row.key} row={row} variant="row" />;
             }
@@ -384,6 +528,25 @@ function Shortcuts({
             }
             if (row.kind === "trigger") {
               return <TriggerTile key={row.key} row={row} variant="chip" />;
+            }
+            if (row.kind === "input") {
+              return (
+                <span
+                  key={row.key}
+                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink"
+                >
+                  <SlidersHorizontal
+                    className="size-3.5 text-ink-3"
+                    strokeWidth={1.75}
+                  />
+                  <span>{row.label ?? row.input.label}</span>
+                  <span className="font-mono text-[12px] text-ink-2 tabular-nums">
+                    {typeof row.input.value === "number"
+                      ? formatInputValue(row.input.value, row.input.unit)
+                      : String(row.input.value)}
+                  </span>
+                </span>
+              );
             }
             return (
               <span
@@ -480,32 +643,6 @@ function NoDriversBanner() {
   );
 }
 
-/**
- * One calm line while every controllable device is read-only: the console
- * mirrors the house but won't switch anything yet.
- */
-function ShadowBanner() {
-  return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[8px] border border-line bg-surface px-3.5 py-2.5"
-    >
-      <Eye className="size-4 shrink-0 text-steel" strokeWidth={1.75} />
-      <p className="min-w-0 flex-1 text-[13px] text-ink-2">
-        <span className="font-medium text-ink">Shadow mode (read-only).</span>{" "}
-        domusd is watching your devices but won't switch them until you turn off
-        a driver's{" "}
-        <code className="font-mono text-[12px] text-ink">read_only</code>{" "}
-        setting.
-      </p>
-      <Link to="/system" className={buttonStyles({ variant: "default" })}>
-        Drivers
-        <ArrowRight className="size-3.5" />
-      </Link>
-    </div>
-  );
-}
-
 function SkeletonHome() {
   return (
     <div role="status" aria-label="Loading your home">
@@ -546,11 +683,16 @@ export function DashboardRoute() {
   const dashboards = useQuery(dashboardsQuery);
   const entities = useQuery(entitiesQuery);
   const drivers = useQuery(driversQuery);
+  const inputs = useQuery(inputsQuery);
 
   const all = useMemo(() => entities.data?.entities ?? [], [entities.data]);
   const byId = useMemo(
     () => new Map(all.map((entity) => [entity.id, entity])),
     [all],
+  );
+  const inputsByKey = useMemo(
+    () => new Map((inputs.data?.inputs ?? []).map((item) => [item.key, item])),
+    [inputs.data],
   );
   const rooms = useMemo(() => entities.data?.rooms ?? {}, [entities.data]);
   const unit = entities.data?.temperature_unit ?? "C";
@@ -561,8 +703,8 @@ export function DashboardRoute() {
     () =>
       page === undefined
         ? fromTopology(all, rooms, unit)
-        : fromPage(page, byId, rooms, unit),
-    [page, all, byId, rooms, unit],
+        : fromPage(page, byId, rooms, unit, inputsByKey),
+    [page, all, byId, rooms, unit, inputsByKey],
   );
 
   if (dashboards.isPending || entities.isPending) {
@@ -585,12 +727,6 @@ export function DashboardRoute() {
 
   const litCount = all.filter(isLit).length;
   const noDrivers = drivers.isSuccess && drivers.data.drivers.length === 0;
-  const controllable = all.filter(isControllable);
-  const shadow =
-    drivers.isSuccess &&
-    drivers.data.drivers.length > 0 &&
-    controllable.length > 0 &&
-    controllable.every((entity) => entity.read_only);
   const multiPage = pages.length > 1 && page !== undefined;
   const hasPageBar = home.scenes.length > 0 || home.chips.length > 0;
 
@@ -620,7 +756,6 @@ export function DashboardRoute() {
 
       <div className="grid gap-3 p-3 md:gap-4 md:p-4">
         {noDrivers && <NoDriversBanner />}
-        {shadow && <ShadowBanner />}
 
         {home.strips.length > 0 && (
           <Shortcuts strips={home.strips} noDrivers={noDrivers} unit={unit} />

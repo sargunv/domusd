@@ -37,14 +37,6 @@ pub enum GitMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AutomationMode {
-    #[default]
-    Enforce,
-    Shadow,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum TemperatureUnit {
     #[default]
     #[serde(alias = "c", alias = "celsius", alias = "Celsius")]
@@ -76,26 +68,6 @@ impl Default for HomeLocation {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct HomeAssistantBridgeConfig {
-    pub url: String,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
-    /// Optional env var name holding the Home Assistant long-lived access token.
-    #[serde(default = "default_ha_token_env")]
-    pub token_env: String,
-    /// Optional path to a file holding the token (e.g., mounted secret).
-    pub token_file: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_ha_token_env() -> String {
-    "DOMUSD_HA_TOKEN".to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AwairTargetConfig {
     pub id: String,
     pub host: String,
@@ -113,8 +85,6 @@ pub struct LifxBridgeConfig {
     pub hosts: Vec<String>,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 fn default_poll_secs() -> u64 {
@@ -136,8 +106,6 @@ pub struct Zigbee2MqttBridgeConfig {
     pub username: Option<String>,
     #[serde(default)]
     pub password_env: Option<String>,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -156,8 +124,6 @@ pub struct EspHomeTargetConfig {
     pub api_key_file: Option<String>,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -168,8 +134,6 @@ pub struct WebOsTargetConfig {
     pub mac: Option<String>,
     #[serde(default)]
     pub client_key: Option<String>,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -180,8 +144,6 @@ pub struct LutronLeapBridgeConfig {
     pub ca_cert_file: String,
     pub client_cert_file: String,
     pub client_key_file: String,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -190,8 +152,6 @@ pub struct SonosTargetConfig {
     pub host: String,
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -225,8 +185,6 @@ pub struct TuyaTargetConfig {
     /// Scale factor applied to `energy_dp` (default `0.01`).
     #[serde(default = "default_tuya_energy_scale")]
     pub energy_scale: f64,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -258,8 +216,6 @@ pub struct AppleTvTargetConfig {
     /// Periodic Companion power-state refresh interval in seconds (default `30`).
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -281,8 +237,6 @@ pub struct NestSdmBridgeConfig {
     /// REST polling interval in seconds (default `60`, minimum `15`).
     #[serde(default = "default_nest_poll_secs")]
     pub poll_interval_secs: u64,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -294,8 +248,6 @@ pub struct SmartHqBridgeConfig {
     pub refresh_token_env: Option<String>,
     #[serde(default)]
     pub refresh_token_file: Option<String>,
-    #[serde(default = "default_true")]
-    pub read_only: bool,
 }
 
 fn default_smarthq_region() -> String {
@@ -348,7 +300,6 @@ fn default_leap_port() -> u16 {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BridgesConfig {
-    pub home_assistant: Option<HomeAssistantBridgeConfig>,
     #[serde(default)]
     pub awair: Vec<AwairTargetConfig>,
     pub lifx: Option<LifxBridgeConfig>,
@@ -366,6 +317,121 @@ pub struct BridgesConfig {
     pub apple_tv: Vec<AppleTvTargetConfig>,
     pub nest_sdm: Option<NestSdmBridgeConfig>,
     pub smarthq: Option<SmartHqBridgeConfig>,
+}
+
+/// Declarative specification for a mutable automation input (`[inputs.<key>]`).
+///
+/// The `default` value lives in `domusd.toml`, while runtime overrides from
+/// dashboards or the API are persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InputSpec {
+    pub default: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
+impl InputSpec {
+    pub fn validate(&self, key: &str) -> Result<(), String> {
+        let is_num = self.default.as_f64().is_some();
+        let is_bool = self.default.is_boolean();
+        let is_str = self.default.is_string();
+        if !is_num && !is_bool && !is_str {
+            return Err(format!(
+                "input '{key}' default must be a number, boolean, or string"
+            ));
+        }
+        if let Some(n) = self.default.as_f64()
+            && !n.is_finite()
+        {
+            return Err(format!("input '{key}' default must be finite"));
+        }
+        if self.min.is_some() || self.max.is_some() || self.step.is_some() {
+            if !is_num {
+                return Err(format!(
+                    "input '{key}' specifies min/max/step but default is not numeric"
+                ));
+            }
+            if let Some(min) = self.min
+                && !min.is_finite()
+            {
+                return Err(format!("input '{key}' min must be finite"));
+            }
+            if let Some(max) = self.max
+                && !max.is_finite()
+            {
+                return Err(format!("input '{key}' max must be finite"));
+            }
+            if let (Some(min), Some(max)) = (self.min, self.max)
+                && min > max
+            {
+                return Err(format!("input '{key}' min ({min}) exceeds max ({max})"));
+            }
+            if let Some(step) = self.step
+                && (!step.is_finite() || step <= 0.0)
+            {
+                return Err(format!("input '{key}' step must be finite and positive"));
+            }
+        }
+        if !self.options.is_empty() {
+            if !is_str {
+                return Err(format!(
+                    "input '{key}' specifies options but default is not a string"
+                ));
+            }
+            if self.options.iter().any(|o| o.trim().is_empty()) {
+                return Err(format!("input '{key}' options must be non-empty strings"));
+            }
+        }
+        self.validate_value(key, &self.default)
+    }
+
+    pub fn validate_value(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {
+        if self.default.is_boolean() {
+            if !value.is_boolean() {
+                return Err(format!("input '{key}' expects a boolean"));
+            }
+            return Ok(());
+        }
+        if self.default.is_string() {
+            let Some(s) = value.as_str() else {
+                return Err(format!("input '{key}' expects a string"));
+            };
+            if !self.options.is_empty() && !self.options.iter().any(|o| o == s) {
+                return Err(format!(
+                    "input '{key}' value '{s}' is not one of {:?}",
+                    self.options
+                ));
+            }
+            return Ok(());
+        }
+        let Some(n) = value.as_f64() else {
+            return Err(format!("input '{key}' expects a number"));
+        };
+        if !n.is_finite() {
+            return Err(format!("input '{key}' value must be finite"));
+        }
+        if let Some(min) = self.min
+            && n < min
+        {
+            return Err(format!("input '{key}' value {n} is below min {min}"));
+        }
+        if let Some(max) = self.max
+            && n > max
+        {
+            return Err(format!("input '{key}' value {n} exceeds max {max}"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -456,7 +522,6 @@ pub struct SceneSpec {
 pub struct AutomationFile {
     pub name: String,
     pub path: String,
-    pub mode: AutomationMode,
     pub source: String,
 }
 
@@ -479,8 +544,9 @@ pub struct RootFile {
     pub git_mode: GitMode,
     #[serde(default)]
     pub bridges: BridgesConfig,
+    /// Declarative mutable automation inputs with explicit defaults and bounds.
     #[serde(default)]
-    pub params: BTreeMap<String, serde_json::Value>,
+    pub inputs: BTreeMap<String, InputSpec>,
     /// Friendly `content_id` -> URI mappings for local media players (e.g. Sonos).
     #[serde(default)]
     pub media_presets: BTreeMap<String, String>,
@@ -494,8 +560,6 @@ pub struct RootFile {
     pub scenes: BTreeMap<String, SceneSpec>,
     #[serde(default)]
     pub guardrails: Vec<GuardrailRule>,
-    #[serde(default)]
-    pub automation_modes: BTreeMap<String, AutomationMode>,
 }
 
 fn default_home_name() -> String {
@@ -523,7 +587,7 @@ pub struct DomusConfig {
     pub temperature_unit: TemperatureUnit,
     pub git_mode: GitMode,
     pub bridges: BridgesConfig,
-    pub params: BTreeMap<String, serde_json::Value>,
+    pub inputs: BTreeMap<String, InputSpec>,
     #[serde(default)]
     pub media_presets: BTreeMap<String, String>,
     pub rooms: BTreeMap<String, RoomSpec>,
@@ -543,7 +607,7 @@ impl Default for DomusConfig {
             temperature_unit: TemperatureUnit::default(),
             git_mode: GitMode::Embedded,
             bridges: BridgesConfig::default(),
-            params: BTreeMap::new(),
+            inputs: BTreeMap::new(),
             media_presets: BTreeMap::new(),
             rooms: BTreeMap::new(),
             entities: BTreeMap::new(),
@@ -583,7 +647,7 @@ impl DomusConfig {
             temperature_unit: root.temperature_unit,
             git_mode: root.git_mode,
             bridges: root.bridges,
-            params: root.params,
+            inputs: root.inputs,
             media_presets: root.media_presets,
             rooms: root.rooms,
             entities: root.entities,
@@ -626,15 +690,9 @@ impl DomusConfig {
                     source,
                 })?;
                 let name = file_stem(&path);
-                let mode = root
-                    .automation_modes
-                    .get(&name)
-                    .copied()
-                    .unwrap_or(AutomationMode::Enforce);
                 cfg.automations.push(AutomationFile {
                     name,
                     path: relative_display(dir, &path),
-                    mode,
                     source,
                 });
             }
@@ -734,6 +792,10 @@ impl DomusConfig {
             }
         }
 
+        for (key, input) in &self.inputs {
+            input.validate(key).map_err(ConfigError::Validation)?;
+        }
+
         for rule in &self.guardrails {
             rule.validate().map_err(ConfigError::Validation)?;
         }
@@ -765,128 +827,6 @@ impl DomusConfig {
         visiting.remove(gid);
         visited.insert(gid.to_string());
         Ok(())
-    }
-
-    /// Returns true if the configured driver for `(driver, device)` will not
-    /// dispatch live hardware commands (either `read_only = true` or sensor-only).
-    pub fn binding_is_read_only(&self, driver: &str, device: &str) -> bool {
-        match driver {
-            "home_assistant" => self
-                .bridges
-                .home_assistant
-                .as_ref()
-                .is_none_or(|b| b.read_only),
-            "lifx" => self.bridges.lifx.as_ref().is_none_or(|b| b.read_only),
-            "zigbee2mqtt" => self
-                .bridges
-                .zigbee2mqtt
-                .as_ref()
-                .is_none_or(|b| b.read_only),
-            "lutron_leap" => self
-                .bridges
-                .lutron_leap
-                .as_ref()
-                .is_none_or(|b| b.read_only),
-            "sonos" => self
-                .bridges
-                .sonos
-                .iter()
-                .find(|t| t.id == device)
-                .is_none_or(|t| t.read_only),
-            "esphome" => device
-                .split_once(':')
-                .and_then(|(node_id, _)| self.bridges.esphome.iter().find(|t| t.id == node_id))
-                .is_none_or(|t| t.read_only),
-            "webos" => self
-                .bridges
-                .webos
-                .iter()
-                .find(|t| t.id == device)
-                .is_none_or(|t| t.read_only),
-            "tuya" => {
-                let target_id = device.split_once(':').map_or(device, |(id, _)| id);
-                self.bridges
-                    .tuya
-                    .iter()
-                    .find(|t| t.id == target_id)
-                    .is_none_or(|t| t.read_only)
-            }
-            "apple_tv" => {
-                let target_id = device.split_once(':').map_or(device, |(id, _)| id);
-                self.bridges
-                    .apple_tv
-                    .iter()
-                    .find(|t| t.id == target_id)
-                    .is_none_or(|t| t.read_only)
-            }
-            "nest_sdm" => self.bridges.nest_sdm.as_ref().is_none_or(|b| b.read_only),
-            "smarthq" => self.bridges.smarthq.as_ref().is_none_or(|b| b.read_only),
-            _ => true,
-        }
-    }
-
-    /// Returns true ONLY if a controllable driver health entry (e.g.
-    /// `"home_assistant"`, `"lifx"`, `"sonos:living_room"`) is explicitly
-    /// configured in read-only shadow mode. Sensor-only drivers (`awair:*`) and
-    /// HA diagnostic sub-entries (`ha:*`) return `false`.
-    pub fn driver_health_is_read_only(&self, driver_name: &str) -> bool {
-        if let Some((prefix, id)) = driver_name.split_once(':') {
-            match prefix {
-                "sonos" => self
-                    .bridges
-                    .sonos
-                    .iter()
-                    .find(|t| t.id == id)
-                    .is_some_and(|t| t.read_only),
-                "esphome" => self
-                    .bridges
-                    .esphome
-                    .iter()
-                    .find(|t| t.id == id)
-                    .is_some_and(|t| t.read_only),
-                "webos" => self
-                    .bridges
-                    .webos
-                    .iter()
-                    .find(|t| t.id == id)
-                    .is_some_and(|t| t.read_only),
-                "tuya" => self
-                    .bridges
-                    .tuya
-                    .iter()
-                    .find(|t| t.id == id)
-                    .is_some_and(|t| t.read_only),
-                "apple_tv" => self
-                    .bridges
-                    .apple_tv
-                    .iter()
-                    .find(|t| t.id == id)
-                    .is_some_and(|t| t.read_only),
-                _ => false,
-            }
-        } else {
-            match driver_name {
-                "home_assistant" => self
-                    .bridges
-                    .home_assistant
-                    .as_ref()
-                    .is_some_and(|b| b.read_only),
-                "lifx" => self.bridges.lifx.as_ref().is_some_and(|b| b.read_only),
-                "zigbee2mqtt" => self
-                    .bridges
-                    .zigbee2mqtt
-                    .as_ref()
-                    .is_some_and(|b| b.read_only),
-                "lutron_leap" => self
-                    .bridges
-                    .lutron_leap
-                    .as_ref()
-                    .is_some_and(|b| b.read_only),
-                "nest_sdm" => self.bridges.nest_sdm.as_ref().is_some_and(|b| b.read_only),
-                "smarthq" => self.bridges.smarthq.as_ref().is_some_and(|b| b.read_only),
-                _ => false,
-            }
-        }
     }
 
     /// Expand a target (either a direct entity id or a group id) into concrete

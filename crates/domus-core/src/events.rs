@@ -35,6 +35,24 @@ pub struct DiscoveredDevice {
     pub last_seen: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone)]
+pub enum BridgeMessage {
+    DriverHealth(DriverHealth),
+    Discovery(DiscoveredDevice),
+    Observation {
+        driver: String,
+        external_device: String,
+        values: Vec<TraitValue>,
+        quality: ValueQuality,
+    },
+    ButtonEvent {
+        driver: String,
+        external_device: String,
+        button_id: String,
+        press: ButtonPress,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventPayload {
@@ -75,13 +93,16 @@ pub enum EventPayload {
         entity_id: String,
         driver: String,
         desired: TraitValue,
-        dry_run: bool,
     },
-    ShadowIntent {
-        automation: String,
-        entity_id: String,
-        desired: TraitValue,
-        reason: String,
+    InputChanged {
+        key: String,
+        value: serde_json::Value,
+        updated_by: String,
+    },
+    AutomationToggled {
+        name: String,
+        enabled: bool,
+        updated_by: String,
     },
     GuardrailDenied {
         entity_id: String,
@@ -168,16 +189,19 @@ impl<'de> Deserialize<'de> for EventPayload {
                 entity_id: req_str("entity_id")?,
                 driver: req_str("driver")?,
                 desired: serde_json::from_value(field("desired")?).map_err(D::Error::custom)?,
-                dry_run: obj
-                    .get("dry_run")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false),
             }),
-            "shadow_intent" => Ok(Self::ShadowIntent {
-                automation: req_str("automation")?,
-                entity_id: req_str("entity_id")?,
-                desired: serde_json::from_value(field("desired")?).map_err(D::Error::custom)?,
-                reason: req_str("reason")?,
+            "input_changed" => Ok(Self::InputChanged {
+                key: req_str("key")?,
+                value: field("value")?,
+                updated_by: req_str("updated_by")?,
+            }),
+            "automation_toggled" => Ok(Self::AutomationToggled {
+                name: req_str("name")?,
+                enabled: obj
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| D::Error::custom("missing bool 'enabled'"))?,
+                updated_by: req_str("updated_by")?,
             }),
             "guardrail_denied" => Ok(Self::GuardrailDenied {
                 entity_id: req_str("entity_id")?,

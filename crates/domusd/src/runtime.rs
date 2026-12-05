@@ -8,21 +8,20 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use domus_agent::AgentConfig;
-use domus_bridge_ha::{BridgeMessage, HaBridgeOptions, HaCommandHandle, spawn_ha_bridge};
-use domus_core::config::{AutomationFile, AutomationMode, BridgesConfig};
+use domus_core::config::{AutomationFile, BridgesConfig};
 use domus_core::{
-    DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth, EventPayload, ExplainReport,
-    KernelEvent, KernelState, LeasePriority, ObservedTrait, TraceSpan, TraitKind, TraitValue,
-    ValueQuality,
+    AutomationState, BridgeMessage, DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth,
+    EventPayload, ExplainReport, InputOverride, InputView, KernelEvent, KernelState, LeasePriority,
+    ObservedTrait, TraceSpan, TraitKind, TraitValue, ValueQuality,
 };
 use domus_drivers::{
-    AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DispatchOutcome, DriverDispatcher,
-    DriverEvent, EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, NestSdmOptions,
-    SmartHqOptions, SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget,
-    Zigbee2MqttOptions, parse_tuya_local_key, spawn_apple_tv_driver, spawn_awair_pollers,
-    spawn_esphome_drivers, spawn_esphome_native_driver, spawn_lifx_poller,
-    spawn_lutron_leap_driver, spawn_nest_sdm_driver, spawn_smarthq_driver, spawn_sonos_drivers,
-    spawn_tuya_driver, spawn_webos_drivers, spawn_zigbee2mqtt_driver,
+    AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DriverDispatcher, DriverEvent,
+    EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, NestSdmOptions, SmartHqOptions,
+    SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions,
+    parse_tuya_local_key, spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers,
+    spawn_esphome_native_driver, spawn_lifx_poller, spawn_lutron_leap_driver,
+    spawn_nest_sdm_driver, spawn_smarthq_driver, spawn_sonos_drivers, spawn_tuya_driver,
+    spawn_webos_drivers, spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -68,7 +67,6 @@ pub struct ActionInvokeResult {
     pub handled_by: Vec<String>,
     pub immediate_actions: usize,
     pub delayed_actions: usize,
-    pub shadow: bool,
     pub trace_id: Uuid,
 }
 
@@ -97,12 +95,10 @@ pub struct KernelRuntime {
     session_locks: Arc<Mutex<HashMap<Uuid, Arc<Mutex<()>>>>>,
     /// Tracks detached streaming agent runs per session.
     pub agent_runs: AgentRunRegistry,
-    /// Deduplicates unchanged shadow-mode intent emissions per (automation, entity).
-    last_shadow_intents: Arc<Mutex<HashMap<(String, String), TraitValue>>>,
     /// Pending delayed intent tasks keyed by automation name, cancelled when a
     /// newer invocation supersedes them or config reloads.
     pending_delays: Arc<Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>>,
-    /// Handles for native driver and HA bridge background tasks restarted on bridge/secret changes.
+    /// Handles for native driver background tasks restarted on bridge/secret changes.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// Last active `[bridges]` config snapshot so topology-only edits do not tear down
     /// healthy live driver connections.
@@ -115,8 +111,6 @@ pub struct KernelRuntime {
     /// Latest per-trait observations cached by `(driver, external_device)` so newly adopted
     /// entities receive their initial state immediately after a topology reload.
     raw_driver_observations: Arc<RwLock<DriverObservationCache>>,
-    /// Optional Home Assistant `call_service` pass-through handle (active when `read_only = false`).
-    ha_cmd: Arc<RwLock<Option<HaCommandHandle>>>,
     /// Dispatches live hardware commands across native LAN drivers.
     pub dispatcher: DriverDispatcher,
     /// Short-lived interactive pairing / MFA sessions for Web UI onboarding.
@@ -163,6 +157,14 @@ impl KernelRuntime {
         for health in store.load_driver_health().await? {
             kernel_state.drivers.insert(health.driver.clone(), health);
         }
+        for (key, ov) in store.load_input_overrides().await? {
+            if let Some(spec) = config.inputs.get(&key)
+                && spec.validate_value(&key, &ov.value).is_ok()
+            {
+                kernel_state.input_overrides.insert(key, ov);
+            }
+        }
+        kernel_state.automation_states = store.load_automation_states().await?;
 
         let (matter, mut matter_cmd_rx) = MatterBridge::start(matter_config, &config);
         let (events_tx, _) = broadcast::channel(512);
@@ -175,14 +177,12 @@ impl KernelRuntime {
             lsp_semaphore: Arc::new(Semaphore::new(4)),
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             agent_runs: AgentRunRegistry::new(),
-            last_shadow_intents: Arc::new(Mutex::new(HashMap::new())),
             pending_delays: Arc::new(Mutex::new(HashMap::new())),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
             last_bridges: Arc::new(Mutex::new(None)),
             bridges_dirty: Arc::new(AtomicBool::new(false)),
             seeded_smarthq_token: Arc::new(Mutex::new(None)),
             raw_driver_observations: Arc::new(RwLock::new(HashMap::new())),
-            ha_cmd: Arc::new(RwLock::new(None)),
             dispatcher: DriverDispatcher::new(),
             pairing_sessions: Arc::new(Mutex::new(PairingSessions::default())),
             store,
@@ -278,7 +278,6 @@ impl KernelRuntime {
             h.abort();
         }
         self.dispatcher.reset().await;
-        *self.ha_cmd.write().await = None;
 
         let db_secrets = self.store.load_all_secrets().await.unwrap_or_default();
         let resolve_secret = |file: Option<&str>, env_var: Option<&str>| -> Option<String> {
@@ -288,35 +287,6 @@ impl KernelRuntime {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         };
-
-        if let Some(ha_cfg) = &config.bridges.home_assistant {
-            let token = resolve_secret(ha_cfg.token_file.as_deref(), Some(&ha_cfg.token_env));
-
-            if let Some(token) = token.filter(|t| !t.is_empty()) {
-                let (tx, mut rx) = mpsc::channel(1024);
-                let (ha_handle, ha_cmd) = spawn_ha_bridge(
-                    HaBridgeOptions {
-                        url: ha_cfg.url.clone(),
-                        token,
-                        read_only: ha_cfg.read_only,
-                    },
-                    tx,
-                );
-                *self.ha_cmd.write().await = Some(ha_cmd);
-                handles.push(ha_handle);
-                let rt_ha = self.clone();
-                handles.push(tokio::spawn(async move {
-                    while let Some(msg) = rx.recv().await {
-                        rt_ha.handle_bridge_message(msg).await;
-                    }
-                }));
-            } else {
-                warn!(
-                    env = %ha_cfg.token_env,
-                    "home_assistant bridge configured without token; skipping connection"
-                );
-            }
-        }
 
         let has_any = !config.bridges.awair.is_empty()
             || config.bridges.lifx.is_some()
@@ -369,9 +339,7 @@ impl KernelRuntime {
                 dtx.clone(),
             );
             handles.push(h);
-            self.dispatcher
-                .register_lifx(lifx_cfg.read_only, bulbs, poll_now)
-                .await;
+            self.dispatcher.register_lifx(bulbs, poll_now).await;
         }
         if let Some(z2m) = &config.bridges.zigbee2mqtt {
             let password = resolve_secret(None, z2m.password_env.as_deref());
@@ -386,7 +354,7 @@ impl KernelRuntime {
                 dtx.clone(),
             );
             handles.push(h);
-            self.dispatcher.register_z2m(z2m.read_only, cmd).await;
+            self.dispatcher.register_z2m(cmd).await;
         }
         if let Some(leap) = &config.bridges.lutron_leap {
             let (h, cmd_tx) = spawn_lutron_leap_driver(
@@ -400,7 +368,7 @@ impl KernelRuntime {
                 dtx.clone(),
             );
             handles.push(h);
-            self.dispatcher.register_leap(leap.read_only, cmd_tx).await;
+            self.dispatcher.register_leap(cmd_tx).await;
         }
         self.dispatcher
             .set_media_presets(config.media_presets.clone())
@@ -422,12 +390,7 @@ impl KernelRuntime {
             self.dispatcher.register_sonos_uuids(sonos_uuids).await;
             for t in &config.bridges.sonos {
                 self.dispatcher
-                    .register_sonos(
-                        t.id.clone(),
-                        t.host.clone(),
-                        t.read_only,
-                        sonos_notifies.remove(&t.id),
-                    )
+                    .register_sonos(t.id.clone(), t.host.clone(), sonos_notifies.remove(&t.id))
                     .await;
             }
         }
@@ -449,11 +412,11 @@ impl KernelRuntime {
                     );
                     handles.push(task);
                     self.dispatcher
-                        .register_esphome_native(t.id.clone(), t.read_only, handle)
+                        .register_esphome_native(t.id.clone(), handle)
                         .await;
                 } else {
                     self.dispatcher
-                        .register_esphome(t.id.clone(), t.host.clone(), t.read_only)
+                        .register_esphome(t.id.clone(), t.host.clone())
                         .await;
                     http_targets.push(EspHomeDeviceTarget {
                         id: t.id.clone(),
@@ -483,7 +446,7 @@ impl KernelRuntime {
             for t in &config.bridges.webos {
                 if let Some(cmd_handle) = webos_cmds.remove(&t.id) {
                     self.dispatcher
-                        .register_webos(t.id.clone(), t.read_only, cmd_handle)
+                        .register_webos(t.id.clone(), cmd_handle)
                         .await;
                 }
             }
@@ -533,9 +496,7 @@ impl KernelRuntime {
                     dtx.clone(),
                 );
                 handles.push(task);
-                self.dispatcher
-                    .register_tuya(t.id.clone(), t.read_only, handle)
-                    .await;
+                self.dispatcher.register_tuya(t.id.clone(), handle).await;
             }
         }
         if !config.bridges.apple_tv.is_empty() {
@@ -593,7 +554,7 @@ impl KernelRuntime {
                 );
                 handles.push(task);
                 self.dispatcher
-                    .register_apple_tv(t.id.clone(), t.read_only, handle)
+                    .register_apple_tv(t.id.clone(), handle)
                     .await;
             }
         }
@@ -627,9 +588,7 @@ impl KernelRuntime {
                         dtx.clone(),
                     );
                     handles.push(task);
-                    self.dispatcher
-                        .register_nest_sdm(nest.read_only, handle)
-                        .await;
+                    self.dispatcher.register_nest_sdm(handle).await;
                 }
                 _ => {
                     warn!(
@@ -679,9 +638,7 @@ impl KernelRuntime {
                     dtx.clone(),
                 );
                 handles.push(task);
-                self.dispatcher
-                    .register_smarthq(shq.read_only, handle)
-                    .await;
+                self.dispatcher.register_smarthq(handle).await;
             } else {
                 warn!("smarthq bridge missing refresh_token_env or refresh_token_file; skipping");
             }
@@ -884,14 +841,20 @@ impl KernelRuntime {
         now: chrono::DateTime<Utc>,
         trace_id: Uuid,
     ) {
-        let (snap, autos, lat, lon, config_gen) = {
+        let (snap, autos, lat, lon) = {
             let st = self.state.read().await;
+            let enabled_autos: Vec<AutomationFile> = st
+                .config
+                .automations
+                .iter()
+                .filter(|a| st.is_automation_enabled(&a.name))
+                .cloned()
+                .collect();
             (
                 st.snapshot(now),
-                st.config.automations.clone(),
+                enabled_autos,
                 st.config.location.latitude,
                 st.config.location.longitude,
-                st.config_generation,
             )
         };
         for auto in autos {
@@ -916,8 +879,6 @@ impl KernelRuntime {
                 Ok(Ok(actions)) if !actions.is_empty() => {
                     self.apply_script_actions(
                         &auto.name,
-                        auto.mode,
-                        config_gen,
                         false,
                         actions,
                         now,
@@ -940,14 +901,20 @@ impl KernelRuntime {
     pub async fn run_reconcile_pass(&self) {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (snap, autos, lat, lon, config_gen) = {
+        let (snap, autos, lat, lon) = {
             let st = self.state.read().await;
+            let enabled_autos: Vec<AutomationFile> = st
+                .config
+                .automations
+                .iter()
+                .filter(|a| st.is_automation_enabled(&a.name))
+                .cloned()
+                .collect();
             (
                 st.snapshot(now),
-                st.config.automations.clone(),
+                enabled_autos,
                 st.config.location.latitude,
                 st.config.location.longitude,
-                st.config_generation,
             )
         };
         for auto in autos {
@@ -961,11 +928,9 @@ impl KernelRuntime {
             .await;
             match eval_res {
                 Ok(Ok(actions)) => {
-                    if !actions.is_empty() || auto.mode == AutomationMode::Shadow {
+                    if !actions.is_empty() {
                         self.apply_script_actions(
                             &auto.name,
-                            auto.mode,
-                            config_gen,
                             true,
                             actions,
                             now,
@@ -1010,20 +975,25 @@ impl KernelRuntime {
     ) -> Result<Option<ActionInvokeResult>> {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (snap, autos, lat, lon, config_gen) = {
+        let (snap, autos, lat, lon) = {
             let st = self.state.read().await;
+            let enabled_autos: Vec<AutomationFile> = st
+                .config
+                .automations
+                .iter()
+                .filter(|a| st.is_automation_enabled(&a.name))
+                .cloned()
+                .collect();
             (
                 st.snapshot(now),
-                st.config.automations.clone(),
+                enabled_autos,
                 st.config.location.latitude,
                 st.config.location.longitude,
-                st.config_generation,
             )
         };
         let mut handled_by = Vec::new();
         let mut immediate_actions = 0usize;
         let mut delayed_actions = 0usize;
-        let mut all_shadow = true;
 
         for auto in autos {
             let started = Instant::now();
@@ -1050,14 +1020,9 @@ impl KernelRuntime {
             match eval_res {
                 Ok(Some(actions)) => {
                     handled_by.push(auto.name.clone());
-                    if auto.mode == AutomationMode::Enforce {
-                        all_shadow = false;
-                    }
                     let (imm, del) = self
                         .apply_script_actions(
                             &auto.name,
-                            auto.mode,
-                            config_gen,
                             false,
                             actions,
                             now,
@@ -1088,18 +1053,14 @@ impl KernelRuntime {
             handled_by,
             immediate_actions,
             delayed_actions,
-            shadow: all_shadow,
             trace_id,
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn apply_script_actions(
         &self,
         auto_name: &str,
-        mode: AutomationMode,
-        config_gen: u64,
-        replace_shadow_set: bool,
+        is_reconcile: bool,
         actions: Vec<ScriptAction>,
         now: chrono::DateTime<Utc>,
         trace_id: Uuid,
@@ -1110,27 +1071,8 @@ impl KernelRuntime {
         let mut immediate_count = 0usize;
         let mut delayed_count = 0usize;
 
-        if !replace_shadow_set && mode == AutomationMode::Enforce {
+        if !is_reconcile {
             self.cancel_pending_delays(auto_name).await;
-        }
-
-        if mode == AutomationMode::Shadow && replace_shadow_set {
-            let mut next_shadow: BTreeMap<(String, TraitKind), TraitValue> = BTreeMap::new();
-            for action in &actions {
-                match action {
-                    ScriptAction::Intent {
-                        entity_id, desired, ..
-                    }
-                    | ScriptAction::AcquireLease {
-                        entity_id, desired, ..
-                    } => {
-                        next_shadow.insert((entity_id.clone(), desired.kind()), desired.clone());
-                    }
-                    _ => {}
-                }
-            }
-            let mut st = self.state.write().await;
-            st.replace_shadow_intents(auto_name, config_gen, next_shadow);
         }
 
         let mut new_delay_handles = Vec::new();
@@ -1143,51 +1085,7 @@ impl KernelRuntime {
                     reason,
                     delay_ms,
                 } => {
-                    if mode == AutomationMode::Shadow {
-                        if delay_ms.is_some_and(|ms| ms > 0) {
-                            delayed_count += 1;
-                        } else {
-                            immediate_count += 1;
-                        }
-                        if !replace_shadow_set {
-                            let mut st = self.state.write().await;
-                            st.record_shadow_intent(
-                                auto_name,
-                                config_gen,
-                                &entity_id,
-                                desired.clone(),
-                            );
-                        }
-                        let changed = {
-                            let mut seen = self.last_shadow_intents.lock().await;
-                            let key = (auto_name.to_string(), entity_id.clone());
-                            if seen.get(&key) == Some(&desired) {
-                                false
-                            } else {
-                                seen.insert(key, desired.clone());
-                                true
-                            }
-                        };
-                        if !changed {
-                            continue;
-                        }
-                        let shadow_reason = match delay_ms {
-                            Some(ms) if ms > 0 => format!("{reason} (after {ms}ms)"),
-                            _ => reason,
-                        };
-                        events.push(KernelEvent {
-                            id: Uuid::now_v7(),
-                            trace_id,
-                            timestamp: now,
-                            payload: EventPayload::ShadowIntent {
-                                automation: auto_name.to_string(),
-                                entity_id: entity_id.clone(),
-                                desired,
-                                reason: shadow_reason,
-                            },
-                        });
-                        counter!("domusd_shadow_intents_total").increment(1);
-                    } else if let Some(ms) = delay_ms.filter(|&ms| ms > 0) {
+                    if let Some(ms) = delay_ms.filter(|&ms| ms > 0) {
                         delayed_count += 1;
                         let rt = self.clone();
                         let auto_owned = auto_name.to_string();
@@ -1199,7 +1097,7 @@ impl KernelRuntime {
                             let fire_now = Utc::now();
                             let m = {
                                 let mut st = rt.state.write().await;
-                                if st.config_generation != config_gen {
+                                if !st.is_automation_enabled(&auto_owned) {
                                     return;
                                 }
                                 st.apply_lease_request(
@@ -1272,12 +1170,8 @@ impl KernelRuntime {
                         entity_id: Some(entity_id),
                         started_at: now,
                         duration_us: eval_us,
-                        status: if mode == AutomationMode::Shadow {
-                            "shadow".to_string()
-                        } else {
-                            "ok".to_string()
-                        },
-                        attributes: json!({ "mode": mode, "delay_ms": delay_ms }),
+                        status: "ok".to_string(),
+                        attributes: json!({ "delay_ms": delay_ms }),
                     })
                     .await;
                 }
@@ -1290,63 +1184,38 @@ impl KernelRuntime {
                     desired,
                 } => {
                     immediate_count += 1;
-                    if mode == AutomationMode::Shadow {
-                        if !replace_shadow_set {
-                            let mut st = self.state.write().await;
-                            st.record_shadow_intent(
-                                auto_name,
-                                config_gen,
-                                &entity_id,
-                                desired.clone(),
-                            );
-                        }
-                        events.push(KernelEvent {
-                            id: Uuid::now_v7(),
-                            trace_id,
-                            timestamp: now,
-                            payload: EventPayload::ShadowIntent {
-                                automation: auto_name.to_string(),
-                                entity_id,
-                                desired,
-                                reason: format!("lease({owner}): {reason}"),
-                            },
-                        });
-                    } else {
-                        let ttl = ttl_seconds
-                            .and_then(Duration::try_seconds)
-                            .filter(|d| *d > Duration::zero());
-                        let m = {
-                            let mut st = self.state.write().await;
-                            st.apply_lease_request(
-                                &entity_id, owner, priority, desired, reason, ttl, now, trace_id,
-                            )
-                        };
-                        if !m.events.is_empty() {
-                            leases_changed = true;
-                        }
-                        events.extend(m.events);
-                        events.extend(
-                            self.dispatch_commands_to_events(m.commands, now, trace_id)
-                                .await,
-                        );
+                    let ttl = ttl_seconds
+                        .and_then(Duration::try_seconds)
+                        .filter(|d| *d > Duration::zero());
+                    let m = {
+                        let mut st = self.state.write().await;
+                        st.apply_lease_request(
+                            &entity_id, owner, priority, desired, reason, ttl, now, trace_id,
+                        )
+                    };
+                    if !m.events.is_empty() {
+                        leases_changed = true;
                     }
+                    events.extend(m.events);
+                    events.extend(
+                        self.dispatch_commands_to_events(m.commands, now, trace_id)
+                            .await,
+                    );
                 }
                 ScriptAction::ReleaseLease { entity_id, owner } => {
                     immediate_count += 1;
-                    if mode == AutomationMode::Enforce {
-                        let m = {
-                            let mut st = self.state.write().await;
-                            st.release_lease(&entity_id, &owner, now, trace_id)
-                        };
-                        if !m.events.is_empty() {
-                            leases_changed = true;
-                        }
-                        events.extend(m.events);
-                        events.extend(
-                            self.dispatch_commands_to_events(m.commands, now, trace_id)
-                                .await,
-                        );
+                    let m = {
+                        let mut st = self.state.write().await;
+                        st.release_lease(&entity_id, &owner, now, trace_id)
+                    };
+                    if !m.events.is_empty() {
+                        leases_changed = true;
                     }
+                    events.extend(m.events);
+                    events.extend(
+                        self.dispatch_commands_to_events(m.commands, now, trace_id)
+                            .await,
+                    );
                 }
                 ScriptAction::Alert {
                     severity,
@@ -1382,6 +1251,139 @@ impl KernelRuntime {
             self.publish_event(ev).await;
         }
         (immediate_count, delayed_count)
+    }
+
+    pub async fn set_input_api(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+        updated_by: String,
+    ) -> Result<Option<InputView>> {
+        let now = Utc::now();
+        let trace_id = Uuid::now_v7();
+        let ov = InputOverride {
+            value: value.clone(),
+            updated_at: now,
+            updated_by: updated_by.clone(),
+        };
+        let view = {
+            let mut st = self.state.write().await;
+            let Some(spec) = st.config.inputs.get(key) else {
+                return Ok(None);
+            };
+            spec.validate_value(key, &value)
+                .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+            st.input_overrides.insert(key.to_string(), ov.clone());
+            st.input_views().into_iter().find(|v| v.key == key)
+        };
+        self.store.upsert_input_override(key, &ov).await?;
+        self.publish_event(KernelEvent {
+            id: Uuid::now_v7(),
+            trace_id,
+            timestamp: now,
+            payload: EventPayload::InputChanged {
+                key: key.to_string(),
+                value,
+                updated_by,
+            },
+        })
+        .await;
+        self.run_reconcile_pass().await;
+        Ok(view)
+    }
+
+    pub async fn reset_input_api(
+        &self,
+        key: &str,
+        updated_by: String,
+    ) -> Result<Option<InputView>> {
+        let now = Utc::now();
+        let trace_id = Uuid::now_v7();
+        let (default_val, view) = {
+            let mut st = self.state.write().await;
+            let Some(spec) = st.config.inputs.get(key) else {
+                return Ok(None);
+            };
+            let default_val = spec.default.clone();
+            st.input_overrides.remove(key);
+            let view = st.input_views().into_iter().find(|v| v.key == key);
+            (default_val, view)
+        };
+        self.store.delete_input_override(key).await?;
+        self.publish_event(KernelEvent {
+            id: Uuid::now_v7(),
+            trace_id,
+            timestamp: now,
+            payload: EventPayload::InputChanged {
+                key: key.to_string(),
+                value: default_val,
+                updated_by,
+            },
+        })
+        .await;
+        self.run_reconcile_pass().await;
+        Ok(view)
+    }
+
+    pub async fn set_automation_enabled_api(
+        &self,
+        name: &str,
+        enabled: bool,
+        updated_by: String,
+    ) -> Result<Option<AutomationState>> {
+        let now = Utc::now();
+        let trace_id = Uuid::now_v7();
+        let next = AutomationState {
+            enabled,
+            updated_at: now,
+            updated_by: updated_by.clone(),
+        };
+        let release_mutation = {
+            let mut st = self.state.write().await;
+            if !st.config.automations.iter().any(|a| a.name == name) {
+                return Ok(None);
+            }
+            st.automation_states.insert(name.to_string(), next.clone());
+            if !enabled {
+                Some(st.release_owner_everywhere(&format!("auto:{name}"), now, trace_id))
+            } else {
+                None
+            }
+        };
+        self.store.upsert_automation_state(name, &next).await?;
+        if !enabled {
+            self.cancel_pending_delays(name).await;
+        }
+        if let Some(m) = release_mutation {
+            if !m.events.is_empty()
+                && let Err(err) = self.sync_leases(now).await
+            {
+                warn!(error = %err, "failed to persist leases after disabling automation");
+            }
+            let mut evs = m.events;
+            evs.extend(
+                self.dispatch_commands_to_events(m.commands, now, trace_id)
+                    .await,
+            );
+            for ev in evs {
+                self.publish_event(ev).await;
+            }
+        }
+        self.publish_event(KernelEvent {
+            id: Uuid::now_v7(),
+            trace_id,
+            timestamp: now,
+            payload: EventPayload::AutomationToggled {
+                name: name.to_string(),
+                enabled,
+                updated_by,
+            },
+        })
+        .await;
+        if enabled {
+            self.run_reconcile_pass().await;
+        }
+        Ok(Some(next))
     }
 
     async fn tick_lease_expiry(&self) {
@@ -1580,11 +1582,6 @@ impl KernelRuntime {
         st.explain(entity_id, Utc::now())
     }
 
-    pub async fn list_automations(&self) -> Vec<AutomationFile> {
-        let st = self.state.read().await;
-        st.config.automations.clone()
-    }
-
     pub async fn list_drivers(&self) -> Vec<DriverHealth> {
         let st = self.state.read().await;
         st.drivers.values().cloned().collect()
@@ -1638,9 +1635,8 @@ impl KernelRuntime {
 
         if bridges_changed {
             // Disable previous write handles before publishing the new config so
-            // commands cannot hit a stale/previously-writable bridge mid-reload.
+            // commands cannot hit a stale bridge mid-reload.
             self.dispatcher.reset().await;
-            *self.ha_cmd.write().await = None;
         } else {
             // Keep media presets current even when `[bridges]` didn't change.
             self.dispatcher
@@ -1683,7 +1679,6 @@ impl KernelRuntime {
             }
         }
         self.cancel_all_pending_delays().await;
-        self.last_shadow_intents.lock().await.clear();
         self.matter.reload_endpoints(&cfg).await;
         {
             let st = self.state.read().await;
@@ -1716,36 +1711,22 @@ impl KernelRuntime {
                 st.config
                     .entities
                     .get(&eid)
-                    .and_then(|e| e.traits.get(&val.kind()))
+                    .and_then(|e| {
+                        e.traits.get(&val.kind()).or_else(|| {
+                            (val.kind() == TraitKind::TriggerOnly)
+                                .then(|| e.traits.get(&TraitKind::MediaPlayer))
+                                .flatten()
+                        })
+                    })
                     .and_then(|b| b.resolve_device(&val))
             };
-            let dry_run = if let Some(dev) = ext_device {
-                if drv == "home_assistant" {
-                    let ha = self.ha_cmd.read().await.clone();
-                    match ha {
-                        Some(handle) => match handle.send_trait(&dev, &val) {
-                            Ok(true) => false,
-                            Ok(false) => true,
-                            Err(err) => {
-                                warn!(entity_id = %eid, driver = %drv, error = %err, "HA call_service command failed");
-                                true
-                            }
-                        },
-                        None => true,
-                    }
-                } else {
-                    match self.dispatcher.dispatch(&drv, &dev, &val).await {
-                        Ok(DispatchOutcome::Executed) => false,
-                        Ok(DispatchOutcome::DryRun) => true,
-                        Err(err) => {
-                            warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
-                            true
-                        }
-                    }
+            if let Some(dev) = ext_device {
+                if let Err(err) = self.dispatcher.dispatch(&drv, &dev, &val).await {
+                    warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
                 }
             } else {
-                true
-            };
+                warn!(entity_id = %eid, driver = %drv, kind = ?val.kind(), "no external device binding for command");
+            }
             out.push(KernelEvent {
                 id: Uuid::now_v7(),
                 trace_id,
@@ -1754,7 +1735,6 @@ impl KernelRuntime {
                     entity_id: eid,
                     driver: drv,
                     desired: val,
-                    dry_run,
                 },
             });
         }

@@ -4,13 +4,14 @@ use std::net::SocketAddr;
 use axum::Json;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use domus_core::{LeasePriority, TemperatureUnit, TraitValue};
 use serde::{Deserialize, Serialize};
 
+use super::auth::AuthPrincipal;
 use super::error::{ApiError, ApiResult};
 use crate::runtime::{ActionInvokeResult, KernelRuntime};
 
@@ -208,9 +209,92 @@ pub async fn list_dashboards(State(rt): State<KernelRuntime>) -> impl IntoRespon
     Json(serde_json::json!({ "dashboards": dashboards }))
 }
 
+#[derive(Deserialize)]
+pub struct SetInputRequest {
+    value: serde_json::Value,
+}
+
+pub async fn list_inputs(State(rt): State<KernelRuntime>) -> impl IntoResponse {
+    let inputs = rt.state.read().await.input_views();
+    Json(serde_json::json!({ "inputs": inputs }))
+}
+
+pub async fn set_input(
+    State(rt): State<KernelRuntime>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(key): Path<String>,
+    Json(req): Json<SetInputRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let updated = rt
+        .set_input_api(&key, req.value, principal.username)
+        .await
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    match updated {
+        Some(input) => Ok(Json(input)),
+        None => Err(ApiError::not_found(format!("unknown input '{key}'"))),
+    }
+}
+
+pub async fn reset_input(
+    State(rt): State<KernelRuntime>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(key): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let updated = rt
+        .reset_input_api(&key, principal.username)
+        .await
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    match updated {
+        Some(input) => Ok(Json(input)),
+        None => Err(ApiError::not_found(format!("unknown input '{key}'"))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SetAutomationEnabledRequest {
+    enabled: bool,
+}
+
 pub async fn list_automations(State(rt): State<KernelRuntime>) -> impl IntoResponse {
-    let automations = rt.list_automations().await;
+    let st = rt.state.read().await;
+    let automations: Vec<serde_json::Value> = st
+        .config
+        .automations
+        .iter()
+        .map(|a| {
+            let state = st.automation_states.get(&a.name);
+            serde_json::json!({
+                "name": a.name,
+                "path": a.path,
+                "source": a.source,
+                "enabled": state.map(|s| s.enabled).unwrap_or(true),
+                "updated_at": state.map(|s| s.updated_at),
+                "updated_by": state.map(|s| s.updated_by.clone()),
+            })
+        })
+        .collect();
     Json(serde_json::json!({ "automations": automations }))
+}
+
+pub async fn set_automation_enabled(
+    State(rt): State<KernelRuntime>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(name): Path<String>,
+    Json(req): Json<SetAutomationEnabledRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let updated = rt
+        .set_automation_enabled_api(&name, req.enabled, principal.username)
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?;
+    match updated {
+        Some(state) => Ok(Json(serde_json::json!({
+            "name": name,
+            "enabled": state.enabled,
+            "updated_at": state.updated_at,
+            "updated_by": state.updated_by,
+        }))),
+        None => Err(ApiError::not_found(format!("unknown automation '{name}'"))),
+    }
 }
 
 pub async fn list_drivers(State(rt): State<KernelRuntime>) -> impl IntoResponse {
@@ -224,7 +308,6 @@ pub async fn list_drivers(State(rt): State<KernelRuntime>) -> impl IntoResponse 
                 "status": d.status,
                 "message": d.message,
                 "last_seen": d.last_seen,
-                "read_only": st.config.driver_health_is_read_only(&d.driver),
             })
         })
         .collect();

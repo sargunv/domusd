@@ -64,10 +64,10 @@ pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
         is_dashboard: false,
     },
     BuiltinDoc {
-        name: "param",
-        signature: "param(world, key, default)",
-        summary: "Read a typed parameter from `[params]` in `domusd.toml`, falling back to `default`.",
-        example: "hours = param(world, \"grow_light_daily_hours\", 10.0)",
+        name: "input",
+        signature: "input(world, key, default)",
+        summary: "Read a mutable input declared under `[inputs.<key>]` in `domusd.toml` (returns runtime override or default).",
+        example: "hours = input(world, \"grow_light_daily_hours\", 5.0)",
         is_dashboard: false,
     },
     BuiltinDoc {
@@ -175,6 +175,27 @@ pub(super) const STARLARK_BUILTINS: &[BuiltinDoc] = &[
         example: "status_badge(\"Front Door\", \"entry.front_door\")",
         is_dashboard: true,
     },
+    BuiltinDoc {
+        name: "input_slider",
+        signature: "input_slider(key, label=None)",
+        summary: "Render a mutable numeric slider backed by `[inputs.<key>]` in `domusd.toml`.",
+        example: "input_slider(\"grow_light_daily_hours\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "input_toggle",
+        signature: "input_toggle(key, label=None)",
+        summary: "Render a mutable boolean toggle backed by `[inputs.<key>]` in `domusd.toml`.",
+        example: "input_toggle(\"vacation_mode\")",
+        is_dashboard: true,
+    },
+    BuiltinDoc {
+        name: "input_select",
+        signature: "input_select(key, label=None)",
+        summary: "Render a mutable option selector backed by `[inputs.<key>]` with `options` in `domusd.toml`.",
+        example: "input_select(\"house_mode\")",
+        is_dashboard: true,
+    },
 ];
 
 pub(super) const CLOCK_KEYS: &[(&str, &str)] = &[
@@ -222,10 +243,6 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
         "timezone",
         "IANA timezone name (e.g. `\"America/Los_Angeles\"`).",
     ),
-    (
-        "read_only",
-        "Shadow mode: when `true`, driver observes state without sending hardware commands.",
-    ),
     ("room", "Room ID declared under `[rooms.<id>]`."),
     (
         "tags",
@@ -253,11 +270,11 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
     ),
     (
         "driver",
-        "Driver name: `home_assistant`, `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, `webos`, `tuya`, `apple_tv`, `nest_sdm`, or `smarthq`.",
+        "Driver name: `lifx`, `sonos`, `awair`, `zigbee2mqtt`, `esphome`, `lutron_leap`, `webos`, `tuya`, `apple_tv`, `nest_sdm`, or `smarthq`.",
     ),
     (
         "device",
-        "Driver-specific external device ID (e.g. HA entity ID, LIFX MAC, Sonos speaker ID).",
+        "Driver-specific external device ID (e.g. LIFX MAC, Lutron zone, Zigbee2MQTT friendly name, Sonos speaker ID).",
     ),
     (
         "actions",
@@ -276,29 +293,24 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
         "Subnet broadcast IPv4 address for LAN discovery (default `255.255.255.255`).",
     ),
     (
-        "url",
-        "Base HTTP/WebSocket URL for the bridge (e.g. `http://192.168.1.10:8123`).",
+        "default",
+        "Default value for a mutable `[inputs.<key>]` entry.",
+    ),
+    ("min", "Minimum allowed numeric value for `[inputs.<key>]`."),
+    ("max", "Maximum allowed numeric value for `[inputs.<key>]`."),
+    ("step", "Slider increment step for `[inputs.<key>]`."),
+    (
+        "unit",
+        "Display unit suffix (e.g. `\"h\"`, `\"°F\"`) for `[inputs.<key>]`.",
     ),
     (
-        "token_file",
-        "Path to a mounted secret file containing the bridge API token.",
-    ),
-    (
-        "token_env",
-        "Environment variable name containing the bridge API token.",
-    ),
-    (
-        "automation_modes",
-        "Map of automation stem name -> `\"enforce\"` or `\"shadow\"`.",
+        "options",
+        "Allowed string values for an enum `[inputs.<key>]`.",
     ),
     ("members", "List of entity IDs belonging to this group."),
 ];
 
 pub(super) const KNOWN_DRIVERS: &[(&str, &str)] = &[
-    (
-        "home_assistant",
-        "Home Assistant WebSocket & service pass-through bridge",
-    ),
     ("lifx", "Native LIFX LAN UDP bulb driver"),
     ("sonos", "Native Sonos UPnP SOAP speaker driver"),
     ("awair", "Native Awair Element Local API air-quality sensor"),
