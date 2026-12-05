@@ -1161,7 +1161,7 @@ fn build_preamble(autonomy: AgentAutonomy) -> String {
          - Use `query_discovery` and `query_entities` with `query`/`driver`/`room`/`quality` filters instead of scanning everything.\n\
          - In topology TOML, prefer inline dotted traits matching the surrounding file style (e.g. `traits.switchable = {{ driver = \"...\", device = \"...\" }}`).\n\
          Use plain, human-friendly language (say \"override\" or \"paused automation\", never jargon like \"lease\" or \"arbitrator\").\n\
-         Starlark Automations (`automations/*.star`): define pure `reconcile(world, clock)` and/or `on_event(event, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, or `alert(...)`. Builtins: `input(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
+         Starlark Automations (`automations/*.star`): define pure `schedule(clock, inputs)` (for deterministic time/solar schedules — exact timer-scheduled with live UI forecast), `reconcile(world, clock)` (when live entity state is needed), `on_event(event, world, clock)`, or `on_action(action, args, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, `trigger(...)`, or `alert(...)`. Builtins: `input(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
          {DASHBOARD_DSL_GUIDE}\n\
          {mode_note}\n\
          History may include `[Tools executed in this turn: ...]` notes summarizing prior tool calls and proposal outcomes; never echo those bracketed notes in your own replies.\n\

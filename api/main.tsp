@@ -87,6 +87,24 @@ model Lease {
   trace_id?: string | null;
 }
 
+model ScheduledChange {
+  entity_id: string;
+  desired: Record<unknown>;
+  reason: string;
+}
+
+model ScheduledTransition {
+  at: utcDateTime;
+  changes: ScheduledChange[];
+}
+
+model EntityScheduledChange {
+  automation: string;
+  at: utcDateTime;
+  desired: Record<unknown>;
+  reason: string;
+}
+
 model EntityView {
   id: string;
   name: string;
@@ -97,6 +115,7 @@ model EntityView {
   active_leases: Lease[];
   matter_expose: boolean;
   automation_wants: Record<unknown>;
+  next_scheduled?: EntityScheduledChange | null;
   trigger_actions?: string[];
 }
 
@@ -191,6 +210,8 @@ model InputView {
   options?: string[];
   updated_at?: utcDateTime | null;
   updated_by?: string | null;
+  automations?: string[];
+  upcoming?: ScheduledTransition[];
 }
 
 model InputsResponse {
@@ -206,6 +227,8 @@ model AutomationFile {
   path: string;
   source: string;
   enabled: boolean;
+  scheduled: boolean;
+  upcoming: ScheduledTransition[];
   updated_at?: utcDateTime | null;
   updated_by?: string | null;
 }

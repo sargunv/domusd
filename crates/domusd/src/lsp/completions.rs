@@ -55,6 +55,12 @@ pub(super) fn compute_completions(
             }));
         } else {
             items.push(json!({
+                "label": "def schedule(clock, inputs):",
+                "kind": 15,
+                "detail": "Deterministic time/solar schedule entrypoint (exact timer + UI forecast)",
+                "insertText": "def schedule(clock, inputs):\n    return [\n        \n    ]\n"
+            }));
+            items.push(json!({
                 "label": "def reconcile(world, clock):",
                 "kind": 15,
                 "detail": "Periodic automation reconcile entrypoint",

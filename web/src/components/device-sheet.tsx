@@ -1,10 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { Bot, ChevronDown, Minus, Plus, Workflow, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bot,
+  ChevronDown,
+  Clock,
+  Minus,
+  Plus,
+  Workflow,
+  X,
+} from "lucide-react";
 import { Collapsible, Dialog } from "radix-ui";
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 
 import type { EntityView, TemperatureUnit } from "../lib/api";
+import { automationTitle } from "../lib/automations";
 import {
   automationConflict,
   automationWant,
@@ -17,6 +27,7 @@ import {
 } from "../lib/devices";
 import { useAcquireLease, useTriggerEntity } from "../lib/mutations";
 import { entitiesQuery, explainQuery } from "../lib/queries";
+import { automationOwners, formatScheduleTime } from "../lib/schedule";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import {
   formatTemperature,
@@ -306,9 +317,23 @@ function wantsSummary(entity: EntityView, unit: TemperatureUnit): string[] {
   });
 }
 
+function AutomationLink({ name }: { name: string }) {
+  return (
+    <Link
+      to="/automations"
+      search={{ automation: name }}
+      className="inline-flex items-center gap-0.5 font-medium text-ink underline decoration-line-strong underline-offset-2 hover:text-focus hover:decoration-focus"
+    >
+      {automationTitle(name)}
+      <ArrowUpRight className="size-3.5 shrink-0 text-ink-3" />
+    </Link>
+  );
+}
+
 /**
- * Only for devices an automation targets: whether the device agrees with
- * it, and a one-click Resume auto that clears a person's override.
+ * Only for devices an automation targets: which automation owns it, whether
+ * the device agrees with it, its next scheduled change (if any), and a
+ * one-click Resume auto that clears a person's override.
  */
 function AutomationStatus({
   entity,
@@ -317,19 +342,55 @@ function AutomationStatus({
   entity: EntityView;
   unit: TemperatureUnit;
 }) {
-  const now = useNow(15_000);
-  if (!hasAutomationIntent(entity)) {
+  const nowMs = useNow(15_000);
+  const nowDate = new Date(nowMs);
+  const nextScheduled = entity.next_scheduled ?? null;
+  if (!hasAutomationIntent(entity) && nextScheduled === null) {
     return null;
   }
   const conflict = automationConflict(entity, unit);
   const override = activeOverride(entity);
   const wants = wantsSummary(entity, unit);
-  let headline = "Following automation";
+  const owners = automationOwners(entity);
+  const primaryOwner = owners.length === 1 ? owners[0] : undefined;
+
+  let headline: ReactNode = "Following automation";
   if (conflict !== null) {
     headline = override !== undefined ? "Manual override" : conflict;
   } else if (override !== undefined) {
     headline = "Overridden, matches automation";
+  } else if (primaryOwner !== undefined) {
+    headline = (
+      <>
+        Following <AutomationLink name={primaryOwner} />
+      </>
+    );
+  } else if (owners.length > 1) {
+    headline = "Following automations";
   }
+
+  const showOwnersInWants =
+    owners.length > 1 ||
+    (primaryOwner !== undefined &&
+      (conflict !== null || override !== undefined));
+
+  let wantsPrefix: ReactNode = "Automation wants ";
+  if (showOwnersInWants) {
+    wantsPrefix = (
+      <>
+        {owners.map((owner, index) => (
+          <Fragment key={owner}>
+            {index > 0 && ", "}
+            <AutomationLink name={owner} />
+          </Fragment>
+        ))}{" "}
+        {owners.length === 1 ? "wants" : "want"}{" "}
+      </>
+    );
+  } else if (primaryOwner !== undefined) {
+    wantsPrefix = "Wants ";
+  }
+
   return (
     <section
       aria-label="Automation"
@@ -354,8 +415,23 @@ function AutomationStatus({
           </p>
           {wants.length > 0 && (
             <p className="text-[12.5px] [overflow-wrap:anywhere] text-ink-2">
-              Automation wants{" "}
+              {wantsPrefix}
               <span className="font-medium text-ink">{wants.join(", ")}</span>
+            </p>
+          )}
+          {nextScheduled !== null && (
+            <p className="inline-flex flex-wrap items-center gap-1 text-[12.5px] text-ink-3 tabular-nums">
+              <Clock className="size-3 shrink-0" strokeWidth={1.75} />
+              <span>Next:</span>
+              <span className="font-medium text-ink-2">
+                {summarizeValue(nextScheduled.desired, unit)}
+              </span>
+              <span>·</span>
+              <span>
+                {formatScheduleTime(nextScheduled.at, nowDate, {
+                  includeToday: true,
+                })}
+              </span>
             </p>
           )}
           {override !== undefined && (
@@ -363,7 +439,7 @@ function AutomationStatus({
               className="text-[12.5px] [overflow-wrap:anywhere] text-ink-3"
               title={override.reason || undefined}
             >
-              {overrideSummary(override, now)}
+              {overrideSummary(override, nowMs)}
             </p>
           )}
         </div>

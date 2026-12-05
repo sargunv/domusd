@@ -20,13 +20,14 @@ import {
   type CreateApiKeyRequest,
   type CreateUserRequest,
   type DiscoveryDraftRequest,
+  type InputView,
   type LeasePriority,
   type MutationResponse,
   type SendAgentMessageRequest,
   type UpdateUserRequest,
   type WriteConfigFileRequest,
 } from "./api";
-import { keys } from "./queries";
+import { inputsQuery, keys } from "./queries";
 import { toast } from "./toast";
 
 /** The owner this console sets and clears its overrides as. */
@@ -217,7 +218,22 @@ export function useInvokeAction() {
   });
 }
 
+function updateInputCache(queryClient: QueryClient, updated: InputView) {
+  queryClient.setQueryData(inputsQuery.queryKey, (current) => {
+    if (current === undefined) {
+      return current;
+    }
+    return {
+      ...current,
+      inputs: current.inputs.map((item) =>
+        item.key === updated.key ? updated : item,
+      ),
+    };
+  });
+}
+
 export function useSetInput() {
+  const queryClient = useQueryClient();
   const invalidate = useInvalidateAll();
   return useMutation({
     mutationFn: (input: { key: string; value: unknown; label?: string }) =>
@@ -227,6 +243,9 @@ export function useSetInput() {
           body: { value: input.value },
         }),
       ),
+    onSuccess: (updated) => {
+      updateInputCache(queryClient, updated);
+    },
     onError: (error, input) => {
       toast({
         tone: "fault",
@@ -239,6 +258,7 @@ export function useSetInput() {
 }
 
 export function useResetInput() {
+  const queryClient = useQueryClient();
   const invalidate = useInvalidateAll();
   return useMutation({
     mutationFn: (input: { key: string; label?: string }) =>
@@ -247,6 +267,9 @@ export function useResetInput() {
           params: { path: { key: input.key } },
         }),
       ),
+    onSuccess: (updated) => {
+      updateInputCache(queryClient, updated);
+    },
     onError: (error, input) => {
       toast({
         tone: "fault",

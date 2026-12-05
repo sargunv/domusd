@@ -263,11 +263,23 @@ pub async fn list_automations(State(rt): State<KernelRuntime>) -> impl IntoRespo
         .iter()
         .map(|a| {
             let state = st.automation_states.get(&a.name);
+            let enabled = state.map(|s| s.enabled).unwrap_or(true);
+            let scheduled = domus_starlark::ScriptEngine::defines_schedule(&a.source);
+            let upcoming = if enabled {
+                st.schedule_plans
+                    .get(&a.name)
+                    .map(|p| p.upcoming.as_slice())
+                    .unwrap_or(&[])
+            } else {
+                &[]
+            };
             serde_json::json!({
                 "name": a.name,
                 "path": a.path,
                 "source": a.source,
-                "enabled": state.map(|s| s.enabled).unwrap_or(true),
+                "enabled": enabled,
+                "scheduled": scheduled,
+                "upcoming": upcoming,
                 "updated_at": state.map(|s| s.updated_at),
                 "updated_by": state.map(|s| s.updated_by.clone()),
             })

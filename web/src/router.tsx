@@ -20,7 +20,10 @@ import {
 } from "./lib/queries";
 import { validateRootSearch } from "./lib/search";
 import { validateAgentSearch } from "./routes/agent-search";
-import { AutomationsRoute } from "./routes/automations";
+import {
+  AutomationsRoute,
+  validateAutomationsSearch,
+} from "./routes/automations";
 import { validateConfigSearch } from "./routes/config-search";
 import { DashboardRoute, validateDashboardSearch } from "./routes/dashboard";
 import { DevicesRoute, validateDevicesSearch } from "./routes/devices";
@@ -76,6 +79,7 @@ const deviceRoute = createRoute({
 const automationsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/automations",
+  validateSearch: validateAutomationsSearch,
   loader: ({ context }) => {
     void context.queryClient.prefetchQuery(automationsQuery);
     void context.queryClient.prefetchQuery(entitiesQuery);

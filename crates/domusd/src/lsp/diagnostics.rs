@@ -81,7 +81,8 @@ fn diagnose_starlark(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDi
                 message: "Dashboard files must define `def dashboard(world):`".to_string(),
             });
         }
-    } else if !text.contains("def reconcile(")
+    } else if !text.contains("def schedule(")
+        && !text.contains("def reconcile(")
         && !text.contains("def on_event(")
         && !text.contains("def on_action(")
     {
@@ -89,7 +90,7 @@ fn diagnose_starlark(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDi
             range: first_line_range(text),
             severity: 2,
             source: "domusd-starlark",
-            message: "Automation should define `def reconcile(world, clock):`, `def on_event(event, world, clock):`, or `def on_action(action, args, world, clock):`".to_string(),
+            message: "Automation should define `def schedule(clock, inputs):`, `def reconcile(world, clock):`, `def on_event(event, world, clock):`, or `def on_action(action, args, world, clock):`".to_string(),
         });
     }
 

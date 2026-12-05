@@ -16,8 +16,8 @@ pub use events::{
     TraceSpan,
 };
 pub use graph::{
-    AutomationState, EntitySnapshot, EntityView, InputOverride, InputView, KernelState,
-    StateMutation,
+    AutomationState, EntityScheduledChange, EntitySnapshot, EntityView, InputOverride, InputView,
+    KernelState, SchedulePlan, ScheduledChange, ScheduledTransition, StateMutation,
 };
 pub use guardrails::{GuardrailDecision, GuardrailRule, PolicyGuardrails};
 pub use lease::{ExplainReport, Lease, LeaseArbitrator, LeasePriority, TraitExplanation};

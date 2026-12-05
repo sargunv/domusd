@@ -12,7 +12,7 @@ use domus_core::config::{AutomationFile, BridgesConfig};
 use domus_core::{
     AutomationState, BridgeMessage, DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth,
     EventPayload, ExplainReport, InputOverride, InputView, KernelEvent, KernelState, LeasePriority,
-    ObservedTrait, TraceSpan, TraitKind, TraitValue, ValueQuality,
+    ObservedTrait, SchedulePlan, TraceSpan, TraitKind, TraitValue, ValueQuality,
 };
 use domus_drivers::{
     AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DriverDispatcher, DriverEvent,
@@ -29,7 +29,7 @@ use domus_store::Store;
 use metrics::{counter, gauge};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde_json::json;
-use tokio::sync::{Mutex, RwLock, Semaphore, broadcast, mpsc};
+use tokio::sync::{Mutex, Notify, RwLock, Semaphore, broadcast, mpsc};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -98,6 +98,9 @@ pub struct KernelRuntime {
     /// Pending delayed intent tasks keyed by automation name, cancelled when a
     /// newer invocation supersedes them or config reloads.
     pending_delays: Arc<Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>>,
+    /// Wakes the deterministic `schedule(clock, inputs)` timer loop when inputs,
+    /// automation state, or config change.
+    schedule_wake: Arc<Notify>,
     /// Handles for native driver background tasks restarted on bridge/secret changes.
     native_driver_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// Last active `[bridges]` config snapshot so topology-only edits do not tear down
@@ -178,6 +181,7 @@ impl KernelRuntime {
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             agent_runs: AgentRunRegistry::new(),
             pending_delays: Arc::new(Mutex::new(HashMap::new())),
+            schedule_wake: Arc::new(Notify::new()),
             native_driver_tasks: Arc::new(Mutex::new(Vec::new())),
             last_bridges: Arc::new(Mutex::new(None)),
             bridges_dirty: Arc::new(AtomicBool::new(false)),
@@ -220,6 +224,7 @@ impl KernelRuntime {
             }
         });
 
+        runtime.refresh_schedules().await;
         runtime.spawn_background_tasks(&config).await;
         Ok(runtime)
     }
@@ -255,7 +260,32 @@ impl KernelRuntime {
             }
         });
 
-        // 2. Reconciliation ticker (30s)
+        // 2. Deterministic `schedule(clock, inputs)` exact timer loop
+        let rt_sched = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let wait = match rt_sched.next_schedule_wake().await {
+                    Some(at) => {
+                        let delta = (at - Utc::now())
+                            .to_std()
+                            .unwrap_or(std::time::Duration::from_millis(50));
+                        // Sleep slightly past the exact second boundary so `clock["now"] >= at`.
+                        delta + std::time::Duration::from_millis(100)
+                    }
+                    None => std::time::Duration::from_secs(3600),
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {
+                        rt_sched.refresh_schedules().await;
+                    }
+                    _ = rt_sched.schedule_wake.notified() => {
+                        // Callers already ran `refresh_schedules()`; re-arm the timer.
+                    }
+                }
+            }
+        });
+
+        // 3. State-driven `reconcile(world, clock)` ticker (30s)
         let rt_rec = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
@@ -265,7 +295,7 @@ impl KernelRuntime {
             }
         });
 
-        // 3. Home Assistant bridge & native local LAN drivers (restarted on config reload)
+        // 4. Native local LAN & cloud drivers (restarted on config reload)
         self.restart_native_drivers(config).await;
     }
 
@@ -1253,6 +1283,99 @@ impl KernelRuntime {
         (immediate_count, delayed_count)
     }
 
+    /// Evaluate all enabled `def schedule(clock, inputs):` automations at `now`,
+    /// apply their current intents, cache their upcoming exact transitions over
+    /// the next 48 hours, and return the earliest upcoming transition timestamp.
+    pub async fn refresh_schedules(&self) -> Option<chrono::DateTime<Utc>> {
+        let now = Utc::now();
+        let trace_id = Uuid::now_v7();
+        let (inputs, declared_inputs, autos, lat, lon) = {
+            let st = self.state.read().await;
+            let enabled_sched: Vec<AutomationFile> = st
+                .config
+                .automations
+                .iter()
+                .filter(|a| {
+                    st.is_automation_enabled(&a.name) && ScriptEngine::defines_schedule(&a.source)
+                })
+                .cloned()
+                .collect();
+            (
+                st.resolved_inputs(),
+                st.config.inputs.clone(),
+                enabled_sched,
+                st.config.location.latitude,
+                st.config.location.longitude,
+            )
+        };
+
+        let mut new_plans: BTreeMap<String, SchedulePlan> = BTreeMap::new();
+        let mut earliest: Option<chrono::DateTime<Utc>> = None;
+
+        for auto in autos {
+            let started = Instant::now();
+            let path = auto.path.clone();
+            let source = auto.source.clone();
+            let inputs_cloned = inputs.clone();
+            let eval_res = tokio::task::spawn_blocking(move || {
+                ScriptEngine::plan_schedule(&path, &source, &inputs_cloned, now, lat, lon, 48, 4)
+            })
+            .await;
+
+            match eval_res {
+                Ok(Ok(Some(domus_starlark::PlannedSchedule {
+                    current: current_actions,
+                    upcoming,
+                }))) => {
+                    if let Some(first) = upcoming.first()
+                        && earliest.is_none_or(|cur| first.at < cur)
+                    {
+                        earliest = Some(first.at);
+                    }
+                    let input_keys =
+                        ScriptEngine::referenced_inputs(&auto.source, &declared_inputs);
+                    new_plans.insert(
+                        auto.name.clone(),
+                        SchedulePlan {
+                            computed_at: now,
+                            upcoming,
+                            input_keys,
+                        },
+                    );
+                    if !current_actions.is_empty() {
+                        self.apply_script_actions(
+                            &auto.name,
+                            true,
+                            current_actions,
+                            now,
+                            trace_id,
+                            started.elapsed().as_micros() as i64,
+                        )
+                        .await;
+                    }
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    warn!(automation = %auto.name, error = %err, "schedule script error");
+                }
+                Err(err) => {
+                    warn!(automation = %auto.name, error = %err, "schedule blocking task failed");
+                }
+            }
+        }
+
+        self.state.write().await.schedule_plans = new_plans;
+        earliest
+    }
+
+    async fn next_schedule_wake(&self) -> Option<chrono::DateTime<Utc>> {
+        let st = self.state.read().await;
+        st.schedule_plans
+            .values()
+            .filter_map(|plan| plan.upcoming.first().map(|t| t.at))
+            .min()
+    }
+
     pub async fn set_input_api(
         &self,
         key: &str,
@@ -1266,7 +1389,7 @@ impl KernelRuntime {
             updated_at: now,
             updated_by: updated_by.clone(),
         };
-        let view = {
+        {
             let mut st = self.state.write().await;
             let Some(spec) = st.config.inputs.get(key) else {
                 return Ok(None);
@@ -1274,9 +1397,11 @@ impl KernelRuntime {
             spec.validate_value(key, &value)
                 .map_err(|msg| anyhow::anyhow!("{msg}"))?;
             st.input_overrides.insert(key.to_string(), ov.clone());
-            st.input_views().into_iter().find(|v| v.key == key)
-        };
+        }
         self.store.upsert_input_override(key, &ov).await?;
+        self.refresh_schedules().await;
+        self.schedule_wake.notify_one();
+        self.run_reconcile_pass().await;
         self.publish_event(KernelEvent {
             id: Uuid::now_v7(),
             trace_id,
@@ -1288,7 +1413,13 @@ impl KernelRuntime {
             },
         })
         .await;
-        self.run_reconcile_pass().await;
+        let view = self
+            .state
+            .read()
+            .await
+            .input_views()
+            .into_iter()
+            .find(|v| v.key == key);
         Ok(view)
     }
 
@@ -1299,17 +1430,19 @@ impl KernelRuntime {
     ) -> Result<Option<InputView>> {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (default_val, view) = {
+        let default_val = {
             let mut st = self.state.write().await;
             let Some(spec) = st.config.inputs.get(key) else {
                 return Ok(None);
             };
             let default_val = spec.default.clone();
             st.input_overrides.remove(key);
-            let view = st.input_views().into_iter().find(|v| v.key == key);
-            (default_val, view)
+            default_val
         };
         self.store.delete_input_override(key).await?;
+        self.refresh_schedules().await;
+        self.schedule_wake.notify_one();
+        self.run_reconcile_pass().await;
         self.publish_event(KernelEvent {
             id: Uuid::now_v7(),
             trace_id,
@@ -1321,7 +1454,13 @@ impl KernelRuntime {
             },
         })
         .await;
-        self.run_reconcile_pass().await;
+        let view = self
+            .state
+            .read()
+            .await
+            .input_views()
+            .into_iter()
+            .find(|v| v.key == key);
         Ok(view)
     }
 
@@ -1345,6 +1484,7 @@ impl KernelRuntime {
             }
             st.automation_states.insert(name.to_string(), next.clone());
             if !enabled {
+                st.schedule_plans.remove(name);
                 Some(st.release_owner_everywhere(&format!("auto:{name}"), now, trace_id))
             } else {
                 None
@@ -1369,6 +1509,11 @@ impl KernelRuntime {
                 self.publish_event(ev).await;
             }
         }
+        if enabled {
+            self.refresh_schedules().await;
+            self.run_reconcile_pass().await;
+        }
+        self.schedule_wake.notify_one();
         self.publish_event(KernelEvent {
             id: Uuid::now_v7(),
             trace_id,
@@ -1380,9 +1525,6 @@ impl KernelRuntime {
             },
         })
         .await;
-        if enabled {
-            self.run_reconcile_pass().await;
-        }
         Ok(Some(next))
     }
 
@@ -1695,6 +1837,8 @@ impl KernelRuntime {
         } else {
             info!("reloaded declarative config (kept live drivers connected)");
         }
+        self.refresh_schedules().await;
+        self.schedule_wake.notify_one();
         Ok(())
     }
 

@@ -1,8 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { Bot, ChevronDown, FileCode2, Sparkles, Workflow } from "lucide-react";
+import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
+import {
+  Bot,
+  ChevronDown,
+  Clock,
+  FileCode2,
+  Sparkles,
+  Workflow,
+} from "lucide-react";
 import { Collapsible } from "radix-ui";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { CodeViewer } from "../components/code-viewer";
 import { DeviceLink } from "../components/device-link";
@@ -17,6 +24,9 @@ import { requestConfigJump } from "../lib/config-drafts";
 import { automationConflict } from "../lib/devices";
 import { useSetAutomationEnabled } from "../lib/mutations";
 import { automationsQuery, entitiesQuery } from "../lib/queries";
+import { describeTransition, formatScheduleTime } from "../lib/schedule";
+import { searchText } from "../lib/search";
+import { useNow } from "../lib/time";
 import { useTemperatureUnit } from "../lib/units";
 import { Badge } from "../ui/badge";
 import { buttonStyles } from "../ui/button";
@@ -24,35 +34,66 @@ import { cx } from "../ui/cx";
 import { ErrorState, Loading } from "../ui/state";
 import { Toggle } from "../ui/toggle";
 
+export type AutomationsSearch = { automation?: string };
+
+export function validateAutomationsSearch(
+  search: Record<string, unknown>,
+): AutomationsSearch {
+  return { automation: searchText(search, "automation") };
+}
+
+const route = getRouteApi("/automations");
 const linkButton = buttonStyles({ variant: "default" });
 
 function AutomationCard({
   automation,
   byId,
+  focused,
+  now,
 }: {
   automation: AutomationFile;
   byId: ReadonlyMap<string, EntityView>;
+  focused: boolean;
+  now: Date;
 }) {
   const navigate = useNavigate();
   const unit = useTemperatureUnit();
   const toggleAutomation = useSetAutomationEnabled();
+  const itemRef = useRef<HTMLLIElement>(null);
   const touched = entitiesInSource(automation.source, new Set(byId.keys()));
   const summary = sourceSummary(automation.source);
   const title = automationTitle(automation.name);
   const source = automation.source.replace(/\s+$/, "");
+  const upcoming = automation.upcoming ?? [];
+
+  useEffect(() => {
+    if (focused) {
+      itemRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [focused]);
+
   return (
     <li
+      ref={itemRef}
+      id={`automation-${automation.name}`}
       className={cx(
-        "grid min-w-0 gap-3 rounded-[8px] border border-line bg-surface px-4 py-3.5",
+        "grid min-w-0 gap-3 rounded-[8px] border bg-surface px-4 py-3.5",
+        focused ? "border-focus ring-1 ring-focus/30" : "border-line",
         !automation.enabled && "opacity-75",
       )}
     >
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <div className="grid min-w-[min(12rem,100%)] flex-1 gap-0.5">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {title}
             </h2>
+            {automation.scheduled && (
+              <Badge tone="focus">
+                <Clock className="size-3" strokeWidth={2} />
+                Scheduled
+              </Badge>
+            )}
             {!automation.enabled && <Badge tone="neutral">Disabled</Badge>}
           </div>
           <p className="truncate font-mono text-[12px] text-ink-3">
@@ -99,6 +140,30 @@ function AutomationCard({
         <p className="max-w-prose text-[13.5px] leading-relaxed text-ink-2">
           {summary}
         </p>
+      )}
+
+      {automation.enabled && upcoming.length > 0 && (
+        <div className="grid gap-1.5 rounded-[6px] border border-line bg-bg px-3 py-2">
+          <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-3">
+            <Clock className="size-3.5 shrink-0" strokeWidth={1.75} />
+            Upcoming schedule
+          </span>
+          <ul className="grid gap-1">
+            {upcoming.map((tr) => (
+              <li
+                key={tr.at}
+                className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[12.5px]"
+              >
+                <span className="font-medium text-ink tabular-nums">
+                  {formatScheduleTime(tr.at, now, { includeToday: true })}
+                </span>
+                <span className="text-ink-2">
+                  {describeTransition(tr, byId, unit)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {touched.length > 0 && (
@@ -188,6 +253,8 @@ function EmptyAutomations() {
 
 /** Every Starlark automation, its live enabled state, and the devices it steers. */
 export function AutomationsRoute() {
+  const { automation: focusedName } = route.useSearch();
+  const now = new Date(useNow(30_000));
   const automations = useQuery(automationsQuery);
   const entities = useQuery(entitiesQuery);
   const byId = useMemo(
@@ -235,6 +302,8 @@ export function AutomationsRoute() {
                   key={automation.path}
                   automation={automation}
                   byId={byId}
+                  focused={automation.name === focusedName}
+                  now={now}
                 />
               ))}
             </ul>

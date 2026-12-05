@@ -12,6 +12,35 @@ use crate::lease::{ExplainReport, Lease, LeaseArbitrator, LeasePriority};
 use crate::traits::{ObservedTrait, TraitKind, TraitValue, ValueQuality};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledChange {
+    pub entity_id: String,
+    pub desired: TraitValue,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledTransition {
+    pub at: DateTime<Utc>,
+    pub changes: Vec<ScheduledChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulePlan {
+    pub computed_at: DateTime<Utc>,
+    pub upcoming: Vec<ScheduledTransition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EntityScheduledChange {
+    pub automation: String,
+    pub at: DateTime<Utc>,
+    pub desired: TraitValue,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InputOverride {
     pub value: serde_json::Value,
     pub updated_at: DateTime<Utc>,
@@ -39,6 +68,12 @@ pub struct InputView {
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
+    /// Enabled `schedule(clock, inputs)` automations referencing this input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automations: Vec<String>,
+    /// Upcoming scheduled transitions from enabled `schedule` automations using this input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upcoming: Vec<ScheduledTransition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -62,6 +97,9 @@ pub struct EntityView {
     /// Empty when no automation manages this entity.
     #[serde(default)]
     pub automation_wants: BTreeMap<TraitKind, TraitValue>,
+    /// Earliest upcoming change from any enabled `schedule(clock, inputs)` automation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_scheduled: Option<EntityScheduledChange>,
     /// Named action keys declared on this entity's `trigger_only` binding, if any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trigger_actions: Vec<String>,
@@ -93,6 +131,8 @@ pub struct KernelState {
     pub input_overrides: BTreeMap<String, InputOverride>,
     /// Runtime enabled/disabled overrides for `automations/*.star` (defaults to enabled).
     pub automation_states: BTreeMap<String, AutomationState>,
+    /// Computed upcoming transitions for enabled `schedule(clock, inputs)` automations.
+    pub schedule_plans: BTreeMap<String, SchedulePlan>,
     /// Reverse index `(driver, device_id)` -> list of `(entity_id, trait_kind)`.
     binding_index: BTreeMap<(String, String), Vec<(String, TraitKind)>>,
 }
@@ -110,6 +150,7 @@ impl KernelState {
             discovery_inbox: BTreeMap::new(),
             input_overrides: BTreeMap::new(),
             automation_states: BTreeMap::new(),
+            schedule_plans: BTreeMap::new(),
             binding_index,
         }
     }
@@ -140,6 +181,7 @@ impl KernelState {
                 .get(key)
                 .is_some_and(|spec| spec.validate_value(key, &ov.value).is_ok())
         });
+        self.schedule_plans.clear();
         self.config = config;
     }
 
@@ -150,12 +192,39 @@ impl KernelState {
             .unwrap_or(true)
     }
 
+    pub fn resolved_inputs(&self) -> BTreeMap<String, serde_json::Value> {
+        self.config
+            .inputs
+            .iter()
+            .map(|(key, spec)| {
+                let val = self
+                    .input_overrides
+                    .get(key)
+                    .map(|ov| ov.value.clone())
+                    .unwrap_or_else(|| spec.default.clone());
+                (key.clone(), val)
+            })
+            .collect()
+    }
+
     pub fn input_views(&self) -> Vec<InputView> {
         self.config
             .inputs
             .iter()
             .map(|(key, spec)| {
                 let ov = self.input_overrides.get(key);
+                let mut automations = Vec::new();
+                let mut upcoming: Vec<ScheduledTransition> = Vec::new();
+                for (auto_name, plan) in &self.schedule_plans {
+                    if self.is_automation_enabled(auto_name)
+                        && plan.input_keys.iter().any(|k| k == key)
+                    {
+                        automations.push(auto_name.clone());
+                        upcoming.extend(plan.upcoming.iter().cloned());
+                    }
+                }
+                upcoming.sort_by_key(|t| t.at);
+                upcoming.truncate(4);
                 InputView {
                     key: key.clone(),
                     label: spec.label.clone().unwrap_or_else(|| humanize_key(key)),
@@ -171,6 +240,8 @@ impl KernelState {
                     options: spec.options.clone(),
                     updated_at: ov.map(|o| o.updated_at),
                     updated_by: ov.map(|o| o.updated_by.clone()),
+                    automations,
+                    upcoming,
                 }
             })
             .collect()
@@ -541,19 +612,7 @@ impl KernelState {
             .keys()
             .map(|id| (id.clone(), self.config.expand_target(id)))
             .collect();
-        let inputs = self
-            .config
-            .inputs
-            .iter()
-            .map(|(key, spec)| {
-                let val = self
-                    .input_overrides
-                    .get(key)
-                    .map(|ov| ov.value.clone())
-                    .unwrap_or_else(|| spec.default.clone());
-                (key.clone(), val)
-            })
-            .collect();
+        let inputs = self.resolved_inputs();
         EntitySnapshot {
             entities,
             rooms,
@@ -594,6 +653,25 @@ impl KernelState {
                     .or_insert_with(|| l.desired.clone());
             }
         }
+        let mut next_scheduled: Option<EntityScheduledChange> = None;
+        for (auto_name, plan) in &self.schedule_plans {
+            if !self.is_automation_enabled(auto_name) {
+                continue;
+            }
+            for tr in &plan.upcoming {
+                if let Some(ch) = tr.changes.iter().find(|c| c.entity_id == id) {
+                    if next_scheduled.as_ref().is_none_or(|cur| tr.at < cur.at) {
+                        next_scheduled = Some(EntityScheduledChange {
+                            automation: auto_name.clone(),
+                            at: tr.at,
+                            desired: ch.desired.clone(),
+                            reason: ch.reason.clone(),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
         EntityView {
             id: id.to_string(),
             name: spec.name.clone().unwrap_or_else(|| id.to_string()),
@@ -604,6 +682,7 @@ impl KernelState {
             active_leases,
             matter_expose: spec.matter_expose,
             automation_wants,
+            next_scheduled,
             trigger_actions,
         }
     }

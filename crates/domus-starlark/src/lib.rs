@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use domus_core::{
     DashboardPage, DashboardSection, DashboardWidget, DomusConfig, EntitySnapshot, EventPayload,
-    KernelEvent, KernelState, LeasePriority, MediaPlaybackState, TraitValue,
+    InputSpec, KernelEvent, KernelState, LeasePriority, MediaPlaybackState, ScheduledChange,
+    ScheduledTransition, TraitKind, TraitValue,
 };
 use serde::{Deserialize, Serialize};
 use solar_positioning::{Horizon, Location, SolarEvents, delta_t};
@@ -86,30 +87,62 @@ fn jd_to_unix(jd: f64) -> i64 {
 fn build_clock(now: DateTime<Utc>, lat: f64, lon: f64) -> ClockPayload {
     let dt = delta_t::estimate_from_date(now.year(), now.month()).unwrap_or(69.0);
     let now_jd = unix_to_jd(now.timestamp());
-    // Search the 24h window centered on `now` so western timezones never split
-    // solar noon across UTC midnight.
-    let win_start = now_jd - 0.5;
-    let win_end = now_jd + 0.5;
     let events = SolarEvents::new();
 
-    let solar_noon = events
+    // Search a wider-than-24h window (±0.6d) and pick the solar transit closest
+    // to `now`, so days slightly longer than 24h (e.g. December equation of time)
+    // never leave a gap at local solar midnight.
+    let win_start = now_jd - 0.6;
+    let win_end = now_jd + 0.6;
+    let first_transit = events
         .next_transit_from_julian(win_start, win_end, lon, dt)
         .ok()
-        .flatten()
-        .map(jd_to_unix)
-        .unwrap_or_else(|| now.timestamp());
+        .flatten();
+    let second_transit = first_transit.and_then(|t1| {
+        events
+            .next_transit_from_julian(t1 + 0.2, win_end, lon, dt)
+            .ok()
+            .flatten()
+    });
+    let solar_noon_jd = match (first_transit, second_transit) {
+        (Some(t1), Some(t2)) => {
+            if (t1 - now_jd).abs() <= (t2 - now_jd).abs() {
+                t1
+            } else {
+                t2
+            }
+        }
+        (Some(t1), None) => t1,
+        (None, Some(t2)) => t2,
+        (None, None) => now_jd,
+    };
+    let solar_noon = jd_to_unix(solar_noon_jd);
 
     let loc = Location {
         latitude: lat,
         longitude: lon,
     };
+    // Anchor sunrise and sunset to the same solar day as `solar_noon` so
+    // `sunrise < solar_noon < sunset` always holds.
     let sunrise = events
-        .next_rise_from_julian(win_start, win_end, loc, dt, Horizon::SunriseSunset)
+        .next_rise_from_julian(
+            solar_noon_jd - 0.5,
+            solar_noon_jd,
+            loc,
+            dt,
+            Horizon::SunriseSunset,
+        )
         .ok()
         .flatten()
         .map(jd_to_unix);
     let sunset = events
-        .next_set_from_julian(win_start, win_end, loc, dt, Horizon::SunriseSunset)
+        .next_set_from_julian(
+            solar_noon_jd,
+            solar_noon_jd + 0.5,
+            loc,
+            dt,
+            Horizon::SunriseSunset,
+        )
         .ok()
         .flatten()
         .map(jd_to_unix);
@@ -693,12 +726,20 @@ fn prepare_evaluator<'v, 'a>(
 
 pub struct ScriptEngine;
 
+/// Result of evaluating and forward-probing a deterministic `schedule(clock, inputs)` script.
+#[derive(Debug, Clone)]
+pub struct PlannedSchedule {
+    pub current: Vec<ScriptAction>,
+    pub upcoming: Vec<ScheduledTransition>,
+}
+
 impl ScriptEngine {
     /// Validate Starlark syntax and module evaluation for every automation and
     /// dashboard in `config`.
     pub fn validate_config(config: &DomusConfig, now: DateTime<Utc>) -> Result<(), ScriptError> {
         let state = KernelState::new(config.clone());
         let snap = state.snapshot(now);
+        let inputs = state.resolved_inputs();
         for auto in &config.automations {
             Self::parse_module(&auto.path, &auto.source)?;
             let _ = Self::eval_reconcile(
@@ -709,12 +750,195 @@ impl ScriptEngine {
                 config.location.latitude,
                 config.location.longitude,
             )?;
+            let _ = Self::eval_schedule(
+                &auto.path,
+                &auto.source,
+                &inputs,
+                now,
+                config.location.latitude,
+                config.location.longitude,
+            )?;
         }
         for dash in &config.dashboards {
             let page = Self::eval_dashboard(&dash.path, &dash.source, &snap)?;
             validate_dashboard_refs(&dash.path, &page, config)?;
         }
         Ok(())
+    }
+
+    /// Evaluate a deterministic `def schedule(clock, inputs):` entrypoint once
+    /// at `now`. Returns `Ok(None)` when the script does not define `schedule`.
+    pub fn eval_schedule(
+        file: &str,
+        source: &str,
+        inputs: &BTreeMap<String, serde_json::Value>,
+        now: DateTime<Utc>,
+        lat: f64,
+        lon: f64,
+    ) -> Result<Option<Vec<ScriptAction>>, ScriptError> {
+        let ast = Self::parse_module(file, source)?;
+        let globals = make_globals();
+        let inputs_json = serde_json::to_value(inputs).map_err(|e| ScriptError::Eval {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?;
+        let clock_json =
+            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
+                file: file.to_string(),
+                message: e.to_string(),
+            })?;
+
+        Module::with_temp_heap(|module| {
+            let mut eval = prepare_evaluator(&module, file)?;
+            eval.eval_module(ast, &globals)
+                .map_err(|e| ScriptError::Eval {
+                    file: file.to_string(),
+                    message: e.to_string(),
+                })?;
+
+            let Some(func) = module.get("schedule") else {
+                return Ok(None);
+            };
+
+            let c_val = json_to_starlark(&clock_json, module.heap());
+            let i_val = json_to_starlark(&inputs_json, module.heap());
+            let res = eval
+                .eval_function(func, &[c_val, i_val], &[])
+                .map_err(|e| ScriptError::Eval {
+                    file: file.to_string(),
+                    message: e.to_string(),
+                })?;
+
+            decode_actions(file, res).map(Some)
+        })
+    }
+
+    /// Evaluate a deterministic `def schedule(clock, inputs):` script at `now`
+    /// and probe forward up to `horizon_hours` to locate up to `max_transitions`
+    /// exact (1-second precision) future state changes via coarse stepping +
+    /// binary search. Returns `Ok(None)` if the script does not define `schedule`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_schedule(
+        file: &str,
+        source: &str,
+        inputs: &BTreeMap<String, serde_json::Value>,
+        now: DateTime<Utc>,
+        lat: f64,
+        lon: f64,
+        horizon_hours: i64,
+        max_transitions: usize,
+    ) -> Result<Option<PlannedSchedule>, ScriptError> {
+        let ast = Self::parse_module(file, source)?;
+        let globals = make_globals();
+        let inputs_json = serde_json::to_value(inputs).map_err(|e| ScriptError::Eval {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?;
+
+        Module::with_temp_heap(|module| {
+            let mut eval = prepare_evaluator(&module, file)?;
+            eval.eval_module(ast, &globals)
+                .map_err(|e| ScriptError::Eval {
+                    file: file.to_string(),
+                    message: e.to_string(),
+                })?;
+
+            let Some(func) = module.get("schedule") else {
+                return Ok(None);
+            };
+
+            let i_val = json_to_starlark(&inputs_json, module.heap());
+
+            let mut eval_at = |ts: i64| -> Result<Vec<ScriptAction>, ScriptError> {
+                let dt = DateTime::<Utc>::from_timestamp(ts, 0).unwrap_or(now);
+                let clock_json = serde_json::to_value(build_clock(dt, lat, lon)).map_err(|e| {
+                    ScriptError::Eval {
+                        file: file.to_string(),
+                        message: e.to_string(),
+                    }
+                })?;
+                let c_val = json_to_starlark(&clock_json, module.heap());
+                let res = eval
+                    .eval_function(func, &[c_val, i_val], &[])
+                    .map_err(|e| ScriptError::Eval {
+                        file: file.to_string(),
+                        message: e.to_string(),
+                    })?;
+                decode_actions(file, res)
+            };
+
+            let start_ts = now.timestamp();
+            let end_ts = start_ts + horizon_hours.max(1) * 3600;
+            let current_actions = eval_at(start_ts)?;
+            let mut prev_state = schedule_state_map(&current_actions);
+            let mut prev_ts = start_ts;
+
+            let step_secs: i64 = 5 * 60;
+            let mut upcoming = Vec::new();
+            let mut probe_ts = start_ts + step_secs;
+
+            while prev_ts < end_ts && upcoming.len() < max_transitions {
+                let sample_ts = probe_ts.min(end_ts);
+                let sample_actions = eval_at(sample_ts)?;
+                let sample_state = schedule_state_map(&sample_actions);
+
+                if sample_state != prev_state {
+                    // Binary search (lo, hi] for the exact second where output flips.
+                    let mut lo = prev_ts;
+                    let mut hi = sample_ts;
+                    let mut hi_actions = sample_actions;
+                    let mut hi_state = sample_state;
+
+                    while hi - lo > 1 {
+                        let mid = lo + (hi - lo) / 2;
+                        let mid_actions = eval_at(mid)?;
+                        let mid_state = schedule_state_map(&mid_actions);
+                        if mid_state != prev_state {
+                            hi = mid;
+                            hi_actions = mid_actions;
+                            hi_state = mid_state;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+
+                    let changes = diff_schedule_changes(&prev_state, &hi_actions);
+                    if !changes.is_empty()
+                        && let Some(at) = DateTime::<Utc>::from_timestamp(hi, 0)
+                    {
+                        upcoming.push(ScheduledTransition { at, changes });
+                    }
+                    prev_state = hi_state;
+                    prev_ts = hi;
+                    probe_ts = hi + step_secs;
+                } else {
+                    prev_ts = sample_ts;
+                    probe_ts = sample_ts + step_secs;
+                }
+            }
+
+            Ok(Some(PlannedSchedule {
+                current: current_actions,
+                upcoming,
+            }))
+        })
+    }
+
+    /// Return declared input keys referenced as quoted string literals in `source`.
+    pub fn referenced_inputs(source: &str, declared: &BTreeMap<String, InputSpec>) -> Vec<String> {
+        declared
+            .keys()
+            .filter(|k| source.contains(&format!("\"{k}\"")) || source.contains(&format!("'{k}'")))
+            .cloned()
+            .collect()
+    }
+
+    /// Fast syntactic check for whether a Starlark module defines `def schedule(...)`.
+    pub fn defines_schedule(source: &str) -> bool {
+        source.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("def schedule(") || trimmed.starts_with("def schedule (")
+        })
     }
 
     pub fn eval_reconcile(
@@ -1300,7 +1524,27 @@ pub fn simulate(
             }
             Step::Tick(t) => {
                 let snap = state.snapshot(t);
+                let inputs = state.resolved_inputs();
                 for auto in &config.automations {
+                    match ScriptEngine::eval_schedule(
+                        &auto.path,
+                        &auto.source,
+                        &inputs,
+                        t,
+                        lat,
+                        lon,
+                    ) {
+                        Ok(Some(list)) => apply_sim_actions(
+                            &mut state,
+                            &auto.name,
+                            list,
+                            t,
+                            trace_id,
+                            &mut actions,
+                        ),
+                        Ok(None) => {}
+                        Err(e) => errors.push(e.to_string()),
+                    }
                     match ScriptEngine::eval_reconcile(&auto.path, &auto.source, &snap, t, lat, lon)
                     {
                         Ok(list) => apply_sim_actions(
@@ -1434,6 +1678,57 @@ fn apply_sim_actions(
             }
         }
     }
+}
+
+fn schedule_state_map(actions: &[ScriptAction]) -> BTreeMap<(String, TraitKind), TraitValue> {
+    let mut map = BTreeMap::new();
+    for act in actions {
+        match act {
+            ScriptAction::Intent {
+                entity_id, desired, ..
+            }
+            | ScriptAction::AcquireLease {
+                entity_id, desired, ..
+            } => {
+                map.insert((entity_id.clone(), desired.kind()), desired.clone());
+            }
+            ScriptAction::ReleaseLease { .. } | ScriptAction::Alert { .. } => {}
+        }
+    }
+    map
+}
+
+fn diff_schedule_changes(
+    prev: &BTreeMap<(String, TraitKind), TraitValue>,
+    next_actions: &[ScriptAction],
+) -> Vec<ScheduledChange> {
+    let mut out = Vec::new();
+    for act in next_actions {
+        match act {
+            ScriptAction::Intent {
+                entity_id,
+                desired,
+                reason,
+                ..
+            }
+            | ScriptAction::AcquireLease {
+                entity_id,
+                desired,
+                reason,
+                ..
+            } => {
+                if prev.get(&(entity_id.clone(), desired.kind())) != Some(desired) {
+                    out.push(ScheduledChange {
+                        entity_id: entity_id.clone(),
+                        desired: desired.clone(),
+                        reason: reason.clone(),
+                    });
+                }
+            }
+            ScriptAction::ReleaseLease { .. } | ScriptAction::Alert { .. } => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1606,5 +1901,85 @@ def dashboard(world):
             DashboardWidget::TriggerButton { label, entity_id, action }
                 if label == "Power" && entity_id == "living_room.tv" && action.as_deref() == Some("power_on")
         ));
+    }
+
+    #[test]
+    fn plans_exact_schedule_transitions_and_tracks_inputs() {
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo-home");
+        let cfg = DomusConfig::load_dir(&demo).unwrap();
+        let grow = cfg
+            .automations
+            .iter()
+            .find(|a| a.name == "grow_lights")
+            .unwrap();
+        let morning_utc = Utc.with_ymd_and_hms(2026, 6, 21, 15, 0, 0).unwrap();
+        let mut inputs = BTreeMap::new();
+        inputs.insert("grow_light_daily_hours".into(), serde_json::json!(6.0));
+
+        let PlannedSchedule { current, upcoming } = ScriptEngine::plan_schedule(
+            &grow.path,
+            &grow.source,
+            &inputs,
+            morning_utc,
+            cfg.location.latitude,
+            cfg.location.longitude,
+            48,
+            4,
+        )
+        .unwrap()
+        .expect("grow_lights should define schedule");
+
+        // Morning (8 AM PDT) is before the 6h solar-noon window -> currently off.
+        assert_eq!(current.len(), 2);
+        assert!(upcoming.len() >= 2);
+        // First transition turns both grow lights ON, second turns both OFF exactly 6h later (+1s inclusive <=).
+        assert_eq!(upcoming[0].changes.len(), 2);
+        assert!(
+            upcoming[0]
+                .changes
+                .iter()
+                .all(|c| c.desired == TraitValue::Switchable { on: true })
+        );
+        assert_eq!(upcoming[1].changes.len(), 2);
+        assert!(
+            upcoming[1]
+                .changes
+                .iter()
+                .all(|c| c.desired == TraitValue::Switchable { on: false })
+        );
+        let span_secs = (upcoming[1].at - upcoming[0].at).num_seconds();
+        assert!(
+            (span_secs - 6 * 3600).abs() <= 2,
+            "expected ~6h window, got {span_secs}s"
+        );
+        assert_eq!(
+            ScriptEngine::referenced_inputs(&grow.source, &cfg.inputs),
+            vec!["grow_light_daily_hours"]
+        );
+
+        // Regression test: December apparent solar days exceed 24h by ~28s;
+        // probing across local solar midnight must never produce a bogus flash.
+        let dec_evening_utc = DateTime::parse_from_rfc3339("2026-12-05T02:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let dec_plan = ScriptEngine::plan_schedule(
+            &grow.path,
+            &grow.source,
+            &inputs,
+            dec_evening_utc,
+            cfg.location.latitude,
+            cfg.location.longitude,
+            24,
+            4,
+        )
+        .unwrap()
+        .expect("grow_lights should define schedule");
+        assert!(dec_plan.upcoming.len() >= 2);
+        let dec_span = (dec_plan.upcoming[1].at - dec_plan.upcoming[0].at).num_seconds();
+        assert!(
+            (dec_span - 6 * 3600).abs() <= 2,
+            "expected ~6h window across December solar midnight, got {dec_span}s (first={})",
+            dec_plan.upcoming[0].at
+        );
     }
 }

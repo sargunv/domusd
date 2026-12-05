@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import {
   ArrowRight,
+  Clock,
   Lightbulb,
   RotateCcw,
   SlidersHorizontal,
@@ -44,6 +45,8 @@ import {
   entitiesQuery,
   inputsQuery,
 } from "../lib/queries";
+import { formatScheduleSummary } from "../lib/schedule";
+import { useNow } from "../lib/time";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
@@ -253,12 +256,56 @@ function formatInputValue(value: number, unit?: string | null): string {
   return unit ? `${num} ${unit}` : num;
 }
 
-function InputRow({ row }: { row: Extract<Row, { kind: "input" }> }) {
+function InputScheduleReadout({
+  summary,
+  automation,
+}: {
+  summary: string;
+  automation?: string;
+}) {
+  const inner = (
+    <>
+      <Clock className="size-3 shrink-0" strokeWidth={1.75} />
+      <span className="truncate">{summary}</span>
+    </>
+  );
+  if (automation !== undefined) {
+    return (
+      <Link
+        to="/automations"
+        search={{ automation }}
+        className="inline-flex min-w-0 items-center gap-1 text-[12px] text-ink-3 tabular-nums hover:text-ink"
+      >
+        {inner}
+      </Link>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-[12px] text-ink-3 tabular-nums">
+      {inner}
+    </span>
+  );
+}
+
+function InputRow({
+  row,
+  unit,
+}: {
+  row: Extract<Row, { kind: "input" }>;
+  unit: TemperatureUnit;
+}) {
   const { input } = row;
   const label = row.label ?? input.label;
   const setInput = useSetInput();
   const resetInput = useResetInput();
   const [draft, setDraft] = useState<number | null>(null);
+  const now = new Date(useNow(30_000));
+  const scheduleSummary = formatScheduleSummary(
+    input.upcoming ?? [],
+    unit,
+    now,
+  );
+  const primaryAutomation = input.automations?.[0];
 
   const resetButton = input.overridden ? (
     <Tip content={`Reset to default (${String(input.default)})`}>
@@ -316,6 +363,14 @@ function InputRow({ row }: { row: Extract<Row, { kind: "input" }> }) {
             }}
           />
         </div>
+        {scheduleSummary !== null && (
+          <div className="pl-[22px]">
+            <InputScheduleReadout
+              summary={scheduleSummary}
+              automation={primaryAutomation}
+            />
+          </div>
+        )}
       </li>
     );
   }
@@ -323,26 +378,36 @@ function InputRow({ row }: { row: Extract<Row, { kind: "input" }> }) {
   if (row.widget === "toggle") {
     const checked = Boolean(input.value);
     return (
-      <li className="flex min-h-10 items-center justify-between gap-2 py-1">
-        <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
-          <SlidersHorizontal
-            className="size-3.5 shrink-0 text-ink-3"
-            strokeWidth={1.75}
-          />
-          <span className="truncate">{label}</span>
-        </span>
-        <span className="flex shrink-0 items-center gap-2">
-          {resetButton}
-          <Toggle
-            label={label}
-            checked={checked}
-            tone="focus"
-            pending={setInput.isPending}
-            onCheckedChange={(next) =>
-              setInput.mutate({ key: input.key, value: next, label })
-            }
-          />
-        </span>
+      <li className="grid min-h-10 gap-1 py-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
+            <SlidersHorizontal
+              className="size-3.5 shrink-0 text-ink-3"
+              strokeWidth={1.75}
+            />
+            <span className="truncate">{label}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            {resetButton}
+            <Toggle
+              label={label}
+              checked={checked}
+              tone="focus"
+              pending={setInput.isPending}
+              onCheckedChange={(next) =>
+                setInput.mutate({ key: input.key, value: next, label })
+              }
+            />
+          </span>
+        </div>
+        {scheduleSummary !== null && (
+          <div className="pl-[22px]">
+            <InputScheduleReadout
+              summary={scheduleSummary}
+              automation={primaryAutomation}
+            />
+          </div>
+        )}
       </li>
     );
   }
@@ -353,27 +418,37 @@ function InputRow({ row }: { row: Extract<Row, { kind: "input" }> }) {
     label: opt,
   }));
   return (
-    <li className="flex min-h-10 items-center justify-between gap-2 py-1">
-      <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
-        <SlidersHorizontal
-          className="size-3.5 shrink-0 text-ink-3"
-          strokeWidth={1.75}
-        />
-        <span className="truncate">{label}</span>
-      </span>
-      <span className="flex shrink-0 items-center gap-1.5">
-        {resetButton}
-        <Select
-          label={label}
-          showLabel={false}
-          value={current}
-          options={options}
-          disabled={setInput.isPending}
-          onValueChange={(next) =>
-            setInput.mutate({ key: input.key, value: next, label })
-          }
-        />
-      </span>
+    <li className="grid min-h-10 gap-1 py-1">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
+          <SlidersHorizontal
+            className="size-3.5 shrink-0 text-ink-3"
+            strokeWidth={1.75}
+          />
+          <span className="truncate">{label}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {resetButton}
+          <Select
+            label={label}
+            showLabel={false}
+            value={current}
+            options={options}
+            disabled={setInput.isPending}
+            onValueChange={(next) =>
+              setInput.mutate({ key: input.key, value: next, label })
+            }
+          />
+        </span>
+      </div>
+      {scheduleSummary !== null && (
+        <div className="pl-[22px]">
+          <InputScheduleReadout
+            summary={scheduleSummary}
+            automation={primaryAutomation}
+          />
+        </div>
+      )}
     </li>
   );
 }
@@ -405,7 +480,15 @@ function panelHeaderBadge(
   );
 }
 
-function PanelView({ panel, noDrivers }: { panel: Panel; noDrivers: boolean }) {
+function PanelView({
+  panel,
+  noDrivers,
+  unit,
+}: {
+  panel: Panel;
+  noDrivers: boolean;
+  unit: TemperatureUnit;
+}) {
   const entities = panel.rows.flatMap((row) =>
     row.kind === "entity" ? [row.entity] : [],
   );
@@ -473,7 +556,7 @@ function PanelView({ panel, noDrivers }: { panel: Panel; noDrivers: boolean }) {
               );
             }
             if (row.kind === "input") {
-              return <InputRow key={row.key} row={row} />;
+              return <InputRow key={row.key} row={row} unit={unit} />;
             }
             if (row.kind === "action") {
               return <ActionTile key={row.key} row={row} variant="row" />;
@@ -774,7 +857,12 @@ export function DashboardRoute() {
         {home.panels.length > 0 && (
           <div className="-mb-3 columns-1 gap-3 lg:columns-2 2xl:columns-3">
             {home.panels.map((panel) => (
-              <PanelView key={panel.key} panel={panel} noDrivers={noDrivers} />
+              <PanelView
+                key={panel.key}
+                panel={panel}
+                noDrivers={noDrivers}
+                unit={unit}
+              />
             ))}
           </div>
         )}

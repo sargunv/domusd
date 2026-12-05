@@ -914,4 +914,208 @@ def reconcile(world, clock):
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn schedule_automation_exposes_upcoming_plan_and_updates_on_input_change() {
+        use axum::body::to_bytes;
+
+        let dir =
+            std::env::temp_dir().join(format!("domusd-schedule-api-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("topology")).unwrap();
+        std::fs::create_dir_all(dir.join("automations")).unwrap();
+        std::fs::write(
+            dir.join("domusd.toml"),
+            r#"
+[home]
+name = "Schedule Test"
+latitude = 37.7749
+longitude = -122.4194
+
+[inputs.grow_light_daily_hours]
+default = 4.0
+min = 0.0
+max = 12.0
+step = 0.5
+unit = "h"
+label = "Daily Hours"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("topology/living.toml"),
+            r#"
+[rooms.living_room]
+name = "Living Room"
+
+[entities."living_room.grow_light"]
+name = "Grow Light"
+room = "living_room"
+
+[entities."living_room.grow_light".traits.switchable]
+driver = "mock"
+device = "grow1"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("automations/grow_lights.star"),
+            r#"
+def schedule(clock, inputs):
+    hours = inputs.get("grow_light_daily_hours", 4.0)
+    half = duration(hours = hours / 2.0)
+    noon = clock["solar_noon"]
+    on = hours > 0 and clock["now"] >= (noon - half) and clock["now"] < (noon + half)
+    return [intent("living_room.grow_light", power = on, reason = "solar schedule")]
+"#,
+        )
+        .unwrap();
+
+        let store = Store::open_in_memory().await.unwrap();
+        let prom = PrometheusBuilder::new().build_recorder().handle();
+        let rt = KernelRuntime::boot(
+            dir.clone(),
+            store,
+            prom,
+            Some("bootstrap-secret".to_string()),
+            HashSet::new(),
+            vec![],
+            None,
+            None,
+            MatterBridgeConfig::default(),
+        )
+        .await
+        .unwrap();
+        let app = build_router(rt.clone(), None);
+
+        // 1. GET /api/v1/automations marks it scheduled with upcoming transitions.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/automations")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let autos: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let auto = &autos["automations"][0];
+        assert_eq!(auto["name"], "grow_lights");
+        assert_eq!(auto["scheduled"], true);
+        let initial_upcoming = auto["upcoming"].as_array().unwrap();
+        assert!(
+            !initial_upcoming.is_empty(),
+            "expected upcoming transitions on scheduled automation"
+        );
+        let initial_first_at = initial_upcoming[0]["at"].as_str().unwrap().to_string();
+
+        // 2. GET /api/v1/inputs exposes automations + upcoming for the referenced input.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/inputs")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let inputs: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(
+            inputs["inputs"][0]["automations"],
+            serde_json::json!(["grow_lights"])
+        );
+        assert_eq!(
+            inputs["inputs"][0]["upcoming"][0]["at"].as_str().unwrap(),
+            initial_first_at
+        );
+
+        // 3. GET /api/v1/entities exposes next_scheduled on the controlled entity.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/entities")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let entities: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(
+            entities["entities"][0]["next_scheduled"]["automation"],
+            "grow_lights"
+        );
+        assert_eq!(
+            entities["entities"][0]["next_scheduled"]["at"]
+                .as_str()
+                .unwrap(),
+            initial_first_at
+        );
+
+        // 4. PUT /api/v1/inputs/grow_light_daily_hours immediately recalculates upcoming transitions.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"value":8.0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let updated: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let updated_first_at = updated["upcoming"][0]["at"].as_str().unwrap();
+        assert_ne!(
+            updated_first_at, initial_first_at,
+            "changing input hours must shift the scheduled transition timestamp immediately"
+        );
+
+        // 5. Disabling the automation clears upcoming on inputs and next_scheduled on entities.
+        let disable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/automations/grow_lights")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disable.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/entities")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let entities_after: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert!(entities_after["entities"][0]["next_scheduled"].is_null());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
