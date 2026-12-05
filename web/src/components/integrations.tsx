@@ -46,7 +46,13 @@ import { Empty, ErrorState, Loading } from "../ui/state";
 const DELETE_ARM_MS = 4000;
 
 type ActiveFlow =
-  | { kind: "smarthq"; region: string; reauth: boolean; openSeq: number }
+  | {
+      kind: "smarthq";
+      region: string;
+      reauth: boolean;
+      hasSavedCredentials: boolean;
+      openSeq: number;
+    }
   | {
       kind: "apple_tv";
       targetId: string;
@@ -136,14 +142,17 @@ function flowKey(flow: ActiveFlow): string {
 function SmartHqFlow({
   initialRegion,
   reauth,
+  hasSavedCredentials,
   onDone,
   onClose,
 }: {
   initialRegion: string;
   reauth: boolean;
+  hasSavedCredentials: boolean;
   onDone: () => void;
   onClose: () => void;
 }) {
+  const [useSaved, setUseSaved] = useState(reauth && hasSavedCredentials);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [region, setRegion] = useState(initialRegion || "US");
@@ -155,12 +164,19 @@ function SmartHqFlow({
     mutationFn: () =>
       unwrap(
         api.POST("/api/v1/integrations/smarthq/login", {
-          body: {
-            email: email.trim(),
-            password,
-            region,
-            configure_bridge: true,
-          },
+          body: useSaved
+            ? {
+                use_saved_credentials: true,
+                region,
+                configure_bridge: true,
+              }
+            : {
+                email: email.trim(),
+                password,
+                save_credentials: true,
+                region,
+                configure_bridge: true,
+              },
         }),
       ),
     onSuccess: (res) => {
@@ -224,6 +240,9 @@ function SmartHqFlow({
     },
   });
 
+  const submitIdleLabel = useSaved ? "Reconnect" : "Sign in";
+  const submitLabel = loginMutation.isPending ? "Signing in…" : submitIdleLabel;
+
   return (
     <Card tone="bg" className="max-w-2xl p-3.5">
       <div className="mb-3 flex items-start justify-between gap-2">
@@ -260,43 +279,56 @@ function SmartHqFlow({
           }}
           className="grid gap-3"
         >
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Email" htmlFor="shq-email">
-              <Input
-                id="shq-email"
-                type="email"
-                required
-                autoFocus
-                autoComplete="username"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </Field>
-            <Field label="Password" htmlFor="shq-password">
-              <Input
-                id="shq-password"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </Field>
-            <Field label="Region">
-              <Select
-                label="Region"
-                showLabel={false}
-                className="h-8 w-full"
-                value={region}
-                onValueChange={setRegion}
-                options={[
-                  { value: "US", label: "North America (US)" },
-                  { value: "EU", label: "Europe (EU)" },
-                ]}
-              />
-            </Field>
-          </div>
+          {useSaved ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-line bg-surface px-3 py-2 text-[12.5px] text-ink-2">
+              <span>Using saved SmartHQ email &amp; password ({region}).</span>
+              <button
+                type="button"
+                onClick={() => setUseSaved(false)}
+                className="font-medium text-focus hover:underline"
+              >
+                Use different credentials
+              </button>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Email" htmlFor="shq-email">
+                <Input
+                  id="shq-email"
+                  type="email"
+                  required
+                  autoFocus
+                  autoComplete="username"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </Field>
+              <Field label="Password" htmlFor="shq-password">
+                <Input
+                  id="shq-password"
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </Field>
+              <Field label="Region">
+                <Select
+                  label="Region"
+                  showLabel={false}
+                  className="h-8 w-full"
+                  value={region}
+                  onValueChange={setRegion}
+                  options={[
+                    { value: "US", label: "North America (US)" },
+                    { value: "EU", label: "Europe (EU)" },
+                  ]}
+                />
+              </Field>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="submit"
@@ -304,8 +336,18 @@ function SmartHqFlow({
               size="sm"
               disabled={loginMutation.isPending}
             >
-              {loginMutation.isPending ? "Signing in…" : "Sign in"}
+              {submitLabel}
             </Button>
+            {!useSaved && hasSavedCredentials && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setUseSaved(true)}
+              >
+                Use saved credentials
+              </Button>
+            )}
             <Button type="button" variant="subtle" size="sm" onClick={onClose}>
               Cancel
             </Button>
@@ -1319,6 +1361,7 @@ export function IntegrationsPanel() {
         kind: "smarthq",
         region: item.region ?? "US",
         reauth: true,
+        hasSavedCredentials: item.has_saved_credentials === true,
         openSeq,
       });
     }
@@ -1467,6 +1510,7 @@ export function IntegrationsPanel() {
               key={flowKey(activeFlow)}
               initialRegion={activeFlow.region}
               reauth={activeFlow.reauth}
+              hasSavedCredentials={activeFlow.hasSavedCredentials}
               onDone={handleDone}
               onClose={() => setActiveFlow(null)}
             />
@@ -1570,6 +1614,7 @@ export function IntegrationsPanel() {
                     kind: "smarthq",
                     region: "US",
                     reauth: false,
+                    hasSavedCredentials: false,
                     openSeq: nextSeq(),
                   })
                 }

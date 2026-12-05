@@ -52,6 +52,11 @@ const TOOLS: Record<string, ToolInfo> = {
     done: "Explained a device",
     icon: ScanSearch,
   },
+  list_automations: {
+    running: "Listing automations",
+    done: "Listed automations",
+    icon: Cpu,
+  },
   list_drivers: {
     running: "Checking drivers",
     done: "Checked drivers",

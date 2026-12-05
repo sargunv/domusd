@@ -677,11 +677,14 @@ impl KernelRuntime {
                     }) as domus_drivers::TokenRotateCallback
                 });
                 let initial_access_token = self.seeded_smarthq_token.lock().await.take();
+                let saved_email = resolve_secret(None, Some("DOMUSD_SMARTHQ_EMAIL"));
+                let saved_password = resolve_secret(None, Some("DOMUSD_SMARTHQ_PASSWORD"));
                 let (task, handle) = spawn_smarthq_driver(
                     SmartHqOptions {
                         region: shq.region.clone(),
                         refresh_token,
                         refresh_token_file: shq.refresh_token_file.as_deref().map(PathBuf::from),
+                        credentials: saved_email.zip(saved_password),
                         initial_access_token,
                         on_refresh_token_rotated,
                     },

@@ -775,8 +775,10 @@ model AppleTvPairFinishResponse {
 }
 
 model SmartHqLoginRequest {
-  email: string;
-  password: string;
+  email?: string;
+  password?: string;
+  use_saved_credentials?: boolean;
+  save_credentials?: boolean;
   region?: string;
   secret_name?: string;
   configure_bridge?: boolean;
@@ -841,6 +843,7 @@ model ConfiguredIntegration {
   host?: string | null;
   project_id?: string | null;
   region?: string | null;
+  has_saved_credentials?: boolean | null;
 }
 
 model IntegrationsStatusResponse {

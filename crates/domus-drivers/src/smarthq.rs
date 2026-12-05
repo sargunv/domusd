@@ -80,6 +80,10 @@ pub struct SmartHqOptions {
     pub region: String,
     pub refresh_token: String,
     pub refresh_token_file: Option<PathBuf>,
+    /// Optional saved `(email, password)` for automatic silent re-login when GE
+    /// rejects the refresh token (`invalid_grant`). Never triggers MFA emails in
+    /// the background: if GE challenges with MFA, the driver reports `AuthExpired`.
+    pub credentials: Option<(String, String)>,
     /// Optional freshly minted `(access_token, expires_at)` seeded from interactive login/MFA.
     pub initial_access_token: Option<(String, Instant)>,
     pub on_refresh_token_rotated: Option<TokenRotateCallback>,
@@ -90,6 +94,7 @@ impl std::fmt::Debug for SmartHqOptions {
         f.debug_struct("SmartHqOptions")
             .field("region", &self.region)
             .field("refresh_token_file", &self.refresh_token_file)
+            .field("has_credentials", &self.credentials.is_some())
             .field(
                 "has_rotate_callback",
                 &self.on_refresh_token_rotated.is_some(),
@@ -1018,14 +1023,64 @@ pub fn spawn_smarthq_driver(
                 )
             });
         let mut backoff = Duration::from_secs(2);
+        let mut mfa_blocked = false;
 
         loop {
             let (token, expires_at) = match cached_token.as_ref() {
                 Some((t, exp)) if Instant::now() < *exp => (t.clone(), *exp),
                 _ => {
                     let current_rt = refresh_token.lock().await.clone();
-                    let t = match smarthq_refresh_token(&http, &current_rt).await {
+                    let refreshed = match smarthq_refresh_token(&http, &current_rt).await {
+                        Ok(t) => Ok(t),
+                        Err(err) => {
+                            let msg = err.to_string();
+                            let is_auth_expired =
+                                msg.contains("session expired") || msg.contains("invalid_grant");
+                            if is_auth_expired
+                                && !mfa_blocked
+                                && let Some((ref email, ref password)) = opts.credentials
+                            {
+                                info!(
+                                    "SmartHQ refresh token rejected; attempting silent re-login with saved credentials"
+                                );
+                                match smarthq_login_start(email, password, &opts.region).await {
+                                    Ok(SmartHqLoginOutcome::Authenticated(new_tok)) => {
+                                        info!("SmartHQ silent re-login succeeded");
+                                        backoff = Duration::from_secs(2);
+                                        Ok(new_tok)
+                                    }
+                                    Ok(SmartHqLoginOutcome::MfaRequired { .. }) => {
+                                        warn!(
+                                            "SmartHQ silent re-login requires MFA; pausing automatic retries until user reconnects"
+                                        );
+                                        mfa_blocked = true;
+                                        Err((
+                                            DriverStatus::AuthExpired,
+                                            "SmartHQ session expired (MFA required) — reconnect GE Profile / SmartHQ in System → Integrations.".to_string(),
+                                        ))
+                                    }
+                                    Err(login_err) => {
+                                        warn!(
+                                            error = %login_err,
+                                            "SmartHQ silent re-login failed"
+                                        );
+                                        Err((DriverStatus::AuthExpired, msg))
+                                    }
+                                }
+                            } else {
+                                warn!(error = %err, "SmartHQ OAuth token refresh failed");
+                                let status = if is_auth_expired {
+                                    DriverStatus::AuthExpired
+                                } else {
+                                    DriverStatus::Degraded
+                                };
+                                Err((status, msg))
+                            }
+                        }
+                    };
+                    let t = match refreshed {
                         Ok(t) => {
+                            mfa_blocked = false;
                             if let Some(ref new_rt) = t.refresh_token
                                 && !new_rt.is_empty()
                                 && new_rt != &current_rt
@@ -1046,16 +1101,7 @@ pub fn spawn_smarthq_driver(
                             }
                             t
                         }
-                        Err(err) => {
-                            warn!(error = %err, "SmartHQ OAuth token refresh failed");
-                            let msg = err.to_string();
-                            let status = if msg.contains("session expired")
-                                || msg.contains("invalid_grant")
-                            {
-                                DriverStatus::AuthExpired
-                            } else {
-                                DriverStatus::Degraded
-                            };
+                        Err((status, msg)) => {
                             let _ = tx
                                 .send(DriverEvent::Health(DriverHealth {
                                     driver: "smarthq".to_string(),
@@ -1064,8 +1110,16 @@ pub fn spawn_smarthq_driver(
                                     last_seen: Utc::now(),
                                 }))
                                 .await;
+                            let max_backoff = if status == DriverStatus::AuthExpired {
+                                Duration::from_secs(900)
+                            } else {
+                                Duration::from_secs(60)
+                            };
+                            if mfa_blocked {
+                                backoff = max_backoff;
+                            }
                             tokio::time::sleep(backoff).await;
-                            backoff = (backoff * 2).min(Duration::from_secs(60));
+                            backoff = (backoff * 2).min(max_backoff);
                             continue;
                         }
                     };

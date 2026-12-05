@@ -347,6 +347,110 @@ impl KernelBackend for KernelRuntime {
         Box::pin(async move { self.explain_entity(&entity_id).await })
     }
 
+    fn list_automations(&self) -> BoxFuture<'_, serde_json::Value> {
+        Box::pin(async move {
+            let st = self.state.read().await;
+            let now = Utc::now();
+            let mut writers_by_entity: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let automations: Vec<serde_json::Value> = st
+                .config
+                .automations
+                .iter()
+                .map(|a| {
+                    let state = st.automation_states.get(&a.name);
+                    let enabled = state.map(|s| s.enabled).unwrap_or(true);
+                    let manifest = st
+                        .automation_manifests
+                        .get(&a.name)
+                        .cloned()
+                        .unwrap_or_default();
+                    for target in &manifest.writes {
+                        writers_by_entity
+                            .entry(target.clone())
+                            .or_default()
+                            .push(a.name.clone());
+                    }
+                    let scheduled = manifest.is_deterministic_schedule(&st.config);
+                    let upcoming = if enabled {
+                        st.schedule_plans
+                            .get(&a.name)
+                            .map(|p| p.upcoming.as_slice())
+                            .unwrap_or(&[])
+                    } else {
+                        &[]
+                    };
+                    let summary: String = a
+                        .source
+                        .lines()
+                        .take_while(|l| {
+                            let t = l.trim();
+                            t.starts_with('#') || t.is_empty()
+                        })
+                        .filter_map(|l| l.trim().strip_prefix('#').map(|s| s.trim()))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    serde_json::json!({
+                        "name": a.name,
+                        "path": a.path,
+                        "summary": (!summary.is_empty()).then_some(summary),
+                        "enabled": enabled,
+                        "scheduled": scheduled,
+                        "clock": manifest.clock,
+                        "on": manifest.on,
+                        "reads": manifest.reads,
+                        "writes": manifest.writes,
+                        "upcoming": upcoming,
+                    })
+                })
+                .collect();
+
+            let shared_write_targets: Vec<serde_json::Value> = writers_by_entity
+                .into_iter()
+                .filter(|(_, autos)| autos.len() > 1)
+                .map(|(entity_id, automations)| {
+                    serde_json::json!({
+                        "entity_id": entity_id,
+                        "automations": automations,
+                    })
+                })
+                .collect();
+
+            let active_overrides: Vec<serde_json::Value> = st
+                .entity_views(now)
+                .into_iter()
+                .filter_map(|e| {
+                    if e.automation_wants.is_empty() {
+                        return None;
+                    }
+                    let override_lease = e
+                        .active_leases
+                        .iter()
+                        .find(|l| l.priority > domus_core::LeasePriority::Automation)?;
+                    let auto_lease = e
+                        .active_leases
+                        .iter()
+                        .find(|l| l.priority == domus_core::LeasePriority::Automation);
+                    Some(serde_json::json!({
+                        "entity_id": e.id,
+                        "entity_name": e.name,
+                        "override_owner": override_lease.owner,
+                        "override_priority": override_lease.priority,
+                        "override_reason": override_lease.reason,
+                        "override_expires_at": override_lease.expires_at,
+                        "automation_owner": auto_lease.map(|l| l.owner.as_str()),
+                        "automation_wants": e.automation_wants,
+                    }))
+                })
+                .collect();
+
+            serde_json::json!({
+                "automations": automations,
+                "shared_write_targets": shared_write_targets,
+                "active_overrides": active_overrides,
+            })
+        })
+    }
+
     fn list_drivers(&self) -> BoxFuture<'_, Vec<DriverHealth>> {
         Box::pin(async move { self.list_drivers().await })
     }

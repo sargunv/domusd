@@ -34,6 +34,7 @@ pub struct ConfiguredIntegration {
     pub host: Option<String>,
     pub project_id: Option<String>,
     pub region: Option<String>,
+    pub has_saved_credentials: Option<bool>,
 }
 
 fn driver_status_str(s: domus_core::DriverStatus) -> &'static str {
@@ -77,6 +78,7 @@ pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoRe
             host: Some(atv.host.clone()),
             project_id: None,
             region: None,
+            has_saved_credentials: None,
         });
     }
 
@@ -95,11 +97,19 @@ pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoRe
             host: None,
             project_id: Some(nest.project_id.clone()),
             region: None,
+            has_saved_credentials: None,
         });
     }
 
     if let Some(shq) = &cfg.smarthq {
         let health = drivers.get("smarthq");
+        let saved_secrets = rt.store.load_all_secrets().await.unwrap_or_default();
+        let has_saved = saved_secrets
+            .get(SMARTHQ_EMAIL_SECRET)
+            .is_some_and(|v| !v.trim().is_empty())
+            && saved_secrets
+                .get(SMARTHQ_PASSWORD_SECRET)
+                .is_some_and(|v| !v.is_empty());
         configured.push(ConfiguredIntegration {
             id: "smarthq".to_string(),
             kind: "smarthq".to_string(),
@@ -113,6 +123,7 @@ pub async fn integrations_status(State(rt): State<KernelRuntime>) -> impl IntoRe
             host: None,
             project_id: None,
             region: Some(shq.region.clone()),
+            has_saved_credentials: Some(has_saved),
         });
     }
 
@@ -366,10 +377,19 @@ pub async fn apple_tv_pair_finish(
 // GE Profile / SmartHQ Interactive Login + MFA
 // ---------------------------------------------------------------------------
 
+const SMARTHQ_EMAIL_SECRET: &str = "DOMUSD_SMARTHQ_EMAIL";
+const SMARTHQ_PASSWORD_SECRET: &str = "DOMUSD_SMARTHQ_PASSWORD";
+
 #[derive(Deserialize)]
 pub struct SmartHqLoginRequest {
+    #[serde(default)]
     email: String,
+    #[serde(default)]
     password: String,
+    #[serde(default)]
+    use_saved_credentials: bool,
+    #[serde(default = "default_true")]
+    save_credentials: bool,
     #[serde(default = "default_smarthq_region")]
     region: String,
     #[serde(default = "default_smarthq_secret_name")]
@@ -402,22 +422,72 @@ pub async fn smarthq_login(
     State(rt): State<KernelRuntime>,
     Json(req): Json<SmartHqLoginRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let email = req.email.trim();
-    if email.is_empty() || req.password.is_empty() {
-        return Err(ApiError::bad_request(
-            "SmartHQ email and password are required",
-        ));
-    }
+    let (email, password, from_saved) =
+        if req.use_saved_credentials || (req.email.trim().is_empty() && req.password.is_empty()) {
+            let saved = rt
+                .store
+                .load_all_secrets()
+                .await
+                .map_err(|err| ApiError::internal(err.to_string()))?;
+            let email = saved
+                .get(SMARTHQ_EMAIL_SECRET)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "No saved SmartHQ email found — enter your email and password to sign in.",
+                    )
+                })?;
+            let password = saved
+            .get(SMARTHQ_PASSWORD_SECRET)
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    "No saved SmartHQ password found — enter your email and password to sign in.",
+                )
+            })?;
+            (email, password, true)
+        } else {
+            let email = req.email.trim().to_string();
+            if email.is_empty() || req.password.is_empty() {
+                return Err(ApiError::bad_request(
+                    "SmartHQ email and password are required",
+                ));
+            }
+            (email, req.password.clone(), false)
+        };
     let region = if req.region.eq_ignore_ascii_case("EU") {
         "EU"
     } else {
         "US"
     };
 
-    match smarthq_login_start(email, &req.password, region)
+    let outcome = smarthq_login_start(&email, &password, region)
         .await
-        .map_err(|err| ApiError::bad_request(err.to_string()))?
-    {
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+
+    // Credentials were accepted by GE; save them for silent re-login and one-click reconnect.
+    if !from_saved && req.save_credentials {
+        let _ = rt
+            .store
+            .set_secret(
+                SMARTHQ_EMAIL_SECRET,
+                &email,
+                "GE SmartHQ account email (saved for auto-reconnect)",
+            )
+            .await;
+        let _ = rt
+            .store
+            .set_secret(
+                SMARTHQ_PASSWORD_SECRET,
+                &password,
+                "GE SmartHQ account password (saved for auto-reconnect)",
+            )
+            .await;
+    }
+
+    match outcome {
         SmartHqLoginOutcome::Authenticated(tok) => {
             let refresh_token = tok.refresh_token.ok_or_else(|| {
                 ApiError::internal("SmartHQ login did not return a refresh_token")

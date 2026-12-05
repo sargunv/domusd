@@ -86,6 +86,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait KernelBackend: Send + Sync + 'static {
     fn list_entities(&self) -> BoxFuture<'_, (Vec<EntityView>, BTreeMap<String, String>)>;
     fn explain_entity(&self, entity_id: String) -> BoxFuture<'_, Option<ExplainReport>>;
+    fn list_automations(&self) -> BoxFuture<'_, Value>;
     fn list_drivers(&self) -> BoxFuture<'_, Vec<DriverHealth>>;
     fn list_discovery(&self) -> BoxFuture<'_, Vec<DiscoveredDevice>>;
     fn list_events(
@@ -582,6 +583,32 @@ impl Tool for ExplainEntityTool {
             None => Err(ToolErr(format!("unknown entity '{}'", args.entity_id))),
         };
         self.rec.record(Self::NAME, arg_val, &out).await;
+        out
+    }
+}
+
+struct ListAutomationsTool {
+    backend: Arc<dyn KernelBackend>,
+    rec: ToolRecorder,
+}
+
+impl Tool for ListAutomationsTool {
+    const NAME: &'static str = "list_automations";
+    type Args = EmptyArgs;
+    type Output = String;
+    type Error = ToolErr;
+
+    fn description(&self) -> String {
+        "List all Starlark automations with their enabled state, leading summary, declared triggers (on), reads, writes, upcoming scheduled transitions, write-target overlaps/conflicts, and active manual overrides."
+            .to_string()
+    }
+    fn parameters(&self) -> Value {
+        schema_json::<Self::Args>()
+    }
+    async fn call(&self, _ctx: &mut ToolContext, _args: Self::Args) -> Result<String, ToolErr> {
+        let data = self.backend.list_automations().await;
+        let out = serde_json::to_string_pretty(&data).map_err(|e| ToolErr(e.to_string()));
+        self.rec.record(Self::NAME, json!({}), &out).await;
         out
     }
 }
@@ -1154,6 +1181,7 @@ fn build_preamble(autonomy: AgentAutonomy) -> String {
         "You are the embedded steward for `domusd`, a declarative local-first home automation system.\n\
          Always ground answers in live tool calls—never guess entity IDs, states, or config contents.\n\
          Tooling tips:\n\
+         - Use `list_automations` to inspect all automations, their triggers/reads/writes, upcoming schedules, and write-target overlaps or active overrides in a single call.\n\
          - Use `grep_files` and `read_file(path, offset, limit)` to inspect only the lines you need.\n\
          - Prefer `edit_file(path, old_text, new_text, commit_message)` for targeted edits to existing files; use `write_file` only for new files or full rewrites.\n\
          - Use `query_discovery` and `query_entities` with `query`/`driver`/`room`/`quality` filters instead of scanning everything.\n\
@@ -1605,6 +1633,10 @@ where
             backend: backend.clone(),
             rec: rec.clone(),
         })
+        .tool(ListAutomationsTool {
+            backend: backend.clone(),
+            rec: rec.clone(),
+        })
         .tool(ListDriversTool {
             backend: backend.clone(),
             rec: rec.clone(),
@@ -1688,10 +1720,15 @@ where
 
     let current_msg = build_user_message(user_prompt, &options.attachments);
 
+    let turn_budget = if cfg.max_turns == 0 {
+        usize::MAX
+    } else {
+        cfg.max_turns
+    };
     let mut stream = agent
         .prompt(current_msg)
         .history(history)
-        .max_turns(cfg.max_turns)
+        .max_turns(turn_budget)
         .stream();
 
     let mut thinking = String::new();

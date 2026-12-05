@@ -1,11 +1,11 @@
 import { Brain, ChevronRight } from "lucide-react";
 import { Collapsible } from "radix-ui";
+import { useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 
 import { useSmoothedText } from "../../lib/smooth-text";
 import { useNow } from "../../lib/time";
 import { cx } from "../../ui/cx";
-import { useAutoDisclosure } from "./disclosure";
 import { MessageResponse } from "./message";
 import { Shimmer } from "./shimmer";
 
@@ -35,8 +35,8 @@ function settledLabel(
 }
 
 /**
- * One stretch of the steward's reasoning. Opens while it streams, revealed
- * at a steady pace, then folds away once the steward acts or answers.
+ * One stretch of the steward's reasoning. Collapsed by default so the thread
+ * stays focused on tool calls and answers; expands on click.
  */
 export function Reasoning({
   text,
@@ -52,7 +52,7 @@ export function Reasoning({
   endedAt?: number | null;
   className?: string;
 }) {
-  const [open, setOpen] = useAutoDisclosure(streaming);
+  const [open, setOpen] = useState(false);
   const shown = useSmoothedText(text, streaming);
   // Keep the newest reasoning in view while it streams into a short panel.
   const { scrollRef, contentRef } = useStickToBottom({

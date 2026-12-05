@@ -81,8 +81,8 @@ struct Args {
     #[arg(long, env = "DOMUSD_AGENT_AUTONOMY", default_value = "direct")]
     agent_autonomy: String,
 
-    /// Maximum multi-turn tool calls per agent prompt.
-    #[arg(long, env = "DOMUSD_AGENT_MAX_TURNS", default_value_t = 12)]
+    /// Maximum multi-turn tool calls per agent prompt (0 = unlimited).
+    #[arg(long, env = "DOMUSD_AGENT_MAX_TURNS", default_value_t = 0)]
     agent_max_turns: usize,
 
     /// Optional OIDC issuer URL (enables native OIDC login, e.g. Authelia).
@@ -159,7 +159,7 @@ async fn main() -> Result<()> {
                 model,
                 title_model: args.agent_title_model.filter(|s| !s.trim().is_empty()),
                 autonomy,
-                max_turns: args.agent_max_turns.max(1),
+                max_turns: args.agent_max_turns,
             })
         }
         _ => None,
