@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -317,6 +317,48 @@ pub struct BridgesConfig {
     pub apple_tv: Vec<AppleTvTargetConfig>,
     pub nest_sdm: Option<NestSdmBridgeConfig>,
     pub smarthq: Option<SmartHqBridgeConfig>,
+}
+
+impl BridgesConfig {
+    /// Returns the exact set of driver health keys produced by currently
+    /// configured bridges, used to prune stale rows when bridges are removed.
+    pub fn configured_driver_names(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for t in &self.awair {
+            names.insert(format!("awair:{}", t.id));
+        }
+        if self.lifx.is_some() {
+            names.insert("lifx".to_string());
+        }
+        if self.zigbee2mqtt.is_some() {
+            names.insert("zigbee2mqtt".to_string());
+        }
+        for t in &self.esphome {
+            names.insert(format!("esphome:{}", t.id));
+        }
+        for t in &self.webos {
+            names.insert(format!("webos:{}", t.id));
+        }
+        if self.lutron_leap.is_some() {
+            names.insert("lutron_leap".to_string());
+        }
+        for t in &self.sonos {
+            names.insert(format!("sonos:{}", t.id));
+        }
+        for t in &self.tuya {
+            names.insert(format!("tuya:{}", t.id));
+        }
+        for t in &self.apple_tv {
+            names.insert(format!("apple_tv:{}", t.id));
+        }
+        if self.nest_sdm.is_some() {
+            names.insert("nest_sdm".to_string());
+        }
+        if self.smarthq.is_some() {
+            names.insert("smarthq".to_string());
+        }
+        names
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

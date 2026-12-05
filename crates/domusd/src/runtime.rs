@@ -167,6 +167,14 @@ impl KernelRuntime {
         kernel_state.automation_manifests = manifests;
         let saved_leases = store.load_leases().await?;
         kernel_state.arbitrator.load_leases(saved_leases);
+        let configured_drivers = config.bridges.configured_driver_names();
+        let pruned_drivers = store.prune_driver_health(&configured_drivers).await?;
+        if pruned_drivers > 0 {
+            info!(
+                pruned = pruned_drivers,
+                "pruned stale driver_health rows for unconfigured bridges"
+            );
+        }
         for health in store.load_driver_health().await? {
             kernel_state.drivers.insert(health.driver.clone(), health);
         }
@@ -309,6 +317,12 @@ impl KernelRuntime {
         *self.last_bridges.lock().await = Some(config.bridges.clone());
         self.bridges_dirty.store(false, Ordering::Release);
         self.raw_driver_observations.write().await.clear();
+        let configured_drivers = config.bridges.configured_driver_names();
+        {
+            let mut st = self.state.write().await;
+            st.drivers.retain(|k, _| configured_drivers.contains(k));
+        }
+        let _ = self.store.prune_driver_health(&configured_drivers).await;
         let mut handles = self.native_driver_tasks.lock().await;
         for h in handles.drain(..) {
             h.abort();

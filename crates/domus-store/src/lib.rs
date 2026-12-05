@@ -453,4 +453,27 @@ mod tests {
         assert!(changed2);
         assert_eq!(dismissed.status, ConfigProposalStatus::Dismissed);
     }
+
+    #[tokio::test]
+    async fn prune_driver_health_drops_unconfigured_drivers() {
+        let store = Store::open_in_memory().await.unwrap();
+        let now = Utc::now();
+        for driver in ["lifx", "home_assistant", "ha:nest"] {
+            store
+                .upsert_driver_health(&domus_core::DriverHealth {
+                    driver: driver.to_string(),
+                    status: domus_core::DriverStatus::Healthy,
+                    message: None,
+                    last_seen: now,
+                })
+                .await
+                .unwrap();
+        }
+        let keep = std::collections::BTreeSet::from(["lifx".to_string()]);
+        let pruned = store.prune_driver_health(&keep).await.unwrap();
+        assert_eq!(pruned, 2);
+        let remaining = store.load_driver_health().await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].driver, "lifx");
+    }
 }

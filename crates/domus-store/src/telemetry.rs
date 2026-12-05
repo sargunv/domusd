@@ -347,6 +347,29 @@ impl Store {
         Ok(out)
     }
 
+    /// Removes persisted `driver_health` rows whose driver name is no longer in
+    /// `keep` (e.g. after a bridge is removed from `domusd.toml`).
+    pub async fn prune_driver_health(
+        &self,
+        keep: &std::collections::BTreeSet<String>,
+    ) -> Result<u64, StoreError> {
+        let rows = sqlx::query("SELECT driver FROM driver_health")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut deleted = 0u64;
+        for row in rows {
+            let driver: String = row.get("driver");
+            if !keep.contains(&driver) {
+                let res = sqlx::query("DELETE FROM driver_health WHERE driver = ?")
+                    .bind(&driver)
+                    .execute(&self.pool)
+                    .await?;
+                deleted += res.rows_affected();
+            }
+        }
+        Ok(deleted)
+    }
+
     pub async fn upsert_discovery(&self, dev: &DiscoveredDevice) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO discovery_inbox
