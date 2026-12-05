@@ -42,6 +42,13 @@ impl OpackValue {
         }
     }
 
+    pub fn as_array(&self) -> Option<&[OpackValue]> {
+        match self {
+            Self::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, key: &str) -> Option<&OpackValue> {
         self.as_dict()?.iter().find_map(|(k, v)| match k {
             OpackValue::String(s) if s == key => Some(v),

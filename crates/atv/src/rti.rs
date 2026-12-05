@@ -344,6 +344,26 @@ impl KeyedArchive {
         })
     }
 
+    /// Extract a signed integer from a resolved `Integer` value.
+    pub fn as_i64(&self, value: &PlistValue) -> Option<i64> {
+        let resolved = self.resolve(value)?;
+        resolved.as_signed_integer().or_else(|| {
+            resolved
+                .as_unsigned_integer()
+                .and_then(|u| i64::try_from(u).ok())
+        })
+    }
+
+    /// Extract a finite floating-point number from a resolved `Real` or `Integer` value.
+    pub fn as_f64(&self, value: &PlistValue) -> Option<f64> {
+        let resolved = self.resolve(value)?;
+        let f = resolved
+            .as_real()
+            .or_else(|| resolved.as_signed_integer().map(|i| i as f64))
+            .or_else(|| resolved.as_unsigned_integer().map(|u| u as f64))?;
+        f.is_finite().then_some(f)
+    }
+
     /// Extract a boolean from a resolved `Boolean` or `Integer` (0/1) value.
     pub fn as_bool(&self, value: &PlistValue) -> Option<bool> {
         let resolved = self.resolve(value)?;

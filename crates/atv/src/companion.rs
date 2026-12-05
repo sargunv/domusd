@@ -34,9 +34,19 @@ const MSG_EVENT: u64 = 1;
 const MSG_REQUEST: u64 = 2;
 const MSG_RESPONSE: u64 = 3;
 
-const MAX_COMPANION_FRAME: usize = 2 * 1024 * 1024;
+const MAX_COMPANION_FRAME: usize = 16 * 1024 * 1024;
 const TOUCHPAD_MAX_COORD: u16 = 1000;
 const TOUCHPAD_STEP_MS: u64 = 16;
+
+const INTEREST_EVENTS: &[&str] = &[
+    "_iMC",
+    "MediaControlStatus",
+    "TVSystemStatus",
+    "SystemStatus",
+    "NowPlayingInfo",
+    "SupportedActions",
+    "PushSiriRemoteInfo",
+];
 
 /// Remote control HID buttons supported by Companion Link (`_hidC`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,11 +212,49 @@ impl PowerState {
     }
 }
 
-/// Installed launchable app on Apple TV.
+/// Closed caption / subtitle preference values for Companion `MediaControlCommand` / `_mcc`.
+///
+/// Matches Apple `TVRCMediaEventsManager._captionSettingForButtonEvent:`:
+/// `On = 2` (Always), `Off = 3` (Never), `Auto = 1`, `Best = 4`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u64)]
+pub enum CaptionSetting {
+    Auto = 1,
+    On = 2,
+    Off = 3,
+    Best = 4,
+}
+
+impl CaptionSetting {
+    pub fn from_raw(value: u64) -> Option<Self> {
+        match value {
+            1 => Some(Self::Auto),
+            2 => Some(Self::On),
+            3 => Some(Self::Off),
+            4 => Some(Self::Best),
+            _ => None,
+        }
+    }
+
+    pub fn is_enabled(self) -> bool {
+        matches!(self, Self::On | Self::Best)
+    }
+}
+
+/// Installed launchable app on Apple TV (`FetchLaunchableApplicationsEvent`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
     pub bundle_id: String,
     pub name: String,
+    /// Optional raw app icon image bytes (`ImageKey`) returned when
+    /// `IncludeAppMetadataKey = true` is supported by tvOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_data: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_type: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_genre: Option<u64>,
 }
 
 /// User profile / account available on Apple TV (`FetchUserAccountsEvent`).
@@ -214,6 +262,99 @@ pub struct AppInfo {
 pub struct UserAccount {
     pub account_id: String,
     pub name: String,
+}
+
+/// Dynamic action capabilities reported by Companion `SupportedActions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SupportedActions {
+    pub guide_supported: bool,
+}
+
+/// Companion-native Now Playing snapshot decoded from `NowPlayingInfo` (`TVRCNowPlayingInfo`).
+///
+/// Works over Companion Link alone (even without AirPlay/MRP pairing) and also
+/// reports live `captions_enabled` and `has_valid_caption_options`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CompanionNowPlaying {
+    pub identifier: Option<String>,
+    pub playback_rate: Option<f64>,
+    pub playback_state: Option<i64>,
+    pub player_identifier: Option<String>,
+    pub captions_enabled: Option<bool>,
+    pub has_valid_caption_options: Option<bool>,
+    pub image_data: Option<Vec<u8>>,
+    pub image_data_is_placeholder: bool,
+    pub title: Option<String>,
+    pub episode_title: Option<String>,
+    pub genre: Option<String>,
+    pub duration: Option<f64>,
+    pub season_number: Option<u64>,
+    pub episode_number: Option<u64>,
+    pub rating_description: Option<String>,
+    pub extended_description: Option<String>,
+    pub bundle_id: Option<String>,
+    pub canonical_id: Option<String>,
+    pub is_apple_original: bool,
+    pub image_url_template: Option<String>,
+}
+
+/// An item in the Apple TV "Up Next" / Continue Watching queue (`FetchUpNextInfoEvent`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UpNextItem {
+    pub identifier: String,
+    pub title: String,
+    pub show_title: Option<String>,
+    /// Media kind string as reported by tvOS (e.g. `"Episode"`, `"Movie"`, `"Show"`, `"SportingEvent"`).
+    pub kind: String,
+    pub genre: Option<String>,
+    pub season_number: Option<u64>,
+    pub episode_number: Option<u64>,
+    pub duration: Option<f64>,
+    pub rating_description: Option<String>,
+    pub description: Option<String>,
+    pub reason: Option<String>,
+    pub service: Option<String>,
+    pub is_apple_original: bool,
+    pub image_url_template: Option<String>,
+    pub product_url: Option<String>,
+    pub show_url: Option<String>,
+    pub show_identifier: Option<String>,
+    pub timestamp: Option<f64>,
+}
+
+impl UpNextItem {
+    /// Numeric `TVRCMediaInfoKind` value expected by `PlayMediaEvent` (`KindKey`).
+    pub fn play_kind_code(&self) -> u64 {
+        match self.kind.as_str() {
+            "Episode" => 1,
+            "Movie" => 2,
+            "Show" => 3,
+            "SportingEvent" => 4,
+            _ => 0,
+        }
+    }
+}
+
+/// Paginated response from `FetchUpNextInfoEvent`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UpNextPage {
+    pub items: Vec<UpNextItem>,
+    pub pagination_token: Option<String>,
+}
+
+/// Physical Siri Remote metadata decoded from `FetchSiriRemoteInfo` / `PushSiriRemoteInfo`
+/// (`TVRCSiriRemoteInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SiriRemoteInfo {
+    pub name: Option<String>,
+    pub tv_name: Option<String>,
+    pub tv_model: Option<String>,
+    pub identifier: Option<String>,
+    pub serial_number: Option<String>,
+    pub firmware_version: Option<String>,
+    pub supports_find_my: bool,
+    pub connected: bool,
+    pub bt_address: Option<Vec<u8>>,
 }
 
 /// Async push events emitted by a live Companion Link session.
@@ -227,6 +368,12 @@ pub enum CompanionEvent {
     /// Apple TV signaled Siri end-of-speech (`_siriEndpoint`) so the remote
     /// should stop capturing audio.
     SiriEndpoint,
+    /// Companion-native Now Playing & captions update (`NowPlayingInfo`).
+    NowPlayingUpdated(CompanionNowPlaying),
+    /// Supported actions update (`SupportedActions`, e.g. Live TV Guide).
+    SupportedActions(SupportedActions),
+    /// Paired physical Siri Remote metadata update (`PushSiriRemoteInfo`).
+    SiriRemoteInfoUpdated(SiriRemoteInfo),
     Event {
         name: String,
     },
@@ -416,6 +563,10 @@ enum OutboundFrame {
         identifier: String,
         content: OpackValue,
     },
+    Response {
+        xid: u64,
+        content: OpackValue,
+    },
 }
 
 /// Live encrypted Companion Link client for remote buttons, touch/swipe,
@@ -517,6 +668,7 @@ impl CompanionClient {
         let events_reader = events_bg.clone();
         let text_input_reader = text_input.clone();
         let mcf_reader = media_control_flags.clone();
+        let tx_reader = tx.clone();
         let reader_task = tokio::spawn(async move {
             let mut in_cipher = in_cipher;
             let err_msg: String = loop {
@@ -558,6 +710,23 @@ impl CompanionClient {
                                 }
                             }
                         }
+                        MSG_REQUEST => {
+                            let name = msg
+                                .get("_i")
+                                .and_then(OpackValue::as_str)
+                                .unwrap_or_default()
+                                .to_string();
+                            debug!(request = %name, "Companion peer request received");
+                            if name == "_siriEndpoint" {
+                                let _ = events_reader.send(CompanionEvent::SiriEndpoint);
+                            }
+                            if let Some(xid) = msg.get("_x").and_then(OpackValue::as_u64) {
+                                let _ = tx_reader.try_send(OutboundFrame::Response {
+                                    xid,
+                                    content: OpackValue::Dict(Vec::new()),
+                                });
+                            }
+                        }
                         MSG_EVENT => {
                             let name = msg
                                 .get("_i")
@@ -579,16 +748,68 @@ impl CompanionClient {
                                         let _ = events_reader.send(CompanionEvent::Event { name });
                                     }
                                 }
-                                "_iMC" => {
-                                    if let Some(raw_flags) = content
-                                        .and_then(|c| c.get("_mcF"))
-                                        .and_then(OpackValue::as_u64)
-                                    {
+                                "_iMC" | "MediaControlStatus" => {
+                                    let raw_flags = content.and_then(|c| {
+                                        c.get("_mcF")
+                                            .or_else(|| c.get("MediaControlFlags"))
+                                            .and_then(OpackValue::as_u64)
+                                    });
+                                    if let Some(raw_flags) = raw_flags {
                                         let flags = MediaControlFlags::from_bits(raw_flags);
                                         *mcf_reader.lock().unwrap_or_else(|e| e.into_inner()) =
                                             flags;
                                         let _ = events_reader
                                             .send(CompanionEvent::MediaControlFlags(flags));
+                                    } else {
+                                        let _ = events_reader.send(CompanionEvent::Event { name });
+                                    }
+                                }
+                                "NowPlayingInfo" => {
+                                    if let Some(raw) = content
+                                        .and_then(|c| c.get("NowPlayingInfoKey"))
+                                        .and_then(OpackValue::as_bytes)
+                                    {
+                                        match decode_companion_now_playing(raw) {
+                                            Ok(info) => {
+                                                let _ = events_reader
+                                                    .send(CompanionEvent::NowPlayingUpdated(info));
+                                            }
+                                            Err(err) => {
+                                                debug!(error = %err, "failed to decode NowPlayingInfo");
+                                            }
+                                        }
+                                    } else {
+                                        let _ = events_reader.send(CompanionEvent::Event { name });
+                                    }
+                                }
+                                "SupportedActions" => {
+                                    let guide_supported = content
+                                        .and_then(|c| c.get("GuideSupportedKey"))
+                                        .map(|v| {
+                                            v.as_bool()
+                                                .or_else(|| v.as_u64().map(|n| n != 0))
+                                                .unwrap_or(false)
+                                        })
+                                        .unwrap_or(false);
+                                    let _ = events_reader.send(CompanionEvent::SupportedActions(
+                                        SupportedActions { guide_supported },
+                                    ));
+                                }
+                                "PushSiriRemoteInfo" => {
+                                    if let Some(raw) = content
+                                        .and_then(|c| c.get("SiriRemoteInfoKey"))
+                                        .and_then(OpackValue::as_bytes)
+                                    {
+                                        match decode_siri_remote_info(raw) {
+                                            Ok(info) => {
+                                                let _ = events_reader.send(
+                                                    CompanionEvent::SiriRemoteInfoUpdated(info),
+                                                );
+                                            }
+                                            Err(err) => {
+                                                debug!(error = %err, "failed to decode PushSiriRemoteInfo");
+                                            }
+                                        }
                                     } else {
                                         let _ = events_reader.send(CompanionEvent::Event { name });
                                     }
@@ -682,33 +903,59 @@ impl CompanionClient {
         let writer_task = tokio::spawn(async move {
             let mut xid: u64 = u64::from(rand::rng().random_range(1u16..=60000));
             while let Some(frame) = rx.recv().await {
-                let (identifier, msg_type, content, maybe_reply) = match frame {
+                let (msg, pending_entry) = match frame {
                     OutboundFrame::Request {
                         identifier,
                         content,
                         reply,
-                    } => (identifier, MSG_REQUEST, content, Some(reply)),
+                    } => {
+                        let cur_xid = xid;
+                        xid = xid.wrapping_add(1).max(1);
+                        let msg = OpackValue::dict([
+                            ("_i", OpackValue::from(identifier)),
+                            ("_t", OpackValue::from(MSG_REQUEST)),
+                            ("_c", content),
+                            ("_x", OpackValue::from(cur_xid)),
+                        ]);
+                        (msg, Some((cur_xid, reply)))
+                    }
                     OutboundFrame::Event {
                         identifier,
                         content,
-                    } => (identifier, MSG_EVENT, content, None),
+                    } => {
+                        let cur_xid = xid;
+                        xid = xid.wrapping_add(1).max(1);
+                        let msg = OpackValue::dict([
+                            ("_i", OpackValue::from(identifier)),
+                            ("_t", OpackValue::from(MSG_EVENT)),
+                            ("_c", content),
+                            ("_x", OpackValue::from(cur_xid)),
+                        ]);
+                        (msg, None)
+                    }
+                    OutboundFrame::Response {
+                        xid: resp_xid,
+                        content,
+                    } => {
+                        let msg = OpackValue::dict([
+                            ("_t", OpackValue::from(MSG_RESPONSE)),
+                            ("_c", content),
+                            ("_x", OpackValue::from(resp_xid)),
+                        ]);
+                        (msg, None)
+                    }
                 };
-                let cur_xid = xid;
-                xid = xid.wrapping_add(1).max(1);
-                let msg = OpackValue::dict([
-                    ("_i", OpackValue::from(identifier)),
-                    ("_t", OpackValue::from(msg_type)),
-                    ("_c", content),
-                    ("_x", OpackValue::from(cur_xid)),
-                ]);
                 let raw = opack::pack(&msg);
                 let wire_len = raw.len() + 16;
                 let len_bytes = (wire_len as u32).to_be_bytes();
                 let header = [FRAME_E_OPACK, len_bytes[1], len_bytes[2], len_bytes[3]];
 
-                if let Some(reply) = maybe_reply {
+                let registered_xid = if let Some((cur_xid, reply)) = pending_entry {
                     pending_writer.lock().await.insert(cur_xid, reply);
-                }
+                    Some(cur_xid)
+                } else {
+                    None
+                };
 
                 let enc = {
                     let mut c = out_cipher.lock().await;
@@ -724,7 +971,9 @@ impl CompanionClient {
                     Err(e) => Err(e),
                 };
                 if let Err(err) = write_res {
-                    if let Some(waiter) = pending_writer.lock().await.remove(&cur_xid) {
+                    if let Some(cur_xid) = registered_xid
+                        && let Some(waiter) = pending_writer.lock().await.remove(&cur_xid)
+                    {
                         let _ = waiter.send(Err(err));
                     }
                     break;
@@ -828,11 +1077,13 @@ impl CompanionClient {
                 "_interest",
                 OpackValue::dict([(
                     "_regEvents",
-                    OpackValue::Array(vec![
-                        OpackValue::from("_iMC"),
-                        OpackValue::from("TVSystemStatus"),
-                        OpackValue::from("SystemStatus"),
-                    ]),
+                    OpackValue::Array(
+                        INTEREST_EVENTS
+                            .iter()
+                            .copied()
+                            .map(OpackValue::from)
+                            .collect(),
+                    ),
                 )]),
             )
             .await;
@@ -869,11 +1120,13 @@ impl CompanionClient {
                 "_interest",
                 OpackValue::dict([(
                     "_deregEvents",
-                    OpackValue::Array(vec![
-                        OpackValue::from("_iMC"),
-                        OpackValue::from("TVSystemStatus"),
-                        OpackValue::from("SystemStatus"),
-                    ]),
+                    OpackValue::Array(
+                        INTEREST_EVENTS
+                            .iter()
+                            .copied()
+                            .map(OpackValue::from)
+                            .collect(),
+                    ),
                 )]),
             )
             .await;
@@ -1290,6 +1543,235 @@ impl CompanionClient {
         Ok(())
     }
 
+    /// Query the active closed-caption setting via modern `MediaControlCommand`
+    /// (`MediaControlCommand = 12` -> `MediaCaptionSetting`), falling back to
+    /// legacy `_mcc` (`_mcs`) for older tvOS releases.
+    pub async fn get_caption_setting(&self) -> Result<CaptionSetting> {
+        let modern = self
+            .request(
+                "MediaControlCommand",
+                OpackValue::dict([(
+                    "MediaControlCommand",
+                    OpackValue::from(MediaControlCommand::GetCaptionSettings as u64),
+                )]),
+            )
+            .await;
+        if let Ok(resp) = modern
+            && let Some(raw) = resp
+                .get("_c")
+                .and_then(|c| c.get("MediaCaptionSetting"))
+                .and_then(OpackValue::as_u64)
+            && let Some(setting) = CaptionSetting::from_raw(raw)
+        {
+            return Ok(setting);
+        }
+
+        let legacy = self.get_caption_settings().await?;
+        let raw = legacy
+            .get("_mcs")
+            .or_else(|| legacy.get("MediaCaptionSetting"))
+            .and_then(OpackValue::as_u64)
+            .ok_or_else(|| anyhow::anyhow!("Companion caption query missing setting value"))?;
+        CaptionSetting::from_raw(raw)
+            .ok_or_else(|| anyhow::anyhow!("unknown Companion caption setting value: {raw}"))
+    }
+
+    /// Update the closed-caption setting via modern `MediaControlCommand`
+    /// (`MediaControlCommand = 13`, `MediaCaptionSetting`), falling back to
+    /// legacy `_mcc` (`_mcs`) if unsupported.
+    pub async fn set_caption_setting(&self, setting: CaptionSetting) -> Result<()> {
+        let modern = self
+            .request(
+                "MediaControlCommand",
+                OpackValue::dict([
+                    (
+                        "MediaControlCommand",
+                        OpackValue::from(MediaControlCommand::SetCaptionSettings as u64),
+                    ),
+                    ("MediaCaptionSetting", OpackValue::from(setting as u64)),
+                ]),
+            )
+            .await;
+        if modern.is_ok() {
+            return Ok(());
+        }
+        self.set_caption_settings(OpackValue::dict([(
+            "_mcs",
+            OpackValue::from(setting as u64),
+        )]))
+        .await
+    }
+
+    /// Toggle Apple TV's "Reduce Loud Sounds" audio setting via Companion
+    /// `ToggleReduceLoudSounds` (`ReduceLoundSoundsEnabled = "YES" | "NO"` —
+    /// preserving Apple's literal key spelling in `TVRemoteCore`).
+    pub async fn toggle_reduce_loud_sounds(&self, enabled: bool) -> Result<()> {
+        self.request(
+            "ToggleReduceLoudSounds",
+            reduce_loud_sounds_content(enabled),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Switch Apple TV's system appearance between Light (`true`) and Dark
+    /// (`false`) via Companion `ToggleSystemAppearance` (`SystemAppearanceLight`).
+    pub async fn toggle_system_appearance(&self, light: bool) -> Result<()> {
+        self.request("ToggleSystemAppearance", system_appearance_content(light))
+            .await?;
+        Ok(())
+    }
+
+    /// Fetch the current Companion-native Now Playing snapshot
+    /// (`FetchCurrentNowPlayingInfoEvent` -> `NowPlayingInfoKey`).
+    pub async fn fetch_now_playing_info(&self) -> Result<Option<CompanionNowPlaying>> {
+        let resp = self
+            .request(
+                "FetchCurrentNowPlayingInfoEvent",
+                OpackValue::Dict(Vec::new()),
+            )
+            .await?;
+        let Some(raw) = resp
+            .get("_c")
+            .and_then(|c| c.get("NowPlayingInfoKey"))
+            .and_then(OpackValue::as_bytes)
+        else {
+            return Ok(None);
+        };
+        decode_companion_now_playing(raw).map(Some)
+    }
+
+    /// Fetch dynamic supported action capabilities (`FetchSupportedActionsEvent`,
+    /// e.g. whether the current app supports Live TV Guide / channel controls).
+    pub async fn fetch_supported_actions(&self) -> Result<SupportedActions> {
+        let resp = self
+            .request("FetchSupportedActionsEvent", OpackValue::Dict(Vec::new()))
+            .await?;
+        let guide_supported = resp
+            .get("_c")
+            .and_then(|c| c.get("GuideSupportedKey"))
+            .map(|v| {
+                v.as_bool()
+                    .or_else(|| v.as_u64().map(|n| n != 0))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        Ok(SupportedActions { guide_supported })
+    }
+
+    /// Query modern media control capability flags (`FetchMediaControlStatus`).
+    pub async fn fetch_media_control_status(&self) -> Result<MediaControlFlags> {
+        let resp = self
+            .request("FetchMediaControlStatus", OpackValue::Dict(Vec::new()))
+            .await?;
+        let raw = resp
+            .get("_c")
+            .and_then(|c| c.get("MediaControlFlags").or_else(|| c.get("_mcF")))
+            .and_then(OpackValue::as_u64)
+            .unwrap_or(0);
+        let flags = MediaControlFlags::from_bits(raw);
+        *self
+            .media_control_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = flags;
+        Ok(flags)
+    }
+
+    /// Fetch the Apple TV "Up Next" / Continue Watching queue (`FetchUpNextInfoEvent`).
+    pub async fn fetch_up_next(&self, pagination_token: Option<&str>) -> Result<UpNextPage> {
+        let token_val = match pagination_token {
+            Some(tok) if !tok.is_empty() => OpackValue::from(tok),
+            _ => OpackValue::Null,
+        };
+        let resp = self
+            .request(
+                "FetchUpNextInfoEvent",
+                OpackValue::dict([("PaginationTokenKey", token_val)]),
+            )
+            .await?;
+        Ok(parse_up_next_page(resp.get("_c")))
+    }
+
+    /// Start playing an item on Apple TV (`PlayMediaEvent`), either by media
+    /// `identifier` + `kind` (`TVRCMediaInfoKind`) or by deep-link `url`.
+    pub async fn play_media(
+        &self,
+        identifier: Option<&str>,
+        kind: Option<u64>,
+        url: Option<&str>,
+    ) -> Result<()> {
+        let content = play_media_content(identifier, kind, url)?;
+        self.request("PlayMediaEvent", content).await?;
+        Ok(())
+    }
+
+    /// Mark an Up Next media item as watched (`MarkAsWatchedEvent`).
+    pub async fn mark_as_watched(&self, media_identifier: &str) -> Result<()> {
+        if media_identifier.is_empty() {
+            bail!("media_identifier must not be empty");
+        }
+        self.request(
+            "MarkAsWatchedEvent",
+            OpackValue::dict([("IdentifierKey", OpackValue::from(media_identifier))]),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Add a media item to Apple TV Up Next (`AddToUpNextEvent`).
+    pub async fn add_to_up_next(&self, media_identifier: &str) -> Result<()> {
+        if media_identifier.is_empty() {
+            bail!("media_identifier must not be empty");
+        }
+        self.request(
+            "AddToUpNextEvent",
+            OpackValue::dict([("IdentifierKey", OpackValue::from(media_identifier))]),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Remove a media item from Apple TV Up Next (`RemoveFromUpNextEvent`).
+    pub async fn remove_from_up_next(&self, media_identifier: &str) -> Result<()> {
+        if media_identifier.is_empty() {
+            bail!("media_identifier must not be empty");
+        }
+        self.request(
+            "RemoveFromUpNextEvent",
+            OpackValue::dict([("IdentifierKey", OpackValue::from(media_identifier))]),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Fetch metadata for the paired physical Siri Remote (`FetchSiriRemoteInfo`).
+    pub async fn fetch_siri_remote_info(&self) -> Result<Option<SiriRemoteInfo>> {
+        let resp = self
+            .request("FetchSiriRemoteInfo", OpackValue::Dict(Vec::new()))
+            .await?;
+        let Some(raw) = resp
+            .get("_c")
+            .and_then(|c| c.get("SiriRemoteInfoKey"))
+            .and_then(OpackValue::as_bytes)
+        else {
+            return Ok(None);
+        };
+        decode_siri_remote_info(raw).map(Some)
+    }
+
+    /// Toggle Fast Find My BLE advertising on the paired Siri Remote (`ToggleFindingMode`).
+    pub async fn toggle_finding_mode(&self, enabled: bool) -> Result<()> {
+        self.request(
+            "ToggleFindingMode",
+            OpackValue::dict([(
+                "FindingModeEnabledKey",
+                OpackValue::from(if enabled { "YES" } else { "NO" }),
+            )]),
+        )
+        .await?;
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Siri Push-to-Talk Audio Streaming (`_siriStart`, `_siA`, `_siriStop`)
     // -----------------------------------------------------------------------
@@ -1349,21 +1831,27 @@ impl CompanionClient {
         Ok(PowerState::from_companion_state(state))
     }
 
-    /// List launchable applications installed on the Apple TV.
+    /// List launchable applications installed on the Apple TV, requesting rich
+    /// metadata (`IncludeAppMetadataKey = true`) including native app icon bytes
+    /// when supported by tvOS, with automatic fallback to `{bundleId: name}` maps.
     pub async fn app_list(&self) -> Result<Vec<AppInfo>> {
-        let resp = self
+        let resp = match self
             .request(
                 "FetchLaunchableApplicationsEvent",
-                OpackValue::Dict(Vec::new()),
+                OpackValue::dict([("IncludeAppMetadataKey", OpackValue::Bool(true))]),
             )
-            .await?;
-        let mut apps = Vec::new();
-        if let Some(map) = resp.get("_c").and_then(OpackValue::as_string_map) {
-            for (bundle_id, name) in map {
-                apps.push(AppInfo { bundle_id, name });
+            .await
+        {
+            Ok(resp) => resp,
+            Err(_) => {
+                self.request(
+                    "FetchLaunchableApplicationsEvent",
+                    OpackValue::Dict(Vec::new()),
+                )
+                .await?
             }
-        }
-        Ok(apps)
+        };
+        Ok(parse_app_list(resp.get("_c")))
     }
 
     /// Launch an app by bundle ID (e.g. `com.netflix.Netflix`) or URL scheme.
@@ -1453,9 +1941,440 @@ fn siri_audio_content(opus_data: Vec<u8>, gain: f32, packet_sizes: &[u32]) -> Re
     ]))
 }
 
+fn reduce_loud_sounds_content(enabled: bool) -> OpackValue {
+    OpackValue::dict([(
+        // Apple's literal key spelling in TVRemoteCore / TVRemoteIntentExtension.
+        "ReduceLoundSoundsEnabled",
+        OpackValue::from(if enabled { "YES" } else { "NO" }),
+    )])
+}
+
+fn system_appearance_content(light: bool) -> OpackValue {
+    OpackValue::dict([(
+        "SystemAppearanceLight",
+        OpackValue::from(if light { "YES" } else { "NO" }),
+    )])
+}
+
+fn play_media_content(
+    identifier: Option<&str>,
+    kind: Option<u64>,
+    url: Option<&str>,
+) -> Result<OpackValue> {
+    if let (Some(id), Some(k)) = (identifier.filter(|s| !s.is_empty()), kind) {
+        return Ok(OpackValue::dict([
+            ("IdentifierKey", OpackValue::from(id)),
+            ("KindKey", OpackValue::from(k)),
+        ]));
+    }
+    if let Some(u) = url.filter(|s| !s.is_empty()) {
+        return Ok(OpackValue::dict([("TVRCURLKey", OpackValue::from(u))]));
+    }
+    bail!("PlayMediaEvent requires either (identifier + kind) or url")
+}
+
+fn parse_app_list(content: Option<&OpackValue>) -> Vec<AppInfo> {
+    let Some(entries) = content.and_then(OpackValue::as_dict) else {
+        return Vec::new();
+    };
+    let mut apps = Vec::with_capacity(entries.len());
+    for (k, v) in entries {
+        let Some(bundle_id) = k.as_str() else {
+            continue;
+        };
+        if let Some(name) = v.as_str() {
+            apps.push(AppInfo {
+                bundle_id: bundle_id.to_string(),
+                name: name.to_string(),
+                icon_data: None,
+                app_type: None,
+                app_genre: None,
+            });
+        } else if v.as_dict().is_some() {
+            let name = v
+                .get("LocalizedAppName")
+                .and_then(OpackValue::as_str)
+                .unwrap_or(bundle_id)
+                .to_string();
+            let icon_data = v
+                .get("ImageKey")
+                .and_then(OpackValue::as_bytes)
+                .filter(|b| !b.is_empty())
+                .map(<[u8]>::to_vec);
+            let app_type = v.get("ApplicationTypeKey").and_then(OpackValue::as_u64);
+            let app_genre = v.get("ApplicationGenreKey").and_then(OpackValue::as_u64);
+            apps.push(AppInfo {
+                bundle_id: bundle_id.to_string(),
+                name,
+                icon_data,
+                app_type,
+                app_genre,
+            });
+        }
+    }
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps
+}
+
+fn extract_image_template_from_opack(dict: &OpackValue) -> Option<String> {
+    let images = dict.get("images")?.as_dict()?;
+    // Prefer 16:9 / coverArt / shelf artwork if available, otherwise take the first entry with `url`.
+    let preferred = [
+        "shelfImage",
+        "coverArt16X9",
+        "coverArt",
+        "previewFrame",
+        "keyframe",
+    ];
+    for key in preferred {
+        if let Some(url) = dict
+            .get("images")
+            .and_then(|imgs| imgs.get(key))
+            .and_then(|entry| entry.get("url"))
+            .and_then(OpackValue::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(url.to_string());
+        }
+    }
+    for (_, val) in images {
+        if let Some(url) = val
+            .get("url")
+            .and_then(OpackValue::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+fn parse_up_next_item_opack(entry: &OpackValue) -> Option<UpNextItem> {
+    let content = entry.get("content").unwrap_or(entry);
+    let identifier = content.get("id").and_then(OpackValue::as_str)?.to_string();
+    let title = content
+        .get("title")
+        .and_then(OpackValue::as_str)
+        .unwrap_or(&identifier)
+        .to_string();
+    let kind = content
+        .get("type")
+        .and_then(OpackValue::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let genre = content
+        .get("genres")
+        .and_then(OpackValue::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|g| g.get("name"))
+        .and_then(OpackValue::as_str)
+        .map(str::to_string);
+    let rating_description = content
+        .get("rating")
+        .and_then(|r| r.get("displayName"))
+        .and_then(OpackValue::as_str)
+        .map(str::to_string);
+    let is_apple_original = entry
+        .get("isAppleOriginal")
+        .or_else(|| content.get("isAppleOriginal"))
+        .and_then(|v| v.as_bool().or_else(|| v.as_u64().map(|n| n != 0)))
+        .unwrap_or(false);
+
+    Some(UpNextItem {
+        identifier,
+        title,
+        show_title: content
+            .get("showTitle")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        kind,
+        genre,
+        season_number: content.get("seasonNumber").and_then(OpackValue::as_u64),
+        episode_number: content.get("episodeNumber").and_then(OpackValue::as_u64),
+        duration: content.get("duration").and_then(OpackValue::as_f64),
+        rating_description,
+        description: content
+            .get("description")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        reason: entry
+            .get("localizedContext")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        service: entry
+            .get("serviceName")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        is_apple_original,
+        image_url_template: extract_image_template_from_opack(content),
+        product_url: content
+            .get("url")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        show_url: content
+            .get("showUrl")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        show_identifier: content
+            .get("showId")
+            .and_then(OpackValue::as_str)
+            .map(str::to_string),
+        timestamp: entry.get("timestamp").and_then(OpackValue::as_f64),
+    })
+}
+
+fn parse_up_next_page(content: Option<&OpackValue>) -> UpNextPage {
+    let Some(c) = content else {
+        return UpNextPage::default();
+    };
+    let pagination_token = c
+        .get("PaginationTokenKey")
+        .and_then(OpackValue::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut items = Vec::new();
+    if let Some(raw_items) = c.get("UpNextInfosKey").and_then(OpackValue::as_array) {
+        for entry in raw_items {
+            if let Some(item) = parse_up_next_item_opack(entry) {
+                items.push(item);
+            }
+        }
+    } else if let Some(raw_bytes) = c.get("UpNextInfosKey").and_then(OpackValue::as_bytes)
+        && let Ok(archive) = rti::KeyedArchive::from_bytes(raw_bytes)
+        && let Some(root) = archive.top("root")
+    {
+        // Support NSKeyedArchiver-encoded NSArray<TVRCUpNextInfo> if tvOS encodes it as binary plist.
+        let archived_objs = root
+            .as_dictionary()
+            .and_then(|d| d.get("NS.objects"))
+            .and_then(|v| archive.resolve(v))
+            .and_then(plist::Value::as_array);
+        if let Some(arr) = archived_objs {
+            for entry in arr {
+                let Some(up_next) = archive.resolve(entry) else {
+                    continue;
+                };
+                let media = archive.get(up_next, "mediaInfo").unwrap_or(up_next);
+                let Some(identifier) = archive
+                    .get(media, "identifier")
+                    .and_then(|v| archive.as_string(v))
+                else {
+                    continue;
+                };
+                let title = archive
+                    .get(media, "title")
+                    .and_then(|v| archive.as_string(v))
+                    .unwrap_or_else(|| identifier.clone());
+                let kind_code = archive
+                    .get(media, "kind")
+                    .and_then(|v| archive.as_u64(v))
+                    .unwrap_or(0);
+                let kind = match kind_code {
+                    1 => "Episode",
+                    2 => "Movie",
+                    3 => "Show",
+                    4 => "SportingEvent",
+                    _ => "",
+                }
+                .to_string();
+                items.push(UpNextItem {
+                    identifier,
+                    title,
+                    show_title: archive
+                        .get(media, "showTitle")
+                        .and_then(|v| archive.as_string(v)),
+                    kind,
+                    genre: archive
+                        .get(media, "genre")
+                        .and_then(|v| archive.as_string(v)),
+                    season_number: archive
+                        .get(media, "seasonNumber")
+                        .and_then(|v| archive.as_u64(v)),
+                    episode_number: archive
+                        .get(media, "episodeNumber")
+                        .and_then(|v| archive.as_u64(v)),
+                    duration: archive
+                        .get(media, "duration")
+                        .and_then(|v| archive.as_f64(v)),
+                    rating_description: archive
+                        .get(media, "ratingDescription")
+                        .and_then(|v| archive.as_string(v)),
+                    description: archive
+                        .get(media, "extendedDescription")
+                        .and_then(|v| archive.as_string(v)),
+                    reason: archive
+                        .get(up_next, "reason")
+                        .and_then(|v| archive.as_string(v)),
+                    service: archive
+                        .get(up_next, "service")
+                        .and_then(|v| archive.as_string(v)),
+                    is_apple_original: archive
+                        .get(up_next, "isAppleOriginal")
+                        .or_else(|| archive.get(media, "isAppleOriginal"))
+                        .and_then(|v| archive.as_bool(v))
+                        .unwrap_or(false),
+                    image_url_template: archive
+                        .get(media, "imageURLTemplate")
+                        .and_then(|v| archive.as_string(v)),
+                    product_url: archive
+                        .get(media, "productURL")
+                        .and_then(|v| archive.as_string(v)),
+                    show_url: archive
+                        .get(media, "showURL")
+                        .and_then(|v| archive.as_string(v)),
+                    show_identifier: archive
+                        .get(media, "showIdentifier")
+                        .and_then(|v| archive.as_string(v)),
+                    timestamp: archive
+                        .get(up_next, "timestamp")
+                        .and_then(|v| archive.as_f64(v)),
+                });
+            }
+        }
+    }
+
+    UpNextPage {
+        items,
+        pagination_token,
+    }
+}
+
+/// Decode a `TVRCNowPlayingInfo` `NSKeyedArchiver` binary plist payload from
+/// Companion `NowPlayingInfo` / `FetchCurrentNowPlayingInfoEvent`.
+pub fn decode_companion_now_playing(bytes: &[u8]) -> Result<CompanionNowPlaying> {
+    let archive = rti::KeyedArchive::from_bytes(bytes)?;
+    let root = archive
+        .top("root")
+        .ok_or_else(|| anyhow::anyhow!("TVRCNowPlayingInfo archive missing `$top.root`"))?;
+
+    let metadata = archive.get(root, "metadata");
+    Ok(CompanionNowPlaying {
+        identifier: archive
+            .get(root, "identifier")
+            .and_then(|v| archive.as_string(v)),
+        playback_rate: archive
+            .get(root, "playbackRate")
+            .and_then(|v| archive.as_f64(v)),
+        playback_state: archive
+            .get(root, "playbackState")
+            .and_then(|v| archive.as_i64(v)),
+        player_identifier: archive
+            .get(root, "playerIdentifier")
+            .and_then(|v| archive.as_string(v)),
+        captions_enabled: archive
+            .get(root, "captionsEnabled")
+            .and_then(|v| archive.as_bool(v)),
+        has_valid_caption_options: archive
+            .get(root, "hasValidCaptionOptions")
+            .and_then(|v| archive.as_bool(v)),
+        image_data: archive
+            .get(root, "imageData")
+            .and_then(|v| archive.as_bytes(v))
+            .filter(|b| !b.is_empty()),
+        image_data_is_placeholder: archive
+            .get(root, "imageDataIsPlaceholder")
+            .and_then(|v| archive.as_bool(v))
+            .unwrap_or(false),
+        title: metadata
+            .and_then(|m| archive.get(m, "title"))
+            .and_then(|v| archive.as_string(v)),
+        episode_title: metadata
+            .and_then(|m| archive.get(m, "episodeTitle"))
+            .and_then(|v| archive.as_string(v)),
+        genre: metadata
+            .and_then(|m| archive.get(m, "genre"))
+            .and_then(|v| archive.as_string(v)),
+        duration: metadata
+            .and_then(|m| archive.get(m, "duration"))
+            .and_then(|v| archive.as_f64(v)),
+        season_number: metadata
+            .and_then(|m| archive.get(m, "seasonNumber"))
+            .and_then(|v| archive.as_u64(v)),
+        episode_number: metadata
+            .and_then(|m| archive.get(m, "episodeNumber"))
+            .and_then(|v| archive.as_u64(v)),
+        rating_description: metadata
+            .and_then(|m| archive.get(m, "ratingDescription"))
+            .and_then(|v| archive.as_string(v)),
+        extended_description: metadata
+            .and_then(|m| archive.get(m, "extendedDescription"))
+            .and_then(|v| archive.as_string(v)),
+        bundle_id: metadata
+            .and_then(|m| archive.get(m, "bundleID"))
+            .and_then(|v| archive.as_string(v)),
+        canonical_id: metadata
+            .and_then(|m| archive.get(m, "canonicalID"))
+            .and_then(|v| archive.as_string(v)),
+        is_apple_original: metadata
+            .and_then(|m| archive.get(m, "isAppleOriginal"))
+            .and_then(|v| archive.as_bool(v))
+            .unwrap_or(false),
+        image_url_template: metadata
+            .and_then(|m| archive.get(m, "imageURLTemplate"))
+            .and_then(|v| archive.as_string(v)),
+    })
+}
+
+/// Decode a `TVRCSiriRemoteInfo` `NSKeyedArchiver` binary plist payload from
+/// Companion `FetchSiriRemoteInfo` / `PushSiriRemoteInfo`.
+pub fn decode_siri_remote_info(bytes: &[u8]) -> Result<SiriRemoteInfo> {
+    let archive = rti::KeyedArchive::from_bytes(bytes)?;
+    let root = archive
+        .top("root")
+        .ok_or_else(|| anyhow::anyhow!("TVRCSiriRemoteInfo archive missing `$top.root`"))?;
+
+    Ok(SiriRemoteInfo {
+        name: archive.get(root, "name").and_then(|v| archive.as_string(v)),
+        tv_name: archive
+            .get(root, "tvName")
+            .and_then(|v| archive.as_string(v)),
+        tv_model: archive
+            .get(root, "tvModel")
+            .and_then(|v| archive.as_string(v)),
+        identifier: archive
+            .get(root, "identifier")
+            .and_then(|v| archive.as_string(v)),
+        serial_number: archive
+            .get(root, "serialNumber")
+            .and_then(|v| archive.as_string(v)),
+        firmware_version: archive
+            .get(root, "firmwareVersion")
+            .and_then(|v| archive.as_string(v)),
+        supports_find_my: archive
+            .get(root, "supportsFindMy")
+            .and_then(|v| archive.as_bool(v))
+            .unwrap_or(false),
+        connected: archive
+            .get(root, "connected")
+            .and_then(|v| archive.as_bool(v))
+            .unwrap_or(false),
+        bt_address: archive
+            .get(root, "btAddressData")
+            .and_then(|v| archive.as_bytes(v))
+            .filter(|b| !b.is_empty()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build_test_keyed_archive(objects: Vec<plist::Value>) -> Vec<u8> {
+        let mut top = plist::Dictionary::new();
+        top.insert("root".into(), plist::Value::Uid(plist::Uid::new(1)));
+        let mut root = plist::Dictionary::new();
+        root.insert(
+            "$archiver".into(),
+            plist::Value::String("NSKeyedArchiver".into()),
+        );
+        root.insert("$version".into(), plist::Value::Integer(100000.into()));
+        root.insert("$top".into(), plist::Value::Dictionary(top));
+        root.insert("$objects".into(), plist::Value::Array(objects));
+        let mut out = Vec::new();
+        plist::to_writer_binary(&mut out, &plist::Value::Dictionary(root)).unwrap();
+        out
+    }
 
     #[test]
     fn media_control_flags_bitops() {
@@ -1498,5 +2417,153 @@ mod tests {
 
         assert!(siri_audio_content(vec![1, 2], f32::NAN, &[2]).is_err());
         assert!(siri_audio_content(vec![1, 2], 0.5, &[3]).is_err());
+    }
+
+    #[test]
+    fn parse_app_list_handles_rich_metadata_and_legacy_maps() {
+        let rich = OpackValue::dict([
+            (
+                "com.netflix.Netflix",
+                OpackValue::dict([
+                    ("LocalizedAppName", OpackValue::from("Netflix")),
+                    ("ImageKey", OpackValue::Bytes(vec![0x89, 0x50, 0x4E, 0x47])),
+                    ("ApplicationTypeKey", OpackValue::from(1u64)),
+                    ("ApplicationGenreKey", OpackValue::from(6016u64)),
+                ]),
+            ),
+            ("com.apple.TVSettings", OpackValue::from("Settings")),
+        ]);
+        let apps = parse_app_list(Some(&rich));
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].bundle_id, "com.netflix.Netflix");
+        assert_eq!(apps[0].name, "Netflix");
+        assert_eq!(
+            apps[0].icon_data.as_deref(),
+            Some(&[0x89, 0x50, 0x4E, 0x47][..])
+        );
+        assert_eq!(apps[0].app_type, Some(1));
+        assert_eq!(apps[0].app_genre, Some(6016));
+        assert_eq!(apps[1].bundle_id, "com.apple.TVSettings");
+        assert_eq!(apps[1].name, "Settings");
+        assert!(apps[1].icon_data.is_none());
+    }
+
+    #[test]
+    fn decode_companion_now_playing_and_siri_remote_info() {
+        let mut meta = plist::Dictionary::new();
+        meta.insert("title".into(), plist::Value::Uid(plist::Uid::new(3)));
+        meta.insert("episodeTitle".into(), plist::Value::Uid(plist::Uid::new(4)));
+        meta.insert("duration".into(), plist::Value::Real(3600.0));
+        meta.insert("seasonNumber".into(), plist::Value::Integer(2.into()));
+        meta.insert("episodeNumber".into(), plist::Value::Integer(5.into()));
+        meta.insert("isAppleOriginal".into(), plist::Value::Boolean(true));
+
+        let mut np_root = plist::Dictionary::new();
+        np_root.insert("playbackRate".into(), plist::Value::Real(1.0));
+        np_root.insert("playbackState".into(), plist::Value::Integer(1.into()));
+        np_root.insert("captionsEnabled".into(), plist::Value::Boolean(true));
+        np_root.insert("hasValidCaptionOptions".into(), plist::Value::Boolean(true));
+        np_root.insert("metadata".into(), plist::Value::Uid(plist::Uid::new(2)));
+
+        let np_bytes = build_test_keyed_archive(vec![
+            plist::Value::String("$null".into()),
+            plist::Value::Dictionary(np_root),
+            plist::Value::Dictionary(meta),
+            plist::Value::String("Severance".into()),
+            plist::Value::String("Trojan's Horse".into()),
+        ]);
+        let np = decode_companion_now_playing(&np_bytes).unwrap();
+        assert_eq!(np.title.as_deref(), Some("Severance"));
+        assert_eq!(np.episode_title.as_deref(), Some("Trojan's Horse"));
+        assert_eq!(np.captions_enabled, Some(true));
+        assert_eq!(np.has_valid_caption_options, Some(true));
+        assert_eq!(np.season_number, Some(2));
+        assert_eq!(np.episode_number, Some(5));
+        assert!(np.is_apple_original);
+
+        let mut remote_root = plist::Dictionary::new();
+        remote_root.insert("name".into(), plist::Value::Uid(plist::Uid::new(2)));
+        remote_root.insert(
+            "firmwareVersion".into(),
+            plist::Value::Uid(plist::Uid::new(3)),
+        );
+        remote_root.insert("supportsFindMy".into(), plist::Value::Boolean(true));
+        remote_root.insert("connected".into(), plist::Value::Boolean(true));
+        let remote_bytes = build_test_keyed_archive(vec![
+            plist::Value::String("$null".into()),
+            plist::Value::Dictionary(remote_root),
+            plist::Value::String("Siri Remote".into()),
+            plist::Value::String("0x0084".into()),
+        ]);
+        let info = decode_siri_remote_info(&remote_bytes).unwrap();
+        assert_eq!(info.name.as_deref(), Some("Siri Remote"));
+        assert_eq!(info.firmware_version.as_deref(), Some("0x0084"));
+        assert!(info.supports_find_my);
+        assert!(info.connected);
+    }
+
+    #[test]
+    fn toggle_payloads_and_up_next_parsing() {
+        assert_eq!(
+            reduce_loud_sounds_content(true)
+                .get("ReduceLoundSoundsEnabled")
+                .and_then(OpackValue::as_str),
+            Some("YES")
+        );
+        assert_eq!(
+            system_appearance_content(false)
+                .get("SystemAppearanceLight")
+                .and_then(OpackValue::as_str),
+            Some("NO")
+        );
+        assert!(play_media_content(None, None, None).is_err());
+        assert_eq!(
+            play_media_content(Some("umc.cmc.123"), Some(2), None)
+                .unwrap()
+                .get("KindKey")
+                .and_then(OpackValue::as_u64),
+            Some(2)
+        );
+
+        let page_raw = OpackValue::dict([
+            ("PaginationTokenKey", OpackValue::from("next-page-2")),
+            (
+                "UpNextInfosKey",
+                OpackValue::Array(vec![OpackValue::dict([
+                    ("localizedContext", OpackValue::from("Continue Watching")),
+                    (
+                        "content",
+                        OpackValue::dict([
+                            ("id", OpackValue::from("umc.cmc.42")),
+                            ("title", OpackValue::from("Pilot")),
+                            ("showTitle", OpackValue::from("Silo")),
+                            ("type", OpackValue::from("Episode")),
+                            ("seasonNumber", OpackValue::from(1u64)),
+                            ("episodeNumber", OpackValue::from(1u64)),
+                            (
+                                "images",
+                                OpackValue::dict([(
+                                    "coverArt16X9",
+                                    OpackValue::dict([(
+                                        "url",
+                                        OpackValue::from("https://example.com/{w}x{h}.{f}"),
+                                    )]),
+                                )]),
+                            ),
+                        ]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let page = parse_up_next_page(Some(&page_raw));
+        assert_eq!(page.pagination_token.as_deref(), Some("next-page-2"));
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].identifier, "umc.cmc.42");
+        assert_eq!(page.items[0].show_title.as_deref(), Some("Silo"));
+        assert_eq!(page.items[0].play_kind_code(), 1);
+        assert_eq!(
+            page.items[0].image_url_template.as_deref(),
+            Some("https://example.com/{w}x{h}.{f}")
+        );
     }
 }

@@ -28,8 +28,9 @@ pub mod rti;
 
 pub use airplay::{AirPlayMrpClient, AirPlayPairing};
 pub use companion::{
-    AppInfo, CompanionClient, CompanionEvent, CompanionPairing, MediaControlCommand,
-    MediaControlFlags, PowerState, RemoteButton, TouchAction, UserAccount,
+    AppInfo, CaptionSetting, CompanionClient, CompanionEvent, CompanionNowPlaying,
+    CompanionPairing, MediaControlCommand, MediaControlFlags, PowerState, RemoteButton,
+    SiriRemoteInfo, SupportedActions, TouchAction, UpNextItem, UpNextPage, UserAccount,
 };
 pub use discovery::{DiscoveredAtv, discover, resolve_companion_port};
 pub use hap::HapCredentials;
