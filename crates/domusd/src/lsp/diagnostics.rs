@@ -53,10 +53,8 @@ fn diagnose_starlark(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDi
     // `None`, `True`, `False`, `len`, etc. and all DSL helpers stay in sync.
     const ENTRYPOINT_PARAMS: &[&str] = &[
         "Unused argument `world`",
-        "Unused argument `clock`",
+        "Unused argument `ctx`",
         "Unused argument `event`",
-        "Unused argument `action`",
-        "Unused argument `args`",
     ];
     for lint in ast.lint(Some(&KNOWN_STARLARK_GLOBALS)) {
         if ENTRYPOINT_PARAMS.contains(&lint.problem.as_str()) {
@@ -81,16 +79,12 @@ fn diagnose_starlark(rel_path: &str, text: &str, cfg: &DomusConfig) -> Vec<LspDi
                 message: "Dashboard files must define `def dashboard(world):`".to_string(),
             });
         }
-    } else if !text.contains("def schedule(")
-        && !text.contains("def reconcile(")
-        && !text.contains("def on_event(")
-        && !text.contains("def on_action(")
-    {
+    } else if !text.contains("automation(") {
         diags.push(LspDiagnostic {
             range: first_line_range(text),
             severity: 2,
             source: "domusd-starlark",
-            message: "Automation should define `def schedule(clock, inputs):`, `def reconcile(world, clock):`, `def on_event(event, world, clock):`, or `def on_action(action, args, world, clock):`".to_string(),
+            message: "Automation must register itself with `automation(reads=[...], writes=[...], on=[...], clock=..., run=...)`".to_string(),
         });
     }
 
@@ -134,13 +128,22 @@ fn char_col_to_utf16(line: &str, char_col: usize) -> u32 {
 
 fn check_starlark_dsl_refs(text: &str, cfg: &DomusConfig, diags: &mut Vec<LspDiagnostic>) {
     const ENTITY_CALLS: &[&str] = &[
+        "button(",
+        "lease_expired(",
         "intent(",
         "trigger(",
         "acquire_lease(",
         "release_lease(",
         "has_lease(",
         "is_on(",
+        "number(",
+        "select(",
+        "brightness(",
+        "color_temp(",
+        "contact_open(",
         "media_state(",
+        "entity_state(",
+        "entity(",
         "toggle(",
         "dimmer(",
         "metric_card(",
@@ -159,14 +162,20 @@ fn check_starlark_dsl_refs(text: &str, cfg: &DomusConfig, diags: &mut Vec<LspDia
                     || !code.as_bytes()[abs - 1].is_ascii_alphanumeric()
                         && code.as_bytes()[abs - 1] != b'_'
                 {
-                    // Skip first arg for `is_on(world, ...)`, `has_lease(world, ...)`,
-                    // `media_state(world, ...)`, and `trigger_button("Label", "entity", ...)`.
                     let arg_slice = &code[after..];
-                    let target_slice = if *call == "is_on("
-                        || *call == "has_lease("
-                        || *call == "media_state("
-                        || *call == "trigger_button("
-                    {
+                    let target_slice = if matches!(
+                        *call,
+                        "is_on("
+                            | "number("
+                            | "select("
+                            | "brightness("
+                            | "color_temp("
+                            | "contact_open("
+                            | "has_lease("
+                            | "media_state("
+                            | "entity_state("
+                            | "trigger_button("
+                    ) {
                         arg_slice
                             .find(',')
                             .map(|c| (after + c + 1, &arg_slice[c + 1..]))

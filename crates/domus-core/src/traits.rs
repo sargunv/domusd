@@ -20,6 +20,8 @@ pub enum TraitKind {
     Sensor,
     BinarySensor,
     TriggerOnly,
+    Number,
+    Select,
 }
 
 impl TraitKind {
@@ -38,6 +40,8 @@ impl TraitKind {
             Self::Sensor => "sensor",
             Self::BinarySensor => "binary_sensor",
             Self::TriggerOnly => "trigger_only",
+            Self::Number => "number",
+            Self::Select => "select",
         }
     }
 }
@@ -119,6 +123,12 @@ pub enum TraitValue {
     },
     TriggerOnly {
         action: Option<String>,
+    },
+    Number {
+        value: f64,
+    },
+    Select {
+        value: String,
     },
 }
 
@@ -282,6 +292,12 @@ impl<'de> Deserialize<'de> for TraitValue {
             "trigger_only" => Ok(Self::TriggerOnly {
                 action: opt_str("action"),
             }),
+            "number" => Ok(Self::Number {
+                value: req_f64("value")?,
+            }),
+            "select" => Ok(Self::Select {
+                value: req_str("value")?,
+            }),
             other => Err(D::Error::custom(format!("unknown trait kind '{other}'"))),
         }
     }
@@ -303,6 +319,8 @@ impl TraitValue {
             Self::Sensor { .. } => TraitKind::Sensor,
             Self::BinarySensor { .. } => TraitKind::BinarySensor,
             Self::TriggerOnly { .. } => TraitKind::TriggerOnly,
+            Self::Number { .. } => TraitKind::Number,
+            Self::Select { .. } => TraitKind::Select,
         }
     }
 
@@ -322,6 +340,7 @@ impl TraitValue {
             Self::EnergyMeter { power_w, .. } => power_w.map(|v| ("power_w", v)),
             Self::Sensor { value, .. } => Some(("value", *value)),
             Self::BinarySensor { active } => Some(("active", if *active { 1.0 } else { 0.0 })),
+            Self::Number { value } => Some(("value", *value)),
             _ => None,
         }
     }

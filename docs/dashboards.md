@@ -30,12 +30,10 @@ Each `.star` file under `dashboards/` defines one Home dashboard page via a pure
   temperature, and target temperature.
 - `status_badge(label, entity_id)` — Read-only status row (doors, windows,
   sensors).
-- `input_slider(key, label=None)` — Mutable numeric slider backed by
-  `[inputs.<key>]` in `domusd.toml` (with reset-to-default when overridden).
-- `input_toggle(key, label=None)` — Mutable boolean toggle backed by
-  `[inputs.<key>]`.
-- `input_select(key, label=None)` — Mutable option selector backed by
-  `[inputs.<key>]` with `options`.
+- `entity(entity_id, label=None)` — Generic entity control row; renders the
+  appropriate control for any entity, including virtual `number` sliders,
+  `select` pickers, and `switchable` toggles (plus live schedule forecasts when
+  read by a scheduled automation).
 
 ## Example
 

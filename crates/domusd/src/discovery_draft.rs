@@ -160,6 +160,8 @@ fn trait_kind_key(kind: TraitKind) -> &'static str {
         TraitKind::Sensor => "sensor",
         TraitKind::BinarySensor => "binary_sensor",
         TraitKind::TriggerOnly => "trigger_only",
+        TraitKind::Number => "number",
+        TraitKind::Select => "select",
     }
 }
 

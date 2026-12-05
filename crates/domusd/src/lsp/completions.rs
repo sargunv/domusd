@@ -55,28 +55,22 @@ pub(super) fn compute_completions(
             }));
         } else {
             items.push(json!({
-                "label": "def schedule(clock, inputs):",
+                "label": "automation(...) — state/schedule",
                 "kind": 15,
-                "detail": "Deterministic time/solar schedule entrypoint (exact timer + UI forecast)",
-                "insertText": "def schedule(clock, inputs):\n    return [\n        \n    ]\n"
+                "detail": "State-driven or deterministic schedule automation",
+                "insertText": "def run(ctx):\n    return [\n        \n    ]\n\nautomation(\n    reads = [],\n    writes = [],\n    clock = True,\n    run = run,\n)\n"
             }));
             items.push(json!({
-                "label": "def reconcile(world, clock):",
+                "label": "automation(...) — button/event",
                 "kind": 15,
-                "detail": "Periodic automation reconcile entrypoint",
-                "insertText": "def reconcile(world, clock):\n    return [\n        \n    ]\n"
+                "detail": "Event-driven automation triggered by button() or lease_expired()",
+                "insertText": "def run(event, ctx):\n    return []\n\nautomation(\n    on = [button(\"\")],\n    reads = [],\n    writes = [],\n    run = run,\n)\n"
             }));
             items.push(json!({
-                "label": "def on_event(event, world, clock):",
+                "label": "automation(...) — action",
                 "kind": 15,
-                "detail": "Event-driven automation entrypoint",
-                "insertText": "def on_event(event, world, clock):\n    return []\n"
-            }));
-            items.push(json!({
-                "label": "def on_action(action, args, world, clock):",
-                "kind": 15,
-                "detail": "User-invocable Starlark action entrypoint",
-                "insertText": "def on_action(action, args, world, clock):\n    return None\n"
+                "detail": "User-invocable Starlark action automation",
+                "insertText": "def run(event, ctx):\n    return []\n\nautomation(\n    on = [action(\"\")],\n    reads = [],\n    writes = [],\n    run = run,\n)\n"
             }));
         }
         return items;
@@ -108,27 +102,6 @@ fn starlark_string_completions(
                     "kind": 10, // Property
                     "detail": "clock field",
                     "documentation": { "kind": "markdown", "value": doc }
-                })
-            })
-            .collect();
-    }
-    // `input(world, "...` or `input_slider("...` / `input_toggle("...` / `input_select("...`
-    if ["input(", "input_slider(", "input_toggle(", "input_select("]
-        .iter()
-        .any(|fn_pat| {
-            prefix
-                .rfind(fn_pat)
-                .is_some_and(|p| !prefix[p..].contains(')'))
-        })
-    {
-        return cfg
-            .inputs
-            .iter()
-            .map(|(k, spec)| {
-                json!({
-                    "label": k,
-                    "kind": 12, // Value
-                    "detail": format!("default = {}", spec.default),
                 })
             })
             .collect();
@@ -329,10 +302,6 @@ fn toml_completions(
                 (
                     "media_presets",
                     "Friendly `content_id` -> audio stream URI mappings",
-                ),
-                (
-                    "inputs.",
-                    "Mutable automation input `[inputs.<key>]` with explicit `default`",
                 ),
             ]
         } else {

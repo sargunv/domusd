@@ -1,12 +1,21 @@
+import { RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { EntityView } from "../lib/api";
-import { inFlight, powerState, powerToggleState } from "../lib/devices";
+import {
+  formatControlNumber,
+  hasAutomationIntent,
+  inFlight,
+  powerState,
+  powerToggleState,
+} from "../lib/devices";
 import { useAcquireLease } from "../lib/mutations";
 import { num, observed as observedTrait, str, strings } from "../lib/traits";
 import { cx } from "../ui/cx";
+import { Select } from "../ui/select";
 import { Slider } from "../ui/slider";
 import { Toggle } from "../ui/toggle";
+import { Tip } from "../ui/tooltip";
 
 export type OverrideOptions = {
   ttlSeconds?: number | null;
@@ -62,7 +71,7 @@ export function PowerToggle({
             reason:
               options?.reason ??
               `Turned ${on ? "on" : "off"} from the web console`,
-            ttlSeconds: options?.ttlSeconds,
+            ttlSeconds: controlTtl(entity, options),
             quiet: true,
           },
           {
@@ -340,5 +349,187 @@ export function VolumeSlider({
         {Math.round(level.value)}%
       </span>
     </div>
+  );
+}
+
+function controlTtl(
+  entity: EntityView,
+  options?: OverrideOptions,
+): number | null | undefined {
+  if (options?.ttlSeconds !== undefined) {
+    return options.ttlSeconds;
+  }
+  if (entity.is_virtual && !hasAutomationIntent(entity)) {
+    return 5;
+  }
+  return undefined;
+}
+
+/** Slider control for an entity's `number` trait (e.g. a virtual numeric setting). */
+export function NumberSlider({
+  entity,
+  label,
+  options,
+  showValue = true,
+  showReset = false,
+  onDraftChange,
+}: {
+  entity: EntityView;
+  label?: string;
+  options?: OverrideOptions;
+  showValue?: boolean;
+  showReset?: boolean;
+  onDraftChange?: (value: number | null) => void;
+}) {
+  const acquire = useAcquireLease();
+  const meta = entity.trait_meta?.number;
+  const reported = num(observedTrait(entity, "number")?.value, "value");
+  const commanded = num(inFlight(entity, "number")?.desired, "value");
+  const defaultVal = typeof meta?.default === "number" ? meta.default : null;
+  const min = meta?.min ?? 0;
+  const max = meta?.max ?? 100;
+  const step = meta?.step ?? 1;
+  const level = useLevel(reported, commanded, defaultVal ?? min);
+  const name = label ?? entity.name;
+  const onDraftRef = useRef(onDraftChange);
+  useEffect(() => {
+    onDraftRef.current = onDraftChange;
+  });
+  useEffect(() => () => onDraftRef.current?.(null), []);
+
+  const commit = (next: number, reason?: string) => {
+    acquire.mutate(
+      {
+        entityId: entity.id,
+        label: name,
+        desired: { kind: "number", value: next },
+        reason: reason ?? options?.reason ?? "Changed from the web console",
+        ttlSeconds: controlTtl(entity, options),
+        quiet: true,
+      },
+      {
+        onSettled: () => {
+          level.clear();
+          onDraftChange?.(null);
+        },
+      },
+    );
+  };
+
+  const canReset =
+    showReset &&
+    defaultVal !== null &&
+    reported !== null &&
+    Math.abs(reported - defaultVal) > 1e-6;
+
+  return (
+    <div className="flex w-full items-center gap-2">
+      <Slider
+        label={name}
+        value={level.value}
+        min={min}
+        max={max}
+        step={step}
+        tone="focus"
+        disabled={acquire.isPending}
+        onChange={(next) => {
+          level.setDraft(next);
+          onDraftChange?.(next);
+        }}
+        onCancel={() => {
+          level.clear();
+          onDraftChange?.(null);
+        }}
+        onCommit={(next) => commit(next)}
+      />
+      {showValue && (
+        <span className="shrink-0 font-mono text-[12.5px] text-ink-2 tabular-nums">
+          {formatControlNumber(level.value, meta?.unit)}
+        </span>
+      )}
+      {canReset && (
+        <Tip
+          content={`Reset to default (${formatControlNumber(defaultVal, meta?.unit)})`}
+        >
+          <button
+            type="button"
+            aria-label={`Reset ${name} to default`}
+            disabled={acquire.isPending}
+            onClick={() => commit(defaultVal, "Reset to default")}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-ink disabled:opacity-50"
+          >
+            <RotateCcw className="size-3.5" strokeWidth={1.75} />
+          </button>
+        </Tip>
+      )}
+    </div>
+  );
+}
+
+/** Dropdown control for an entity's `select` trait. */
+export function SelectControl({
+  entity,
+  label,
+  options,
+  showReset = false,
+}: {
+  entity: EntityView;
+  label?: string;
+  options?: OverrideOptions;
+  showReset?: boolean;
+}) {
+  const acquire = useAcquireLease();
+  const meta = entity.trait_meta?.select;
+  const reported = str(observedTrait(entity, "select")?.value, "value");
+  const commanded = str(inFlight(entity, "select")?.desired, "value");
+  const defaultVal = typeof meta?.default === "string" ? meta.default : null;
+  const current = commanded ?? reported ?? defaultVal ?? "";
+  const name = label ?? entity.name;
+  const choices = (meta?.options ?? []).map((opt) => ({
+    value: opt,
+    label: opt,
+  }));
+
+  const commit = (next: string, reason?: string) => {
+    acquire.mutate({
+      entityId: entity.id,
+      label: name,
+      desired: { kind: "select", value: next },
+      reason: reason ?? options?.reason ?? "Changed from the web console",
+      ttlSeconds: controlTtl(entity, options),
+      quiet: true,
+    });
+  };
+
+  const canReset =
+    showReset &&
+    defaultVal !== null &&
+    reported !== null &&
+    reported !== defaultVal;
+
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {canReset && (
+        <Tip content={`Reset to default (${defaultVal})`}>
+          <button
+            type="button"
+            aria-label={`Reset ${name} to default`}
+            disabled={acquire.isPending}
+            onClick={() => commit(defaultVal, "Reset to default")}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-ink disabled:opacity-50"
+          >
+            <RotateCcw className="size-3.5" strokeWidth={1.75} />
+          </button>
+        </Tip>
+      )}
+      <Select
+        label={name}
+        showLabel={false}
+        value={current}
+        options={choices}
+        disabled={acquire.isPending}
+        onValueChange={(next) => commit(next)}
+      />
+    </span>
   );
 }

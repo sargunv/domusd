@@ -86,13 +86,6 @@ function describeEvent(
         tone: "ok",
         category: "command",
       };
-    case "input_changed":
-      return {
-        title: "Input changed",
-        detail: `${str(payload, "key") ?? "input"} = ${JSON.stringify(payload.value)} (${str(payload, "updated_by") ?? "user"})`,
-        tone: "ok",
-        category: "automation",
-      };
     case "automation_toggled":
       return {
         title: bool(payload, "enabled")

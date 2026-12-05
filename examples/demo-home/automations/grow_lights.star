@@ -1,20 +1,24 @@
 # Deterministic solar-noon centered grow light schedule.
-def schedule(clock, inputs):
-    hours = inputs.get("grow_light_daily_hours", 5.0)
+GROW_LIGHTS = (
+    "living_room.grow_light_shelf_2",
+    "living_room.grow_light_shelf_3",
+)
+
+
+def run(ctx):
+    hours = number(ctx, "living_room.grow_light_daily_hours")
     half = duration(hours=hours / 2.0)
-    noon = clock["solar_noon"]
-    should_be_on = (noon - half) <= clock["now"] and clock["now"] <= (
-        noon + half
-    )
+    noon = ctx["clock"]["solar_noon"]
+    now = ctx["clock"]["now"]
+    on = hours > 0 and now >= (noon - half) and now < (noon + half)
     return [
-        intent(
-            "living_room.grow_light_shelf_2",
-            power=should_be_on,
-            reason="solar noon window",
-        ),
-        intent(
-            "living_room.grow_light_shelf_3",
-            power=should_be_on,
-            reason="solar noon window",
-        ),
+        intent(eid, power=on, reason="solar noon window") for eid in GROW_LIGHTS
     ]
+
+
+automation(
+    reads=["living_room.grow_light_daily_hours"],
+    writes=GROW_LIGHTS,
+    clock=True,
+    run=run,
+)

@@ -1,16 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import {
-  ArrowRight,
-  Clock,
-  Lightbulb,
-  RotateCcw,
-  SlidersHorizontal,
-  Sparkles,
-  Unplug,
-} from "lucide-react";
+import { ArrowRight, Lightbulb, Sparkles, Unplug } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { PowerToggle } from "../components/controls";
 import { DeviceLink } from "../components/device-link";
@@ -35,27 +27,14 @@ import {
 import {
   useActivateScene,
   useInvokeAction,
-  useResetInput,
-  useSetInput,
   useTriggerEntity,
 } from "../lib/mutations";
-import {
-  dashboardsQuery,
-  driversQuery,
-  entitiesQuery,
-  inputsQuery,
-} from "../lib/queries";
-import { formatScheduleSummary } from "../lib/schedule";
-import { useNow } from "../lib/time";
+import { dashboardsQuery, driversQuery, entitiesQuery } from "../lib/queries";
 import { buttonStyles } from "../ui/button";
 import { cx } from "../ui/cx";
 import { Dot } from "../ui/dot";
-import { Select } from "../ui/select";
-import { Slider } from "../ui/slider";
 import { Empty, ErrorState } from "../ui/state";
 import { TabBar, TabBarItem } from "../ui/tabs";
-import { Toggle } from "../ui/toggle";
-import { Tip } from "../ui/tooltip";
 
 function ScenePill({ scene }: { scene: Scene }) {
   const activate = useActivateScene();
@@ -249,210 +228,6 @@ function TriggerTile({
   );
 }
 
-function formatInputValue(value: number, unit?: string | null): string {
-  const num = Number.isInteger(value)
-    ? String(value)
-    : Number(value.toFixed(2)).toString();
-  return unit ? `${num} ${unit}` : num;
-}
-
-function InputScheduleReadout({
-  summary,
-  automation,
-}: {
-  summary: string;
-  automation?: string;
-}) {
-  const inner = (
-    <>
-      <Clock className="size-3 shrink-0" strokeWidth={1.75} />
-      <span className="truncate">{summary}</span>
-    </>
-  );
-  if (automation !== undefined) {
-    return (
-      <Link
-        to="/automations"
-        search={{ automation }}
-        className="inline-flex min-w-0 items-center gap-1 text-[12px] text-ink-3 tabular-nums hover:text-ink"
-      >
-        {inner}
-      </Link>
-    );
-  }
-  return (
-    <span className="inline-flex min-w-0 items-center gap-1 text-[12px] text-ink-3 tabular-nums">
-      {inner}
-    </span>
-  );
-}
-
-function InputRow({
-  row,
-  unit,
-}: {
-  row: Extract<Row, { kind: "input" }>;
-  unit: TemperatureUnit;
-}) {
-  const { input } = row;
-  const label = row.label ?? input.label;
-  const setInput = useSetInput();
-  const resetInput = useResetInput();
-  const [draft, setDraft] = useState<number | null>(null);
-  const now = new Date(useNow(30_000));
-  const scheduleSummary = formatScheduleSummary(
-    input.upcoming ?? [],
-    unit,
-    now,
-  );
-  const primaryAutomation = input.automations?.[0];
-
-  const resetButton = input.overridden ? (
-    <Tip content={`Reset to default (${String(input.default)})`}>
-      <button
-        type="button"
-        aria-label={`Reset ${label} to default`}
-        disabled={resetInput.isPending}
-        onClick={() => resetInput.mutate({ key: input.key, label })}
-        className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-subtle hover:text-ink disabled:opacity-50"
-      >
-        <RotateCcw className="size-3.5" strokeWidth={1.75} />
-      </button>
-    </Tip>
-  ) : null;
-
-  if (row.widget === "slider") {
-    const current = typeof input.value === "number" ? input.value : 0;
-    const shown = draft ?? current;
-    const min = input.min ?? 0;
-    const max = input.max ?? 100;
-    const step = input.step ?? 1;
-    return (
-      <li className="grid min-h-10 gap-1 py-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
-            <SlidersHorizontal
-              className="size-3.5 shrink-0 text-ink-3"
-              strokeWidth={1.75}
-            />
-            <span className="truncate">{label}</span>
-          </span>
-          <span className="flex shrink-0 items-center gap-1">
-            <span className="font-mono text-[12.5px] text-ink-2 tabular-nums">
-              {formatInputValue(shown, input.unit)}
-            </span>
-            {resetButton}
-          </span>
-        </div>
-        <div className="pl-[22px]">
-          <Slider
-            label={label}
-            value={shown}
-            min={min}
-            max={max}
-            step={step}
-            tone="focus"
-            disabled={setInput.isPending}
-            onChange={(next) => setDraft(next)}
-            onCancel={() => setDraft(null)}
-            onCommit={(next) => {
-              setDraft(null);
-              if (next !== current) {
-                setInput.mutate({ key: input.key, value: next, label });
-              }
-            }}
-          />
-        </div>
-        {scheduleSummary !== null && (
-          <div className="pl-[22px]">
-            <InputScheduleReadout
-              summary={scheduleSummary}
-              automation={primaryAutomation}
-            />
-          </div>
-        )}
-      </li>
-    );
-  }
-
-  if (row.widget === "toggle") {
-    const checked = Boolean(input.value);
-    return (
-      <li className="grid min-h-10 gap-1 py-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
-            <SlidersHorizontal
-              className="size-3.5 shrink-0 text-ink-3"
-              strokeWidth={1.75}
-            />
-            <span className="truncate">{label}</span>
-          </span>
-          <span className="flex shrink-0 items-center gap-2">
-            {resetButton}
-            <Toggle
-              label={label}
-              checked={checked}
-              tone="focus"
-              pending={setInput.isPending}
-              onCheckedChange={(next) =>
-                setInput.mutate({ key: input.key, value: next, label })
-              }
-            />
-          </span>
-        </div>
-        {scheduleSummary !== null && (
-          <div className="pl-[22px]">
-            <InputScheduleReadout
-              summary={scheduleSummary}
-              automation={primaryAutomation}
-            />
-          </div>
-        )}
-      </li>
-    );
-  }
-
-  const current = typeof input.value === "string" ? input.value : "";
-  const options = (input.options ?? []).map((opt) => ({
-    value: opt,
-    label: opt,
-  }));
-  return (
-    <li className="grid min-h-10 gap-1 py-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
-          <SlidersHorizontal
-            className="size-3.5 shrink-0 text-ink-3"
-            strokeWidth={1.75}
-          />
-          <span className="truncate">{label}</span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5">
-          {resetButton}
-          <Select
-            label={label}
-            showLabel={false}
-            value={current}
-            options={options}
-            disabled={setInput.isPending}
-            onValueChange={(next) =>
-              setInput.mutate({ key: input.key, value: next, label })
-            }
-          />
-        </span>
-      </div>
-      {scheduleSummary !== null && (
-        <div className="pl-[22px]">
-          <InputScheduleReadout
-            summary={scheduleSummary}
-            automation={primaryAutomation}
-          />
-        </div>
-      )}
-    </li>
-  );
-}
-
 function panelHeaderBadge(
   lit: number,
   entityCount: number,
@@ -480,15 +255,7 @@ function panelHeaderBadge(
   );
 }
 
-function PanelView({
-  panel,
-  noDrivers,
-  unit,
-}: {
-  panel: Panel;
-  noDrivers: boolean;
-  unit: TemperatureUnit;
-}) {
+function PanelView({ panel, noDrivers }: { panel: Panel; noDrivers: boolean }) {
   const entities = panel.rows.flatMap((row) =>
     row.kind === "entity" ? [row.entity] : [],
   );
@@ -555,9 +322,6 @@ function PanelView({
                 />
               );
             }
-            if (row.kind === "input") {
-              return <InputRow key={row.key} row={row} unit={unit} />;
-            }
             if (row.kind === "action") {
               return <ActionTile key={row.key} row={row} variant="row" />;
             }
@@ -611,25 +375,6 @@ function Shortcuts({
             }
             if (row.kind === "trigger") {
               return <TriggerTile key={row.key} row={row} variant="chip" />;
-            }
-            if (row.kind === "input") {
-              return (
-                <span
-                  key={row.key}
-                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink"
-                >
-                  <SlidersHorizontal
-                    className="size-3.5 text-ink-3"
-                    strokeWidth={1.75}
-                  />
-                  <span>{row.label ?? row.input.label}</span>
-                  <span className="font-mono text-[12px] text-ink-2 tabular-nums">
-                    {typeof row.input.value === "number"
-                      ? formatInputValue(row.input.value, row.input.unit)
-                      : String(row.input.value)}
-                  </span>
-                </span>
-              );
             }
             return (
               <span
@@ -766,16 +511,11 @@ export function DashboardRoute() {
   const dashboards = useQuery(dashboardsQuery);
   const entities = useQuery(entitiesQuery);
   const drivers = useQuery(driversQuery);
-  const inputs = useQuery(inputsQuery);
 
   const all = useMemo(() => entities.data?.entities ?? [], [entities.data]);
   const byId = useMemo(
     () => new Map(all.map((entity) => [entity.id, entity])),
     [all],
-  );
-  const inputsByKey = useMemo(
-    () => new Map((inputs.data?.inputs ?? []).map((item) => [item.key, item])),
-    [inputs.data],
   );
   const rooms = useMemo(() => entities.data?.rooms ?? {}, [entities.data]);
   const unit = entities.data?.temperature_unit ?? "C";
@@ -786,8 +526,8 @@ export function DashboardRoute() {
     () =>
       page === undefined
         ? fromTopology(all, rooms, unit)
-        : fromPage(page, byId, rooms, unit, inputsByKey),
-    [page, all, byId, rooms, unit, inputsByKey],
+        : fromPage(page, byId, rooms, unit),
+    [page, all, byId, rooms, unit],
   );
 
   if (dashboards.isPending || entities.isPending) {
@@ -857,12 +597,7 @@ export function DashboardRoute() {
         {home.panels.length > 0 && (
           <div className="-mb-3 columns-1 gap-3 lg:columns-2 2xl:columns-3">
             {home.panels.map((panel) => (
-              <PanelView
-                key={panel.key}
-                panel={panel}
-                noDrivers={noDrivers}
-                unit={unit}
-              />
+              <PanelView key={panel.key} panel={panel} noDrivers={noDrivers} />
             ))}
           </div>
         )}

@@ -33,6 +33,8 @@ enum TraitKind {
   sensor,
   binary_sensor,
   trigger_only,
+  number,
+  select,
 }
 
 enum ValueQuality {
@@ -105,6 +107,32 @@ model EntityScheduledChange {
   reason: string;
 }
 
+model TraitMeta {
+  default?: unknown;
+  min?: float64 | null;
+  max?: float64 | null;
+  step?: float64 | null;
+  unit?: string | null;
+  options?: string[];
+}
+
+@discriminated(#{ envelope: "none", discriminatorPropertyName: "kind" })
+union AutomationTrigger {
+  button: {
+    kind: "button",
+    entity_id: string,
+  },
+  lease_expired: {
+    kind: "lease_expired",
+    entity_id: string,
+    owner?: string | null,
+  },
+  action: {
+    kind: "action",
+    name: string,
+  },
+}
+
 model EntityView {
   id: string;
   name: string;
@@ -114,8 +142,12 @@ model EntityView {
   observed: Record<ObservedTrait>;
   active_leases: Lease[];
   matter_expose: boolean;
+  is_virtual?: boolean;
+  trait_meta?: Record<TraitMeta>;
   automation_wants: Record<unknown>;
   next_scheduled?: EntityScheduledChange | null;
+  schedule_readers?: string[];
+  schedule_upcoming?: ScheduledTransition[];
   trigger_actions?: string[];
 }
 
@@ -177,7 +209,6 @@ model DashboardWidget {
   title?: string | null;
   entity_ids?: string[];
   metrics?: string[];
-  key?: string | null;
 }
 
 model DashboardSection {
@@ -197,37 +228,16 @@ model DashboardsResponse {
   dashboards: DashboardPage[];
 }
 
-model InputView {
-  key: string;
-  label: string;
-  value: unknown;
-  default: unknown;
-  overridden: boolean;
-  min?: float64 | null;
-  max?: float64 | null;
-  step?: float64 | null;
-  unit?: string | null;
-  options?: string[];
-  updated_at?: utcDateTime | null;
-  updated_by?: string | null;
-  automations?: string[];
-  upcoming?: ScheduledTransition[];
-}
-
-model InputsResponse {
-  inputs: InputView[];
-}
-
-model SetInputRequest {
-  value: unknown;
-}
-
 model AutomationFile {
   name: string;
   path: string;
   source: string;
   enabled: boolean;
   scheduled: boolean;
+  clock: boolean;
+  on: AutomationTrigger[];
+  reads: string[];
+  writes: string[];
   upcoming: ScheduledTransition[];
   updated_at?: utcDateTime | null;
   updated_by?: string | null;
@@ -882,27 +892,6 @@ interface KernelApi {
     @path action: string,
     @body body?: InvokeActionRequest,
   ): ActionInvokeResult;
-
-  @get @route("/inputs") listInputs(): InputsResponse;
-  @put @route("/inputs/{key}") setInput(
-    @path key: string,
-    @body body: SetInputRequest,
-  ):
-    | InputView
-    | {
-        @statusCode statusCode: 400;
-        @body body: ApiError;
-      }
-    | {
-        @statusCode statusCode: 404;
-        @body body: ApiError;
-      };
-  @delete @route("/inputs/{key}") resetInput(@path key: string):
-    | InputView
-    | {
-        @statusCode statusCode: 404;
-        @body body: ApiError;
-      };
 
   @get @route("/dashboards") listDashboards(): DashboardsResponse;
   @get @route("/automations") listAutomations(): AutomationsResponse;

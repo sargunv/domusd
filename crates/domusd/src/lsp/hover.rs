@@ -51,16 +51,6 @@ pub(super) fn compute_hover(
                 range,
             ));
         }
-        if let Some(spec) = cfg.inputs.get(&lit) {
-            let mut details = format!("**Input `{lit}`**\n\nDefault: `{}`", spec.default);
-            if let (Some(min), Some(max)) = (spec.min, spec.max) {
-                details.push_str(&format!(" · range `{min}..{max}`"));
-            }
-            if let Some(unit) = &spec.unit {
-                details.push_str(&format!(" ({unit})"));
-            }
-            return Some(hover_markdown(details, range));
-        }
         if rel_path.ends_with(".star")
             && let Some((_, doc)) = CLOCK_KEYS.iter().find(|(k, _)| *k == lit)
         {

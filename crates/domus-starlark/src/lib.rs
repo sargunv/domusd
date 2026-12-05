@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use domus_core::{
-    DashboardPage, DashboardSection, DashboardWidget, DomusConfig, EntitySnapshot, EventPayload,
-    InputSpec, KernelEvent, KernelState, LeasePriority, MediaPlaybackState, ScheduledChange,
-    ScheduledTransition, TraitKind, TraitValue,
+    AutomationManifest, AutomationTrigger, DashboardPage, DashboardSection, DashboardWidget,
+    DomusConfig, EntitySnapshot, EntityView, EventPayload, KernelEvent, KernelState, LeasePriority,
+    MediaPlaybackState, ScheduledChange, ScheduledTransition, TraitKind, TraitValue,
 };
 use serde::{Deserialize, Serialize};
 use solar_positioning::{Horizon, Location, SolarEvents, delta_t};
@@ -18,6 +18,9 @@ use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{Heap, Value};
 use thiserror::Error;
 use uuid::Uuid;
+
+const AUTOMATION_MANIFEST_SLOT: &str = "__domus_automation_manifest__";
+const AUTOMATION_RUN_SLOT: &str = "__domus_automation_run__";
 
 const UNIX_EPOCH_JD: f64 = 2_440_587.5;
 const SECONDS_PER_DAY: f64 = 86_400.0;
@@ -202,6 +205,57 @@ fn resolve_delay_ms(delay_ms: NoneOr<i64>, after_secs: Value<'_>) -> anyhow::Res
     Ok(None)
 }
 
+fn require_entity<'a>(
+    ctx_json: &'a serde_json::Value,
+    entity_id: &str,
+) -> anyhow::Result<&'a serde_json::Value> {
+    ctx_json
+        .get("entities")
+        .and_then(|e| e.get(entity_id))
+        .ok_or_else(|| {
+            anyhow::anyhow!("entity '{entity_id}' is not in this automation's declared reads")
+        })
+}
+
+fn parse_string_list(val: Value<'_>, field: &str) -> anyhow::Result<Vec<String>> {
+    if val.is_none() {
+        return Ok(Vec::new());
+    }
+    let json: serde_json::Value = serde_json::from_str(&val.to_json()?)?;
+    let arr = json
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("automation() '{field}' must be a list or tuple"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("automation() '{field}' entries must be strings"))?;
+        if !out.iter().any(|existing| existing == s) {
+            out.push(s.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn parse_triggers(val: Value<'_>) -> anyhow::Result<Vec<AutomationTrigger>> {
+    if val.is_none() {
+        return Ok(Vec::new());
+    }
+    let json: serde_json::Value = serde_json::from_str(&val.to_json()?)?;
+    let arr = json
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("automation() 'on' must be a list or tuple of triggers"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let trig: AutomationTrigger = serde_json::from_value(item.clone())
+            .map_err(|e| anyhow::anyhow!("invalid trigger in automation() 'on': {e}"))?;
+        if !out.contains(&trig) {
+            out.push(trig);
+        }
+    }
+    Ok(out)
+}
+
 #[starlark_module]
 fn domus_builtins(builder: &mut GlobalsBuilder) {
     fn duration<'v>(
@@ -215,30 +269,79 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok((s + m * 60.0 + h * 3600.0).round() as i64)
     }
 
-    fn input<'v>(
-        world: Value<'v>,
-        key: &str,
-        default: Value<'v>,
-        heap: Heap<'v>,
-    ) -> anyhow::Result<Value<'v>> {
-        let json: serde_json::Value = serde_json::from_str(&world.to_json()?)?;
-        if let Some(val) = json
-            .get("inputs")
-            .and_then(|p| p.get(key))
-            .filter(|v| !v.is_null())
-        {
-            Ok(json_to_starlark(val, heap))
-        } else {
-            Ok(default)
-        }
+    // Automation trigger constructors & declaration primitive
+    fn button<'v>(entity_id: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "kind": "button",
+            "entity_id": entity_id,
+        });
+        Ok(json_to_starlark(&payload, heap))
     }
 
-    fn has_lease<'v>(world: Value<'v>, entity_id: &str, owner: &str) -> anyhow::Result<bool> {
-        let json: serde_json::Value = serde_json::from_str(&world.to_json()?)?;
-        let found = json
-            .get("entities")
-            .and_then(|e| e.get(entity_id))
-            .and_then(|ent| ent.get("active_leases"))
+    fn lease_expired<'v>(
+        entity_id: &str,
+        #[starlark(default = NoneOr::None)] owner: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "kind": "lease_expired",
+            "entity_id": entity_id,
+            "owner": owner.into_option(),
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn action<'v>(name: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "kind": "action",
+            "name": name,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
+    fn automation<'v>(
+        run: Value<'v>,
+        #[starlark(default = NoneType)] on: Value<'v>,
+        #[starlark(default = NoneType)] reads: Value<'v>,
+        #[starlark(default = NoneType)] writes: Value<'v>,
+        #[starlark(default = false)] clock: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        if run.is_none() {
+            anyhow::bail!("automation() requires a callable 'run' function");
+        }
+        if eval.module().get(AUTOMATION_MANIFEST_SLOT).is_some() {
+            anyhow::bail!("automation() may only be called once per file");
+        }
+        let manifest = AutomationManifest {
+            on: parse_triggers(on)?,
+            reads: parse_string_list(reads, "reads")?,
+            writes: parse_string_list(writes, "writes")?,
+            clock,
+        };
+        let manifest_json = serde_json::to_value(&manifest)?;
+        let manifest_val = json_to_starlark(&manifest_json, eval.heap());
+        eval.module().set(AUTOMATION_MANIFEST_SLOT, manifest_val);
+        eval.module().set(AUTOMATION_RUN_SLOT, run);
+        Ok(NoneType)
+    }
+
+    // Scoped entity readers (enforce declared `reads`)
+    fn entity_state<'v>(
+        ctx: Value<'v>,
+        entity_id: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        Ok(json_to_starlark(ent, heap))
+    }
+
+    fn has_lease<'v>(ctx: Value<'v>, entity_id: &str, owner: &str) -> anyhow::Result<bool> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let found = ent
+            .get("active_leases")
             .and_then(|l| l.as_array())
             .is_some_and(|leases| {
                 leases
@@ -248,12 +351,11 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok(found)
     }
 
-    fn is_on<'v>(world: Value<'v>, entity_id: &str) -> anyhow::Result<bool> {
-        let json: serde_json::Value = serde_json::from_str(&world.to_json()?)?;
-        let on = json
-            .get("entities")
-            .and_then(|e| e.get(entity_id))
-            .and_then(|ent| ent.get("observed"))
+    fn is_on<'v>(ctx: Value<'v>, entity_id: &str) -> anyhow::Result<bool> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let on = ent
+            .get("observed")
             .and_then(|obs| obs.get("switchable"))
             .and_then(|sw| sw.get("value"))
             .and_then(|v| v.get("on"))
@@ -262,16 +364,98 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok(on)
     }
 
-    fn media_state<'v>(
-        world: Value<'v>,
+    fn number<'v>(ctx: Value<'v>, entity_id: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let value = ent
+            .get("observed")
+            .and_then(|obs| obs.get("number"))
+            .and_then(|n| n.get("value"))
+            .and_then(|v| v.get("value"))
+            .and_then(serde_json::Value::as_f64);
+        Ok(match value {
+            Some(v) => heap.alloc(v),
+            None => Value::new_none(),
+        })
+    }
+
+    fn select<'v>(ctx: Value<'v>, entity_id: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let value = ent
+            .get("observed")
+            .and_then(|obs| obs.get("select"))
+            .and_then(|s| s.get("value"))
+            .and_then(|v| v.get("value"))
+            .and_then(serde_json::Value::as_str);
+        Ok(match value {
+            Some(s) => heap.alloc(s),
+            None => Value::new_none(),
+        })
+    }
+
+    fn brightness<'v>(
+        ctx: Value<'v>,
         entity_id: &str,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        let json: serde_json::Value = serde_json::from_str(&world.to_json()?)?;
-        let state = json
-            .get("entities")
-            .and_then(|e| e.get(entity_id))
-            .and_then(|ent| ent.get("observed"))
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let value = ent
+            .get("observed")
+            .and_then(|obs| obs.get("dimmable"))
+            .and_then(|d| d.get("value"))
+            .and_then(|v| v.get("brightness_pct"))
+            .and_then(serde_json::Value::as_f64);
+        Ok(match value {
+            Some(v) => heap.alloc(v),
+            None => Value::new_none(),
+        })
+    }
+
+    fn color_temp<'v>(
+        ctx: Value<'v>,
+        entity_id: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let value = ent
+            .get("observed")
+            .and_then(|obs| obs.get("color_temp"))
+            .and_then(|c| c.get("value"))
+            .and_then(|v| v.get("kelvin"))
+            .and_then(serde_json::Value::as_i64);
+        Ok(match value {
+            Some(v) => heap.alloc(v),
+            None => Value::new_none(),
+        })
+    }
+
+    fn contact_open<'v>(ctx: Value<'v>, entity_id: &str) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let value = ent
+            .get("observed")
+            .and_then(|obs| obs.get("contact_sensor"))
+            .and_then(|c| c.get("value"))
+            .and_then(|v| v.get("open"))
+            .and_then(serde_json::Value::as_bool);
+        Ok(match value {
+            Some(b) => Value::new_bool(b),
+            None => Value::new_none(),
+        })
+    }
+
+    fn media_state<'v>(
+        ctx: Value<'v>,
+        entity_id: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let json: serde_json::Value = serde_json::from_str(&ctx.to_json()?)?;
+        let ent = require_entity(&json, entity_id)?;
+        let state = ent
+            .get("observed")
             .and_then(|obs| obs.get("media_player"))
             .and_then(|mp| mp.get("value"))
             .and_then(|v| v.get("state"))
@@ -308,6 +492,8 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         #[starlark(default = NoneOr::None)] power: NoneOr<bool>,
         #[starlark(default = NoneType)] brightness_pct: Value<'v>,
         #[starlark(default = NoneOr::None)] kelvin: NoneOr<i32>,
+        #[starlark(default = NoneType)] number: Value<'v>,
+        #[starlark(default = NoneOr::None)] select: NoneOr<&str>,
         #[starlark(default = NoneOr::None)] action: NoneOr<&str>,
         #[starlark(default = "automation")] reason: &str,
         #[starlark(default = NoneOr::None)] delay_ms: NoneOr<i64>,
@@ -320,10 +506,16 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
             serde_json::json!({ "kind": "dimmable", "brightness_pct": pct })
         } else if let NoneOr::Other(k) = kelvin {
             serde_json::json!({ "kind": "color_temp", "kelvin": k })
+        } else if let Some(val) = opt_f64(number)? {
+            serde_json::json!({ "kind": "number", "value": val })
+        } else if let NoneOr::Other(val) = select {
+            serde_json::json!({ "kind": "select", "value": val })
         } else if let NoneOr::Other(act) = action {
             serde_json::json!({ "kind": "trigger_only", "action": act })
         } else {
-            anyhow::bail!("intent() requires one of power, brightness_pct, kelvin, or action");
+            anyhow::bail!(
+                "intent() requires one of power, brightness_pct, kelvin, number, select, or action"
+            );
         };
         let delay = resolve_delay_ms(delay_ms, after_secs)?;
         let payload = serde_json::json!({
@@ -366,6 +558,8 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         #[starlark(default = NoneOr::None)] power: NoneOr<bool>,
         #[starlark(default = NoneType)] brightness_pct: Value<'v>,
         #[starlark(default = NoneOr::None)] kelvin: NoneOr<i32>,
+        #[starlark(default = NoneType)] number: Value<'v>,
+        #[starlark(default = NoneOr::None)] select: NoneOr<&str>,
         #[starlark(default = NoneOr::None)] media_state: NoneOr<&str>,
         #[starlark(default = NoneType)] volume: Value<'v>,
         #[starlark(default = NoneOr::None)] content_id: NoneOr<&str>,
@@ -379,6 +573,10 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
             serde_json::json!({ "kind": "dimmable", "brightness_pct": pct })
         } else if let NoneOr::Other(k) = kelvin {
             serde_json::json!({ "kind": "color_temp", "kelvin": k })
+        } else if let Some(val) = opt_f64(number)? {
+            serde_json::json!({ "kind": "number", "value": val })
+        } else if let NoneOr::Other(val) = select {
+            serde_json::json!({ "kind": "select", "value": val })
         } else if media_state.into_option().is_some()
             || vol.is_some()
             || content_id.into_option().is_some()
@@ -548,6 +746,19 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         Ok(json_to_starlark(&payload, heap))
     }
 
+    fn entity<'v>(
+        entity_id: &str,
+        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let payload = serde_json::json!({
+            "type": "entity",
+            "label": label.into_option(),
+            "entity_id": entity_id,
+        });
+        Ok(json_to_starlark(&payload, heap))
+    }
+
     fn dimmer<'v>(
         entity_id: &str,
         #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
@@ -627,45 +838,6 @@ fn domus_builtins(builder: &mut GlobalsBuilder) {
         });
         Ok(json_to_starlark(&payload, heap))
     }
-
-    fn input_slider<'v>(
-        key: &str,
-        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
-        heap: Heap<'v>,
-    ) -> anyhow::Result<Value<'v>> {
-        let payload = serde_json::json!({
-            "type": "input_slider",
-            "key": key,
-            "label": label.into_option(),
-        });
-        Ok(json_to_starlark(&payload, heap))
-    }
-
-    fn input_toggle<'v>(
-        key: &str,
-        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
-        heap: Heap<'v>,
-    ) -> anyhow::Result<Value<'v>> {
-        let payload = serde_json::json!({
-            "type": "input_toggle",
-            "key": key,
-            "label": label.into_option(),
-        });
-        Ok(json_to_starlark(&payload, heap))
-    }
-
-    fn input_select<'v>(
-        key: &str,
-        #[starlark(default = NoneOr::None)] label: NoneOr<&str>,
-        heap: Heap<'v>,
-    ) -> anyhow::Result<Value<'v>> {
-        let payload = serde_json::json!({
-            "type": "input_select",
-            "key": key,
-            "label": label.into_option(),
-        });
-        Ok(json_to_starlark(&payload, heap))
-    }
 }
 
 fn json_to_starlark<'v>(val: &serde_json::Value, heap: Heap<'v>) -> Value<'v> {
@@ -724,9 +896,152 @@ fn prepare_evaluator<'v, 'a>(
     Ok(eval)
 }
 
+fn build_ctx_json(
+    file: &str,
+    entities: &BTreeMap<String, EntityView>,
+    clock: Option<(DateTime<Utc>, f64, f64)>,
+) -> Result<serde_json::Value, ScriptError> {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "entities".to_string(),
+        serde_json::to_value(entities).map_err(|e| ScriptError::Eval {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?,
+    );
+    if let Some((now, lat, lon)) = clock {
+        map.insert(
+            "clock".to_string(),
+            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
+                file: file.to_string(),
+                message: e.to_string(),
+            })?,
+        );
+    }
+    Ok(serde_json::Value::Object(map))
+}
+
+fn enforce_writes(
+    file: &str,
+    manifest: &AutomationManifest,
+    actions: &[ScriptAction],
+) -> Result<(), ScriptError> {
+    for act in actions {
+        let eid = match act {
+            ScriptAction::Intent { entity_id, .. }
+            | ScriptAction::AcquireLease { entity_id, .. }
+            | ScriptAction::ReleaseLease { entity_id, .. } => entity_id.as_str(),
+            ScriptAction::Alert { .. } => continue,
+        };
+        if !manifest.writes_entity(eid) {
+            return Err(ScriptError::Eval {
+                file: file.to_string(),
+                message: format!("entity '{eid}' is not in this automation's declared writes"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_refs(
+    file: &str,
+    manifest: &AutomationManifest,
+    config: &DomusConfig,
+) -> Result<(), ScriptError> {
+    for trig in &manifest.on {
+        match trig {
+            AutomationTrigger::Button { entity_id } => {
+                if !config.entities.contains_key(entity_id) {
+                    return Err(ScriptError::ReturnShape {
+                        file: file.to_string(),
+                        message: format!(
+                            "button() trigger references unknown entity '{entity_id}'"
+                        ),
+                    });
+                }
+            }
+            AutomationTrigger::LeaseExpired { entity_id, .. } => {
+                if !config.entities.contains_key(entity_id) {
+                    return Err(ScriptError::ReturnShape {
+                        file: file.to_string(),
+                        message: format!(
+                            "lease_expired() trigger references unknown entity '{entity_id}'"
+                        ),
+                    });
+                }
+            }
+            AutomationTrigger::Action { name } => {
+                if name.trim().is_empty() {
+                    return Err(ScriptError::ReturnShape {
+                        file: file.to_string(),
+                        message: "action() trigger requires a non-empty action name".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    for eid in &manifest.reads {
+        if !config.entities.contains_key(eid) {
+            return Err(ScriptError::ReturnShape {
+                file: file.to_string(),
+                message: format!("automation() reads references unknown entity '{eid}'"),
+            });
+        }
+    }
+    for eid in &manifest.writes {
+        if !config.entities.contains_key(eid) {
+            return Err(ScriptError::ReturnShape {
+                file: file.to_string(),
+                message: format!("automation() writes references unknown entity '{eid}'"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn load_automation<'v>(
+    file: &str,
+    ast: AstModule,
+    globals: &Globals,
+    module: &Module<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> Result<(AutomationManifest, Value<'v>), ScriptError> {
+    eval.eval_module(ast, globals)
+        .map_err(|e| ScriptError::Eval {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?;
+    let manifest_val =
+        module
+            .get(AUTOMATION_MANIFEST_SLOT)
+            .ok_or_else(|| ScriptError::ReturnShape {
+                file: file.to_string(),
+                message: "automation file must register an automation with automation(...)"
+                    .to_string(),
+            })?;
+    let manifest_str = manifest_val
+        .to_json()
+        .map_err(|e| ScriptError::ReturnShape {
+            file: file.to_string(),
+            message: e.to_string(),
+        })?;
+    let manifest: AutomationManifest =
+        serde_json::from_str(&manifest_str).map_err(|e| ScriptError::ReturnShape {
+            file: file.to_string(),
+            message: format!("invalid automation manifest: {e}"),
+        })?;
+    let run_fn = module
+        .get(AUTOMATION_RUN_SLOT)
+        .ok_or_else(|| ScriptError::ReturnShape {
+            file: file.to_string(),
+            message: "automation() did not register a runnable function".to_string(),
+        })?;
+    Ok((manifest, run_fn))
+}
+
 pub struct ScriptEngine;
 
-/// Result of evaluating and forward-probing a deterministic `schedule(clock, inputs)` script.
+/// Result of evaluating and forward-probing a deterministic scheduled automation.
 #[derive(Debug, Clone)]
 pub struct PlannedSchedule {
     pub current: Vec<ScriptAction>,
@@ -734,30 +1049,35 @@ pub struct PlannedSchedule {
 }
 
 impl ScriptEngine {
-    /// Validate Starlark syntax and module evaluation for every automation and
-    /// dashboard in `config`.
+    /// Inspect an automation file and return its declared `AutomationManifest`
+    /// (`on`, `reads`, `writes`, `clock`) without running its handler.
+    pub fn inspect_automation(file: &str, source: &str) -> Result<AutomationManifest, ScriptError> {
+        let ast = Self::parse_module(file, source)?;
+        let globals = make_globals();
+        Module::with_temp_heap(|module| {
+            let mut eval = prepare_evaluator(&module, file)?;
+            let (manifest, _) = load_automation(file, ast, &globals, &module, &mut eval)?;
+            Ok(manifest)
+        })
+    }
+
+    /// Validate Starlark syntax, declared entity references, and dry-run every
+    /// state automation and dashboard in `config`.
     pub fn validate_config(config: &DomusConfig, now: DateTime<Utc>) -> Result<(), ScriptError> {
         let state = KernelState::new(config.clone());
         let snap = state.snapshot(now);
-        let inputs = state.resolved_inputs();
         for auto in &config.automations {
-            Self::parse_module(&auto.path, &auto.source)?;
-            let _ = Self::eval_reconcile(
-                &auto.path,
-                &auto.source,
-                &snap,
-                now,
-                config.location.latitude,
-                config.location.longitude,
-            )?;
-            let _ = Self::eval_schedule(
-                &auto.path,
-                &auto.source,
-                &inputs,
-                now,
-                config.location.latitude,
-                config.location.longitude,
-            )?;
+            let manifest = Self::inspect_automation(&auto.path, &auto.source)?;
+            validate_manifest_refs(&auto.path, &manifest, config)?;
+            if manifest.is_state_driven() {
+                let scoped = state.scoped_entities(&manifest.reads, now);
+                let clock = manifest.clock.then_some((
+                    now,
+                    config.location.latitude,
+                    config.location.longitude,
+                ));
+                let _ = Self::eval_state_automation(&auto.path, &auto.source, &scoped, clock)?;
+            }
         }
         for dash in &config.dashboards {
             let page = Self::eval_dashboard(&dash.path, &dash.source, &snap)?;
@@ -766,88 +1086,94 @@ impl ScriptEngine {
         Ok(())
     }
 
-    /// Evaluate a deterministic `def schedule(clock, inputs):` entrypoint once
-    /// at `now`. Returns `Ok(None)` when the script does not define `schedule`.
-    pub fn eval_schedule(
+    /// Evaluate a state-driven automation (`on = []`) with its scoped `entities`
+    /// and optional `clock`. Enforces declared `reads`, `clock`, and `writes`.
+    pub fn eval_state_automation(
         file: &str,
         source: &str,
-        inputs: &BTreeMap<String, serde_json::Value>,
-        now: DateTime<Utc>,
-        lat: f64,
-        lon: f64,
-    ) -> Result<Option<Vec<ScriptAction>>, ScriptError> {
+        entities: &BTreeMap<String, EntityView>,
+        clock: Option<(DateTime<Utc>, f64, f64)>,
+    ) -> Result<Vec<ScriptAction>, ScriptError> {
         let ast = Self::parse_module(file, source)?;
         let globals = make_globals();
-        let inputs_json = serde_json::to_value(inputs).map_err(|e| ScriptError::Eval {
-            file: file.to_string(),
-            message: e.to_string(),
-        })?;
-        let clock_json =
-            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
-                file: file.to_string(),
-                message: e.to_string(),
-            })?;
-
         Module::with_temp_heap(|module| {
             let mut eval = prepare_evaluator(&module, file)?;
-            eval.eval_module(ast, &globals)
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            let Some(func) = module.get("schedule") else {
-                return Ok(None);
-            };
-
-            let c_val = json_to_starlark(&clock_json, module.heap());
-            let i_val = json_to_starlark(&inputs_json, module.heap());
-            let res = eval
-                .eval_function(func, &[c_val, i_val], &[])
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            decode_actions(file, res).map(Some)
+            let (manifest, run_fn) = load_automation(file, ast, &globals, &module, &mut eval)?;
+            if !manifest.is_state_driven() {
+                return Ok(Vec::new());
+            }
+            let ctx_json = build_ctx_json(file, entities, manifest.clock.then_some(()).and(clock))?;
+            let ctx_val = json_to_starlark(&ctx_json, module.heap());
+            let res =
+                eval.eval_function(run_fn, &[ctx_val], &[])
+                    .map_err(|e| ScriptError::Eval {
+                        file: file.to_string(),
+                        message: e.to_string(),
+                    })?;
+            let actions = decode_actions(file, res)?;
+            enforce_writes(file, &manifest, &actions)?;
+            Ok(actions)
         })
     }
 
-    /// Evaluate a deterministic `def schedule(clock, inputs):` script at `now`
-    /// and probe forward up to `horizon_hours` to locate up to `max_transitions`
-    /// exact (1-second precision) future state changes via coarse stepping +
-    /// binary search. Returns `Ok(None)` if the script does not define `schedule`.
+    /// Evaluate a triggered automation (`on = [...]`) for a matching event/action
+    /// payload with its scoped `entities` and optional `clock`. Enforces declared
+    /// `reads`, `clock`, and `writes`.
+    pub fn eval_triggered_automation(
+        file: &str,
+        source: &str,
+        event: &serde_json::Value,
+        entities: &BTreeMap<String, EntityView>,
+        clock: Option<(DateTime<Utc>, f64, f64)>,
+    ) -> Result<Vec<ScriptAction>, ScriptError> {
+        let ast = Self::parse_module(file, source)?;
+        let globals = make_globals();
+        Module::with_temp_heap(|module| {
+            let mut eval = prepare_evaluator(&module, file)?;
+            let (manifest, run_fn) = load_automation(file, ast, &globals, &module, &mut eval)?;
+            let ctx_json = build_ctx_json(file, entities, manifest.clock.then_some(()).and(clock))?;
+            let ev_val = json_to_starlark(event, module.heap());
+            let ctx_val = json_to_starlark(&ctx_json, module.heap());
+            let res = eval
+                .eval_function(run_fn, &[ev_val, ctx_val], &[])
+                .map_err(|e| ScriptError::Eval {
+                    file: file.to_string(),
+                    message: e.to_string(),
+                })?;
+            let actions = decode_actions(file, res)?;
+            enforce_writes(file, &manifest, &actions)?;
+            Ok(actions)
+        })
+    }
+
+    /// Evaluate a deterministic scheduled automation at `now` and probe forward
+    /// up to `horizon_hours` to locate up to `max_transitions` exact (1-second
+    /// precision) future state changes via coarse stepping + binary search.
     #[allow(clippy::too_many_arguments)]
     pub fn plan_schedule(
         file: &str,
         source: &str,
-        inputs: &BTreeMap<String, serde_json::Value>,
+        entities: &BTreeMap<String, EntityView>,
         now: DateTime<Utc>,
         lat: f64,
         lon: f64,
         horizon_hours: i64,
         max_transitions: usize,
-    ) -> Result<Option<PlannedSchedule>, ScriptError> {
+    ) -> Result<PlannedSchedule, ScriptError> {
         let ast = Self::parse_module(file, source)?;
         let globals = make_globals();
-        let inputs_json = serde_json::to_value(inputs).map_err(|e| ScriptError::Eval {
+        let entities_json = serde_json::to_value(entities).map_err(|e| ScriptError::Eval {
             file: file.to_string(),
             message: e.to_string(),
         })?;
 
         Module::with_temp_heap(|module| {
             let mut eval = prepare_evaluator(&module, file)?;
-            eval.eval_module(ast, &globals)
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
+            let (manifest, run_fn) = load_automation(file, ast, &globals, &module, &mut eval)?;
 
-            let Some(func) = module.get("schedule") else {
-                return Ok(None);
-            };
-
-            let i_val = json_to_starlark(&inputs_json, module.heap());
+            let e_val = json_to_starlark(&entities_json, module.heap());
+            let k_entities = module.heap().alloc("entities");
+            let k_clock = module.heap().alloc("clock");
 
             let mut eval_at = |ts: i64| -> Result<Vec<ScriptAction>, ScriptError> {
                 let dt = DateTime::<Utc>::from_timestamp(ts, 0).unwrap_or(now);
@@ -858,13 +1184,18 @@ impl ScriptEngine {
                     }
                 })?;
                 let c_val = json_to_starlark(&clock_json, module.heap());
-                let res = eval
-                    .eval_function(func, &[c_val, i_val], &[])
-                    .map_err(|e| ScriptError::Eval {
-                        file: file.to_string(),
-                        message: e.to_string(),
-                    })?;
-                decode_actions(file, res)
+                let ctx_val = module
+                    .heap()
+                    .alloc(AllocDict([(k_entities, e_val), (k_clock, c_val)]));
+                let res =
+                    eval.eval_function(run_fn, &[ctx_val], &[])
+                        .map_err(|e| ScriptError::Eval {
+                            file: file.to_string(),
+                            message: e.to_string(),
+                        })?;
+                let actions = decode_actions(file, res)?;
+                enforce_writes(file, &manifest, &actions)?;
+                Ok(actions)
             };
 
             let start_ts = now.timestamp();
@@ -917,181 +1248,10 @@ impl ScriptEngine {
                 }
             }
 
-            Ok(Some(PlannedSchedule {
+            Ok(PlannedSchedule {
                 current: current_actions,
                 upcoming,
-            }))
-        })
-    }
-
-    /// Return declared input keys referenced as quoted string literals in `source`.
-    pub fn referenced_inputs(source: &str, declared: &BTreeMap<String, InputSpec>) -> Vec<String> {
-        declared
-            .keys()
-            .filter(|k| source.contains(&format!("\"{k}\"")) || source.contains(&format!("'{k}'")))
-            .cloned()
-            .collect()
-    }
-
-    /// Fast syntactic check for whether a Starlark module defines `def schedule(...)`.
-    pub fn defines_schedule(source: &str) -> bool {
-        source.lines().any(|line| {
-            let trimmed = line.trim_start();
-            trimmed.starts_with("def schedule(") || trimmed.starts_with("def schedule (")
-        })
-    }
-
-    pub fn eval_reconcile(
-        file: &str,
-        source: &str,
-        world: &EntitySnapshot,
-        now: DateTime<Utc>,
-        lat: f64,
-        lon: f64,
-    ) -> Result<Vec<ScriptAction>, ScriptError> {
-        let ast = Self::parse_module(file, source)?;
-        let globals = make_globals();
-        let world_json = serde_json::to_value(world).map_err(|e| ScriptError::Eval {
-            file: file.to_string(),
-            message: e.to_string(),
-        })?;
-        let clock_json =
-            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
-                file: file.to_string(),
-                message: e.to_string(),
-            })?;
-
-        Module::with_temp_heap(|module| {
-            let mut eval = prepare_evaluator(&module, file)?;
-            eval.eval_module(ast, &globals)
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            let Some(func) = module.get("reconcile") else {
-                return Ok(Vec::new());
-            };
-
-            let w_val = json_to_starlark(&world_json, module.heap());
-            let c_val = json_to_starlark(&clock_json, module.heap());
-            let res = eval
-                .eval_function(func, &[w_val, c_val], &[])
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            decode_actions(file, res)
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn eval_on_event(
-        file: &str,
-        source: &str,
-        event: &EventPayload,
-        world: &EntitySnapshot,
-        now: DateTime<Utc>,
-        lat: f64,
-        lon: f64,
-    ) -> Result<Vec<ScriptAction>, ScriptError> {
-        let ast = Self::parse_module(file, source)?;
-        let globals = make_globals();
-        let event_json = serde_json::to_value(event).map_err(|e| ScriptError::Eval {
-            file: file.to_string(),
-            message: e.to_string(),
-        })?;
-        let world_json = serde_json::to_value(world).map_err(|e| ScriptError::Eval {
-            file: file.to_string(),
-            message: e.to_string(),
-        })?;
-        let clock_json =
-            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
-                file: file.to_string(),
-                message: e.to_string(),
-            })?;
-
-        Module::with_temp_heap(|module| {
-            let mut eval = prepare_evaluator(&module, file)?;
-            eval.eval_module(ast, &globals)
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            let Some(func) = module.get("on_event") else {
-                return Ok(Vec::new());
-            };
-
-            let e_val = json_to_starlark(&event_json, module.heap());
-            let w_val = json_to_starlark(&world_json, module.heap());
-            let c_val = json_to_starlark(&clock_json, module.heap());
-            let res = eval
-                .eval_function(func, &[e_val, w_val, c_val], &[])
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            decode_actions(file, res)
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn eval_on_action(
-        file: &str,
-        source: &str,
-        action: &str,
-        args: &BTreeMap<String, serde_json::Value>,
-        world: &EntitySnapshot,
-        now: DateTime<Utc>,
-        lat: f64,
-        lon: f64,
-    ) -> Result<Option<Vec<ScriptAction>>, ScriptError> {
-        let ast = Self::parse_module(file, source)?;
-        let globals = make_globals();
-        let args_json = serde_json::to_value(args).map_err(|e| ScriptError::Eval {
-            file: file.to_string(),
-            message: e.to_string(),
-        })?;
-        let world_json = serde_json::to_value(world).map_err(|e| ScriptError::Eval {
-            file: file.to_string(),
-            message: e.to_string(),
-        })?;
-        let clock_json =
-            serde_json::to_value(build_clock(now, lat, lon)).map_err(|e| ScriptError::Eval {
-                file: file.to_string(),
-                message: e.to_string(),
-            })?;
-
-        Module::with_temp_heap(|module| {
-            let mut eval = prepare_evaluator(&module, file)?;
-            eval.eval_module(ast, &globals)
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            let Some(func) = module.get("on_action") else {
-                return Ok(None);
-            };
-
-            let act_val = module.heap().alloc(action);
-            let args_val = json_to_starlark(&args_json, module.heap());
-            let w_val = json_to_starlark(&world_json, module.heap());
-            let c_val = json_to_starlark(&clock_json, module.heap());
-            let res = eval
-                .eval_function(func, &[act_val, args_val, w_val, c_val], &[])
-                .map_err(|e| ScriptError::Eval {
-                    file: file.to_string(),
-                    message: e.to_string(),
-                })?;
-
-            if res.is_none() {
-                return Ok(None);
-            }
-            decode_actions(file, res).map(Some)
+            })
         })
     }
 
@@ -1291,6 +1451,7 @@ fn validate_dashboard_refs(
                     }
                 }
                 DashboardWidget::Toggle { entity_id, .. }
+                | DashboardWidget::Entity { entity_id, .. }
                 | DashboardWidget::Dimmer { entity_id, .. }
                 | DashboardWidget::MetricCard { entity_id, .. }
                 | DashboardWidget::MediaCard { entity_id, .. }
@@ -1345,50 +1506,6 @@ fn validate_dashboard_refs(
                         });
                     }
                 }
-                DashboardWidget::InputSlider { key, .. } => {
-                    let Some(spec) = config.inputs.get(key) else {
-                        return Err(ScriptError::ReturnShape {
-                            file: file.to_string(),
-                            message: format!("input_slider references unknown input '{key}'"),
-                        });
-                    };
-                    if spec.default.as_f64().is_none() {
-                        return Err(ScriptError::ReturnShape {
-                            file: file.to_string(),
-                            message: format!("input_slider '{key}' requires a numeric input"),
-                        });
-                    }
-                }
-                DashboardWidget::InputToggle { key, .. } => {
-                    let Some(spec) = config.inputs.get(key) else {
-                        return Err(ScriptError::ReturnShape {
-                            file: file.to_string(),
-                            message: format!("input_toggle references unknown input '{key}'"),
-                        });
-                    };
-                    if !spec.default.is_boolean() {
-                        return Err(ScriptError::ReturnShape {
-                            file: file.to_string(),
-                            message: format!("input_toggle '{key}' requires a boolean input"),
-                        });
-                    }
-                }
-                DashboardWidget::InputSelect { key, .. } => {
-                    let Some(spec) = config.inputs.get(key) else {
-                        return Err(ScriptError::ReturnShape {
-                            file: file.to_string(),
-                            message: format!("input_select references unknown input '{key}'"),
-                        });
-                    };
-                    if !spec.default.is_string() || spec.options.is_empty() {
-                        return Err(ScriptError::ReturnShape {
-                            file: file.to_string(),
-                            message: format!(
-                                "input_select '{key}' requires a string input with non-empty options"
-                            ),
-                        });
-                    }
-                }
             }
         }
     }
@@ -1426,6 +1543,16 @@ pub fn simulate(
     let mut actions = Vec::new();
     let mut errors = Vec::new();
 
+    let mut manifests: BTreeMap<String, AutomationManifest> = BTreeMap::new();
+    for auto in &config.automations {
+        match ScriptEngine::inspect_automation(&auto.path, &auto.source) {
+            Ok(m) => {
+                manifests.insert(auto.name.clone(), m);
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+
     enum Step<'a> {
         Event(&'a KernelEvent),
         Tick(DateTime<Utc>),
@@ -1444,70 +1571,72 @@ pub fn simulate(
 
     for (ts, step) in timeline {
         let trace_id = Uuid::now_v7();
-        let _ = state.expire_leases(ts, trace_id);
+        let exp = state.expire_leases(ts, trace_id);
+        for exp_ev in &exp.events {
+            if let EventPayload::LeaseExpired {
+                entity_id, owner, ..
+            } = &exp_ev.payload
+                && let Ok(ev_json) = serde_json::to_value(&exp_ev.payload)
+            {
+                for auto in &config.automations {
+                    let Some(m) = manifests.get(&auto.name) else {
+                        continue;
+                    };
+                    if !m.matches_lease_expired(entity_id, owner) {
+                        continue;
+                    }
+                    let scoped = state.scoped_entities(&m.reads, ts);
+                    let clock = m.clock.then_some((ts, lat, lon));
+                    match ScriptEngine::eval_triggered_automation(
+                        &auto.path,
+                        &auto.source,
+                        &ev_json,
+                        &scoped,
+                        clock,
+                    ) {
+                        Ok(list) => apply_sim_actions(
+                            &mut state,
+                            &auto.name,
+                            list,
+                            ts,
+                            trace_id,
+                            &mut actions,
+                        ),
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                }
+            }
+        }
         match step {
-            Step::Event(ev) => {
-                let should_trigger_scripts = match &ev.payload {
-                    EventPayload::TraitObserved {
+            Step::Event(ev) => match &ev.payload {
+                EventPayload::TraitObserved {
+                    entity_id,
+                    driver,
+                    value,
+                    quality,
+                } => {
+                    state.record_observation(
                         entity_id,
                         driver,
-                        value,
-                        quality,
-                    } => {
-                        state.record_observation(
-                            entity_id,
-                            driver,
-                            value.clone(),
-                            *quality,
-                            ts,
-                            trace_id,
-                        );
-                        true
-                    }
-                    EventPayload::ButtonPressed { .. } => true,
-                    EventPayload::LeaseAcquired {
-                        entity_id,
-                        owner,
-                        priority,
-                        desired,
-                        reason,
-                        expires_at,
-                        ..
-                    } if *priority != LeasePriority::Automation => {
-                        let ttl = expires_at
-                            .map(|exp| exp.signed_duration_since(ts))
-                            .filter(|d| *d > Duration::zero());
-                        let _ = state.apply_lease_request(
-                            entity_id,
-                            owner.clone(),
-                            *priority,
-                            desired.clone(),
-                            reason.clone(),
-                            ttl,
-                            ts,
-                            trace_id,
-                        );
-                        false
-                    }
-                    EventPayload::LeaseReleased {
-                        entity_id, owner, ..
-                    } => {
-                        let _ = state.release_lease(entity_id, owner, ts, trace_id);
-                        false
-                    }
-                    _ => false,
-                };
-                if should_trigger_scripts {
-                    let snap = state.snapshot(ts);
+                        value.clone(),
+                        *quality,
+                        ts,
+                        trace_id,
+                    );
                     for auto in &config.automations {
-                        match ScriptEngine::eval_on_event(
+                        let Some(m) = manifests.get(&auto.name) else {
+                            continue;
+                        };
+                        if !m.is_state_driven() || !m.reads_entity(entity_id) {
+                            continue;
+                        }
+                        let scoped = state.scoped_entities(&m.reads, ts);
+                        let clock = m.clock.then_some((ts, lat, lon));
+                        match ScriptEngine::eval_state_automation(
                             &auto.path,
                             &auto.source,
-                            &ev.payload,
-                            &snap,
-                            ts,
-                            lat,
-                            lon,
+                            &scoped,
+                            clock,
                         ) {
                             Ok(list) => apply_sim_actions(
                                 &mut state,
@@ -1521,32 +1650,83 @@ pub fn simulate(
                         }
                     }
                 }
-            }
+                EventPayload::ButtonPressed { entity_id, .. } => {
+                    if let Ok(ev_json) = serde_json::to_value(&ev.payload) {
+                        for auto in &config.automations {
+                            let Some(m) = manifests.get(&auto.name) else {
+                                continue;
+                            };
+                            if !m.matches_button(entity_id) {
+                                continue;
+                            }
+                            let scoped = state.scoped_entities(&m.reads, ts);
+                            let clock = m.clock.then_some((ts, lat, lon));
+                            match ScriptEngine::eval_triggered_automation(
+                                &auto.path,
+                                &auto.source,
+                                &ev_json,
+                                &scoped,
+                                clock,
+                            ) {
+                                Ok(list) => apply_sim_actions(
+                                    &mut state,
+                                    &auto.name,
+                                    list,
+                                    ts,
+                                    trace_id,
+                                    &mut actions,
+                                ),
+                                Err(e) => errors.push(e.to_string()),
+                            }
+                        }
+                    }
+                }
+                EventPayload::LeaseAcquired {
+                    entity_id,
+                    owner,
+                    priority,
+                    desired,
+                    reason,
+                    expires_at,
+                    ..
+                } if *priority != LeasePriority::Automation => {
+                    let ttl = expires_at
+                        .map(|exp| exp.signed_duration_since(ts))
+                        .filter(|d| *d > Duration::zero());
+                    let _ = state.apply_lease_request(
+                        entity_id,
+                        owner.clone(),
+                        *priority,
+                        desired.clone(),
+                        reason.clone(),
+                        ttl,
+                        ts,
+                        trace_id,
+                    );
+                }
+                EventPayload::LeaseReleased {
+                    entity_id, owner, ..
+                } => {
+                    let _ = state.release_lease(entity_id, owner, ts, trace_id);
+                }
+                _ => {}
+            },
             Step::Tick(t) => {
-                let snap = state.snapshot(t);
-                let inputs = state.resolved_inputs();
                 for auto in &config.automations {
-                    match ScriptEngine::eval_schedule(
+                    let Some(m) = manifests.get(&auto.name) else {
+                        continue;
+                    };
+                    if !m.is_state_driven() {
+                        continue;
+                    }
+                    let scoped = state.scoped_entities(&m.reads, t);
+                    let clock = m.clock.then_some((t, lat, lon));
+                    match ScriptEngine::eval_state_automation(
                         &auto.path,
                         &auto.source,
-                        &inputs,
-                        t,
-                        lat,
-                        lon,
+                        &scoped,
+                        clock,
                     ) {
-                        Ok(Some(list)) => apply_sim_actions(
-                            &mut state,
-                            &auto.name,
-                            list,
-                            t,
-                            trace_id,
-                            &mut actions,
-                        ),
-                        Ok(None) => {}
-                        Err(e) => errors.push(e.to_string()),
-                    }
-                    match ScriptEngine::eval_reconcile(&auto.path, &auto.source, &snap, t, lat, lon)
-                    {
                         Ok(list) => apply_sim_actions(
                             &mut state,
                             &auto.name,
@@ -1778,60 +1958,68 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_on_action_with_triggers_delays_and_media_state() {
+    fn evaluates_action_automation_and_enforces_reads_writes_clock() {
         let src = r#"
-def on_action(action, args, world, clock):
-    if action != "select_input":
-        return None
-    target = args.get("input", "")
+def run(event, ctx):
+    target = event["args"].get("input", "")
     if target != "ps5":
         return []
     steps = [
         trigger("living_room.avstar", "input_1", reason = "select ps5"),
         trigger("living_room.tv", "hdmi_3", delay_ms = 250),
     ]
-    if media_state(world, "living_room.tv") != "playing":
+    if media_state(ctx, "living_room.tv") != "playing":
         steps.append(trigger("living_room.tv", "power_on", delay_ms = 500))
         steps.append(trigger("living_room.tv", "hdmi_3", after_secs = 8))
     return steps
+
+automation(
+    on = [action("select_input")],
+    reads = ["living_room.tv"],
+    writes = ["living_room.avstar", "living_room.tv"],
+    run = run,
+)
 "#;
-        let snap = EntitySnapshot {
-            entities: BTreeMap::new(),
-            rooms: BTreeMap::new(),
-            groups: BTreeMap::new(),
-            inputs: BTreeMap::new(),
-        };
+        let manifest = ScriptEngine::inspect_automation("media.star", src).unwrap();
+        assert!(manifest.matches_action("select_input"));
+        assert!(!manifest.matches_action("other"));
+        assert_eq!(manifest.reads, vec!["living_room.tv"]);
+        assert_eq!(
+            manifest.writes,
+            vec!["living_room.avstar", "living_room.tv"]
+        );
+        assert!(!manifest.clock);
+
         let now = Utc.with_ymd_and_hms(2026, 6, 21, 20, 0, 0).unwrap();
-        let mut args = BTreeMap::new();
-        args.insert("input".into(), serde_json::json!("ps5"));
-
-        // Unhandled action returns None
-        let unhandled = ScriptEngine::eval_on_action(
-            "media.star",
-            src,
-            "other",
-            &args,
-            &snap,
-            now,
-            47.6,
-            -122.3,
-        )
-        .unwrap();
-        assert!(unhandled.is_none());
-
-        // Handled action returns ordered triggers with exact delay_ms values
-        let actions = ScriptEngine::eval_on_action(
-            "media.star",
-            src,
-            "select_input",
-            &args,
-            &snap,
-            now,
-            47.6,
-            -122.3,
-        )
-        .unwrap()
-        .expect("action should be handled");
+        let mut entities = BTreeMap::new();
+        entities.insert(
+            "living_room.tv".to_string(),
+            EntityView {
+                id: "living_room.tv".into(),
+                name: "TV".into(),
+                room: "living_room".into(),
+                tags: vec![],
+                declared_traits: vec![TraitKind::MediaPlayer, TraitKind::TriggerOnly],
+                observed: BTreeMap::new(),
+                active_leases: vec![],
+                matter_expose: false,
+                is_virtual: false,
+                trait_meta: BTreeMap::new(),
+                automation_wants: BTreeMap::new(),
+                next_scheduled: None,
+                schedule_readers: vec![],
+                schedule_upcoming: vec![],
+                trigger_actions: vec![],
+            },
+        );
+        let ev = serde_json::json!({
+            "type": "action",
+            "action": "select_input",
+            "args": { "input": "ps5" },
+        });
+        let actions =
+            ScriptEngine::eval_triggered_automation("media.star", src, &ev, &entities, None)
+                .unwrap();
         assert_eq!(actions.len(), 4);
         assert_eq!(
             actions[0],
@@ -1845,17 +2033,6 @@ def on_action(action, args, world, clock):
             }
         );
         assert_eq!(
-            actions[1],
-            ScriptAction::Intent {
-                entity_id: "living_room.tv".into(),
-                desired: TraitValue::TriggerOnly {
-                    action: Some("hdmi_3".into()),
-                },
-                reason: "trigger".into(),
-                delay_ms: Some(250),
-            }
-        );
-        assert_eq!(
             actions[3],
             ScriptAction::Intent {
                 entity_id: "living_room.tv".into(),
@@ -1866,6 +2043,48 @@ def on_action(action, args, world, clock):
                 delay_ms: Some(8000),
             }
         );
+
+        // Enforces declared reads: reading an undeclared entity errors.
+        let bad_read = r#"
+def run(ctx):
+    return [intent("living_room.tv", power = is_on(ctx, "secret.door"))]
+automation(reads = [], writes = ["living_room.tv"], run = run)
+"#;
+        let err =
+            ScriptEngine::eval_state_automation("bad_read.star", bad_read, &BTreeMap::new(), None)
+                .unwrap_err();
+        assert!(err.to_string().contains("declared reads"), "got: {err}");
+
+        // Enforces declared writes: emitting an intent for an undeclared entity errors.
+        let bad_write = r#"
+def run(ctx):
+    return [intent("secret.lock", power = False)]
+automation(reads = [], writes = ["living_room.tv"], run = run)
+"#;
+        let err = ScriptEngine::eval_state_automation(
+            "bad_write.star",
+            bad_write,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("declared writes"), "got: {err}");
+
+        // Enforces declared clock: reading ctx["clock"] without clock = True errors.
+        let bad_clock = r#"
+def run(ctx):
+    _ = ctx["clock"]["now"]
+    return []
+automation(reads = [], writes = [], run = run)
+"#;
+        let err = ScriptEngine::eval_state_automation(
+            "bad_clock.star",
+            bad_clock,
+            &BTreeMap::new(),
+            Some((now, 47.6, -122.3)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("clock"), "got: {err}");
     }
 
     #[test]
@@ -1883,7 +2102,6 @@ def dashboard(world):
             entities: BTreeMap::new(),
             rooms: BTreeMap::new(),
             groups: BTreeMap::new(),
-            inputs: BTreeMap::new(),
         };
         let page = ScriptEngine::eval_dashboard("media.star", src, &snap).unwrap();
         assert_eq!(page.id, "media_center");
@@ -1904,7 +2122,7 @@ def dashboard(world):
     }
 
     #[test]
-    fn plans_exact_schedule_transitions_and_tracks_inputs() {
+    fn plans_exact_schedule_transitions_and_tracks_reads() {
         let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo-home");
         let cfg = DomusConfig::load_dir(&demo).unwrap();
         let grow = cfg
@@ -1912,27 +2130,38 @@ def dashboard(world):
             .iter()
             .find(|a| a.name == "grow_lights")
             .unwrap();
+        let manifest = ScriptEngine::inspect_automation(&grow.path, &grow.source).unwrap();
+        assert!(manifest.is_deterministic_schedule(&cfg));
+        assert_eq!(manifest.reads, vec!["living_room.grow_light_daily_hours"]);
+
         let morning_utc = Utc.with_ymd_and_hms(2026, 6, 21, 15, 0, 0).unwrap();
-        let mut inputs = BTreeMap::new();
-        inputs.insert("grow_light_daily_hours".into(), serde_json::json!(6.0));
+        let mut state = KernelState::new(cfg.clone());
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            (
+                "living_room.grow_light_daily_hours".into(),
+                TraitKind::Number,
+            ),
+            TraitValue::Number { value: 6.0 },
+        );
+        state.seed_virtual_defaults(&overrides, morning_utc);
+        let scoped = state.scoped_entities(&manifest.reads, morning_utc);
 
         let PlannedSchedule { current, upcoming } = ScriptEngine::plan_schedule(
             &grow.path,
             &grow.source,
-            &inputs,
+            &scoped,
             morning_utc,
             cfg.location.latitude,
             cfg.location.longitude,
             48,
             4,
         )
-        .unwrap()
-        .expect("grow_lights should define schedule");
+        .unwrap();
 
         // Morning (8 AM PDT) is before the 6h solar-noon window -> currently off.
         assert_eq!(current.len(), 2);
         assert!(upcoming.len() >= 2);
-        // First transition turns both grow lights ON, second turns both OFF exactly 6h later (+1s inclusive <=).
         assert_eq!(upcoming[0].changes.len(), 2);
         assert!(
             upcoming[0]
@@ -1952,10 +2181,6 @@ def dashboard(world):
             (span_secs - 6 * 3600).abs() <= 2,
             "expected ~6h window, got {span_secs}s"
         );
-        assert_eq!(
-            ScriptEngine::referenced_inputs(&grow.source, &cfg.inputs),
-            vec!["grow_light_daily_hours"]
-        );
 
         // Regression test: December apparent solar days exceed 24h by ~28s;
         // probing across local solar midnight must never produce a bogus flash.
@@ -1965,15 +2190,14 @@ def dashboard(world):
         let dec_plan = ScriptEngine::plan_schedule(
             &grow.path,
             &grow.source,
-            &inputs,
+            &scoped,
             dec_evening_utc,
             cfg.location.latitude,
             cfg.location.longitude,
             24,
             4,
         )
-        .unwrap()
-        .expect("grow_lights should define schedule");
+        .unwrap();
         assert!(dec_plan.upcoming.len() >= 2);
         let dec_span = (dec_plan.upcoming[1].at - dec_plan.upcoming[0].at).num_seconds();
         assert!(

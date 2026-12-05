@@ -22,14 +22,13 @@ pub(super) fn compute_definition(
     let line = text.lines().nth(pos.line as usize)?;
     let col_bytes = utf16_col_to_byte(line, pos.character);
 
-    // 1. String literal -> jump to entity / room / scene / param definition in TOML
+    // 1. String literal -> jump to entity / room / scene definition in TOML
     // Build one bounded TOML snapshot per request so disk I/O never repeats.
     if let Some((lit, _, _)) = quoted_literal_at(line, col_bytes) {
         let is_entity = cfg.entities.contains_key(&lit);
         let is_room = cfg.rooms.contains_key(&lit);
         let is_scene = cfg.scenes.contains_key(&lit);
-        let is_input = cfg.inputs.contains_key(&lit);
-        if is_entity || is_room || is_scene || is_input {
+        if is_entity || is_room || is_scene {
             let sources = collect_toml_sources(config_dir, open_toml);
             if is_entity && let Some(loc) = find_toml_section_in_sources(&sources, "entities", &lit)
             {
@@ -39,9 +38,6 @@ pub(super) fn compute_definition(
                 return Some(loc);
             }
             if is_scene && let Some(loc) = find_toml_section_in_sources(&sources, "scenes", &lit) {
-                return Some(loc);
-            }
-            if is_input && let Some(loc) = find_toml_section_in_sources(&sources, "inputs", &lit) {
                 return Some(loc);
             }
         }

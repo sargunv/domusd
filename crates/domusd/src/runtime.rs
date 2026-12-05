@@ -10,9 +10,9 @@ use chrono::{Duration, Utc};
 use domus_agent::AgentConfig;
 use domus_core::config::{AutomationFile, BridgesConfig};
 use domus_core::{
-    AutomationState, BridgeMessage, DashboardPage, DiscoveredDevice, DomusConfig, DriverHealth,
-    EventPayload, ExplainReport, InputOverride, InputView, KernelEvent, KernelState, LeasePriority,
-    ObservedTrait, SchedulePlan, TraceSpan, TraitKind, TraitValue, ValueQuality,
+    AutomationManifest, AutomationState, BridgeMessage, DashboardPage, DiscoveredDevice,
+    DomusConfig, DriverHealth, EventPayload, ExplainReport, KernelEvent, KernelState,
+    LeasePriority, ObservedTrait, SchedulePlan, TraceSpan, TraitKind, TraitValue, ValueQuality,
 };
 use domus_drivers::{
     AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DriverDispatcher, DriverEvent,
@@ -147,7 +147,16 @@ impl KernelRuntime {
             .with_context(|| format!("loading config from {}", config_dir.display()))?;
         let now = Utc::now();
         let cfg_check = config.clone();
-        tokio::task::spawn_blocking(move || ScriptEngine::validate_config(&cfg_check, now))
+        let manifests =
+            tokio::task::spawn_blocking(move || -> Result<BTreeMap<String, AutomationManifest>> {
+                ScriptEngine::validate_config(&cfg_check, now)?;
+                let mut map = BTreeMap::new();
+                for auto in &cfg_check.automations {
+                    let m = ScriptEngine::inspect_automation(&auto.path, &auto.source)?;
+                    map.insert(auto.name.clone(), m);
+                }
+                Ok(map)
+            })
             .await
             .context("starlark validation task panicked")?
             .context("validating Starlark automations and dashboards")?;
@@ -155,18 +164,14 @@ impl KernelRuntime {
         ensure_git_initialized(&config_dir, config.git_mode);
 
         let mut kernel_state = KernelState::new(config.clone());
+        kernel_state.automation_manifests = manifests;
         let saved_leases = store.load_leases().await?;
         kernel_state.arbitrator.load_leases(saved_leases);
         for health in store.load_driver_health().await? {
             kernel_state.drivers.insert(health.driver.clone(), health);
         }
-        for (key, ov) in store.load_input_overrides().await? {
-            if let Some(spec) = config.inputs.get(&key)
-                && spec.validate_value(&key, &ov.value).is_ok()
-            {
-                kernel_state.input_overrides.insert(key, ov);
-            }
-        }
+        let persisted_virtual = store.load_virtual_states().await?;
+        kernel_state.seed_virtual_defaults(&persisted_virtual, now);
         kernel_state.automation_states = store.load_automation_states().await?;
 
         let (matter, mut matter_cmd_rx) = MatterBridge::start(matter_config, &config);
@@ -225,6 +230,7 @@ impl KernelRuntime {
         });
 
         runtime.refresh_schedules().await;
+        runtime.run_state_automations(false).await;
         runtime.spawn_background_tasks(&config).await;
         Ok(runtime)
     }
@@ -285,13 +291,13 @@ impl KernelRuntime {
             }
         });
 
-        // 3. State-driven `reconcile(world, clock)` ticker (30s)
+        // 3. Clock ticker (30s) for non-schedule state automations that declare `clock = True`
         let rt_rec = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 interval.tick().await;
-                rt_rec.run_reconcile_pass().await;
+                rt_rec.run_state_automations(true).await;
             }
         });
 
@@ -871,38 +877,66 @@ impl KernelRuntime {
         now: chrono::DateTime<Utc>,
         trace_id: Uuid,
     ) {
-        let (snap, autos, lat, lon) = {
+        if let EventPayload::TraitObserved { entity_id, .. } = payload {
+            self.react_to_entity_change(entity_id, now, trace_id).await;
+            return;
+        }
+        let Ok(event_json) = serde_json::to_value(payload) else {
+            return;
+        };
+        struct TriggeredWork {
+            auto: AutomationFile,
+            manifest: AutomationManifest,
+            scoped: BTreeMap<String, domus_core::EntityView>,
+        }
+        let (work, lat, lon): (Vec<TriggeredWork>, f64, f64) = {
             let st = self.state.read().await;
-            let enabled_autos: Vec<AutomationFile> = st
+            let lat = st.config.location.latitude;
+            let lon = st.config.location.longitude;
+            let items = st
                 .config
                 .automations
                 .iter()
-                .filter(|a| st.is_automation_enabled(&a.name))
-                .cloned()
+                .filter_map(|auto| {
+                    if !st.is_automation_enabled(&auto.name) {
+                        return None;
+                    }
+                    let manifest = st.automation_manifests.get(&auto.name)?;
+                    let matched = match payload {
+                        EventPayload::ButtonPressed { entity_id, .. } => {
+                            manifest.matches_button(entity_id)
+                        }
+                        EventPayload::LeaseExpired {
+                            entity_id, owner, ..
+                        } => manifest.matches_lease_expired(entity_id, owner),
+                        _ => false,
+                    };
+                    if !matched {
+                        return None;
+                    }
+                    let scoped = st.scoped_entities(&manifest.reads, now);
+                    Some(TriggeredWork {
+                        auto: auto.clone(),
+                        manifest: manifest.clone(),
+                        scoped,
+                    })
+                })
                 .collect();
-            (
-                st.snapshot(now),
-                enabled_autos,
-                st.config.location.latitude,
-                st.config.location.longitude,
-            )
+            (items, lat, lon)
         };
-        for auto in autos {
+        for TriggeredWork {
+            auto,
+            manifest,
+            scoped,
+        } in work
+        {
             let started = Instant::now();
             let path = auto.path.clone();
             let source = auto.source.clone();
-            let payload_cloned = payload.clone();
-            let snap_cloned = snap.clone();
+            let ev_cloned = event_json.clone();
+            let clock = manifest.clock.then_some((now, lat, lon));
             let eval_res = tokio::task::spawn_blocking(move || {
-                ScriptEngine::eval_on_event(
-                    &path,
-                    &source,
-                    &payload_cloned,
-                    &snap_cloned,
-                    now,
-                    lat,
-                    lon,
-                )
+                ScriptEngine::eval_triggered_automation(&path, &source, &ev_cloned, &scoped, clock)
             })
             .await;
             match eval_res {
@@ -919,63 +953,134 @@ impl KernelRuntime {
                 }
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) => {
-                    warn!(automation = %auto.name, error = %err, "on_event script error");
+                    warn!(automation = %auto.name, error = %err, "triggered automation script error");
                 }
                 Err(err) => {
-                    warn!(automation = %auto.name, error = %err, "on_event blocking task failed");
+                    warn!(automation = %auto.name, error = %err, "triggered automation blocking task failed");
                 }
             }
         }
     }
 
-    pub async fn run_reconcile_pass(&self) {
+    /// React immediately to an entity's observed state changing: re-plan any
+    /// deterministic scheduled automation reading it, and re-evaluate any
+    /// reactive state automation reading it.
+    async fn react_to_entity_change(
+        &self,
+        entity_id: &str,
+        now: chrono::DateTime<Utc>,
+        trace_id: Uuid,
+    ) {
+        let (needs_schedule_refresh, reactive_work) = {
+            let st = self.state.read().await;
+            let lat = st.config.location.latitude;
+            let lon = st.config.location.longitude;
+            let mut sched_hit = false;
+            let mut reactive = Vec::new();
+            for auto in &st.config.automations {
+                if !st.is_automation_enabled(&auto.name) {
+                    continue;
+                }
+                let Some(manifest) = st.automation_manifests.get(&auto.name) else {
+                    continue;
+                };
+                if !manifest.is_state_driven() || !manifest.reads_entity(entity_id) {
+                    continue;
+                }
+                if manifest.is_deterministic_schedule(&st.config) {
+                    sched_hit = true;
+                } else {
+                    let scoped = st.scoped_entities(&manifest.reads, now);
+                    reactive.push((auto.clone(), manifest.clone(), scoped, lat, lon));
+                }
+            }
+            (sched_hit, reactive)
+        };
+
+        if needs_schedule_refresh {
+            self.refresh_schedules().await;
+            self.schedule_wake.notify_one();
+        }
+
+        for (auto, manifest, scoped, lat, lon) in reactive_work {
+            self.run_one_state_automation(&auto, &manifest, scoped, now, lat, lon, trace_id)
+                .await;
+        }
+    }
+
+    /// Evaluate all enabled non-schedule state automations (optionally restricted
+    /// to those declaring `clock = True` for the periodic clock ticker).
+    pub async fn run_state_automations(&self, clock_only: bool) {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (snap, autos, lat, lon) = {
+        let work = {
             let st = self.state.read().await;
-            let enabled_autos: Vec<AutomationFile> = st
-                .config
+            let lat = st.config.location.latitude;
+            let lon = st.config.location.longitude;
+            st.config
                 .automations
                 .iter()
-                .filter(|a| st.is_automation_enabled(&a.name))
-                .cloned()
-                .collect();
-            (
-                st.snapshot(now),
-                enabled_autos,
-                st.config.location.latitude,
-                st.config.location.longitude,
-            )
-        };
-        for auto in autos {
-            let started = Instant::now();
-            let path = auto.path.clone();
-            let source = auto.source.clone();
-            let snap_cloned = snap.clone();
-            let eval_res = tokio::task::spawn_blocking(move || {
-                ScriptEngine::eval_reconcile(&path, &source, &snap_cloned, now, lat, lon)
-            })
-            .await;
-            match eval_res {
-                Ok(Ok(actions)) => {
-                    if !actions.is_empty() {
-                        self.apply_script_actions(
-                            &auto.name,
-                            true,
-                            actions,
-                            now,
-                            trace_id,
-                            started.elapsed().as_micros() as i64,
-                        )
-                        .await;
+                .filter_map(|auto| {
+                    if !st.is_automation_enabled(&auto.name) {
+                        return None;
                     }
+                    let manifest = st.automation_manifests.get(&auto.name)?;
+                    if !manifest.is_state_driven() || manifest.is_deterministic_schedule(&st.config)
+                    {
+                        return None;
+                    }
+                    if clock_only && !manifest.clock {
+                        return None;
+                    }
+                    let scoped = st.scoped_entities(&manifest.reads, now);
+                    Some((auto.clone(), manifest.clone(), scoped, lat, lon))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (auto, manifest, scoped, lat, lon) in work {
+            self.run_one_state_automation(&auto, &manifest, scoped, now, lat, lon, trace_id)
+                .await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_one_state_automation(
+        &self,
+        auto: &AutomationFile,
+        manifest: &AutomationManifest,
+        scoped: BTreeMap<String, domus_core::EntityView>,
+        now: chrono::DateTime<Utc>,
+        lat: f64,
+        lon: f64,
+        trace_id: Uuid,
+    ) {
+        let started = Instant::now();
+        let path = auto.path.clone();
+        let source = auto.source.clone();
+        let clock = manifest.clock.then_some((now, lat, lon));
+        let eval_res = tokio::task::spawn_blocking(move || {
+            ScriptEngine::eval_state_automation(&path, &source, &scoped, clock)
+        })
+        .await;
+        match eval_res {
+            Ok(Ok(actions)) => {
+                if !actions.is_empty() {
+                    self.apply_script_actions(
+                        &auto.name,
+                        true,
+                        actions,
+                        now,
+                        trace_id,
+                        started.elapsed().as_micros() as i64,
+                    )
+                    .await;
                 }
-                Ok(Err(err)) => {
-                    warn!(automation = %auto.name, error = %err, "reconcile script error");
-                }
-                Err(err) => {
-                    warn!(automation = %auto.name, error = %err, "reconcile blocking task failed");
-                }
+            }
+            Ok(Err(err)) => {
+                warn!(automation = %auto.name, error = %err, "state automation script error");
+            }
+            Err(err) => {
+                warn!(automation = %auto.name, error = %err, "state automation blocking task failed");
             }
         }
     }
@@ -1005,50 +1110,49 @@ impl KernelRuntime {
     ) -> Result<Option<ActionInvokeResult>> {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (snap, autos, lat, lon) = {
+        let event_json = json!({
+            "type": "action",
+            "action": action,
+            "args": args,
+        });
+        let work = {
             let st = self.state.read().await;
-            let enabled_autos: Vec<AutomationFile> = st
-                .config
+            let lat = st.config.location.latitude;
+            let lon = st.config.location.longitude;
+            st.config
                 .automations
                 .iter()
-                .filter(|a| st.is_automation_enabled(&a.name))
-                .cloned()
-                .collect();
-            (
-                st.snapshot(now),
-                enabled_autos,
-                st.config.location.latitude,
-                st.config.location.longitude,
-            )
+                .filter_map(|auto| {
+                    if !st.is_automation_enabled(&auto.name) {
+                        return None;
+                    }
+                    let manifest = st.automation_manifests.get(&auto.name)?;
+                    if !manifest.matches_action(action) {
+                        return None;
+                    }
+                    let scoped = st.scoped_entities(&manifest.reads, now);
+                    Some((auto.clone(), manifest.clone(), scoped, lat, lon))
+                })
+                .collect::<Vec<_>>()
         };
         let mut handled_by = Vec::new();
         let mut immediate_actions = 0usize;
         let mut delayed_actions = 0usize;
 
-        for auto in autos {
+        for (auto, manifest, scoped, lat, lon) in work {
             let started = Instant::now();
             let path = auto.path.clone();
             let source = auto.source.clone();
-            let act_owned = action.to_string();
-            let args_cloned = args.clone();
-            let snap_cloned = snap.clone();
+            let ev_cloned = event_json.clone();
+            let clock = manifest.clock.then_some((now, lat, lon));
             let eval_res = tokio::task::spawn_blocking(move || {
-                ScriptEngine::eval_on_action(
-                    &path,
-                    &source,
-                    &act_owned,
-                    &args_cloned,
-                    &snap_cloned,
-                    now,
-                    lat,
-                    lon,
-                )
+                ScriptEngine::eval_triggered_automation(&path, &source, &ev_cloned, &scoped, clock)
             })
             .await
-            .context("on_action blocking task panicked")?;
+            .context("action automation blocking task panicked")?;
 
             match eval_res {
-                Ok(Some(actions)) => {
+                Ok(actions) => {
                     handled_by.push(auto.name.clone());
                     let (imm, del) = self
                         .apply_script_actions(
@@ -1063,7 +1167,6 @@ impl KernelRuntime {
                     immediate_actions += imm;
                     delayed_actions += del;
                 }
-                Ok(None) => {}
                 Err(err) => {
                     anyhow::bail!(
                         "automation '{}' failed on action '{}': {err}",
@@ -1283,63 +1386,60 @@ impl KernelRuntime {
         (immediate_count, delayed_count)
     }
 
-    /// Evaluate all enabled `def schedule(clock, inputs):` automations at `now`,
+    /// Evaluate all enabled deterministic scheduled automations at `now`,
     /// apply their current intents, cache their upcoming exact transitions over
     /// the next 48 hours, and return the earliest upcoming transition timestamp.
     pub async fn refresh_schedules(&self) -> Option<chrono::DateTime<Utc>> {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
-        let (inputs, declared_inputs, autos, lat, lon) = {
+        let work = {
             let st = self.state.read().await;
-            let enabled_sched: Vec<AutomationFile> = st
-                .config
+            let lat = st.config.location.latitude;
+            let lon = st.config.location.longitude;
+            st.config
                 .automations
                 .iter()
-                .filter(|a| {
-                    st.is_automation_enabled(&a.name) && ScriptEngine::defines_schedule(&a.source)
+                .filter_map(|auto| {
+                    if !st.is_automation_enabled(&auto.name) {
+                        return None;
+                    }
+                    let manifest = st.automation_manifests.get(&auto.name)?;
+                    if !manifest.is_deterministic_schedule(&st.config) {
+                        return None;
+                    }
+                    let scoped = st.scoped_entities(&manifest.reads, now);
+                    Some((auto.clone(), scoped, lat, lon))
                 })
-                .cloned()
-                .collect();
-            (
-                st.resolved_inputs(),
-                st.config.inputs.clone(),
-                enabled_sched,
-                st.config.location.latitude,
-                st.config.location.longitude,
-            )
+                .collect::<Vec<_>>()
         };
 
         let mut new_plans: BTreeMap<String, SchedulePlan> = BTreeMap::new();
         let mut earliest: Option<chrono::DateTime<Utc>> = None;
 
-        for auto in autos {
+        for (auto, scoped, lat, lon) in work {
             let started = Instant::now();
             let path = auto.path.clone();
             let source = auto.source.clone();
-            let inputs_cloned = inputs.clone();
             let eval_res = tokio::task::spawn_blocking(move || {
-                ScriptEngine::plan_schedule(&path, &source, &inputs_cloned, now, lat, lon, 48, 4)
+                ScriptEngine::plan_schedule(&path, &source, &scoped, now, lat, lon, 48, 4)
             })
             .await;
 
             match eval_res {
-                Ok(Ok(Some(domus_starlark::PlannedSchedule {
+                Ok(Ok(domus_starlark::PlannedSchedule {
                     current: current_actions,
                     upcoming,
-                }))) => {
+                })) => {
                     if let Some(first) = upcoming.first()
                         && earliest.is_none_or(|cur| first.at < cur)
                     {
                         earliest = Some(first.at);
                     }
-                    let input_keys =
-                        ScriptEngine::referenced_inputs(&auto.source, &declared_inputs);
                     new_plans.insert(
                         auto.name.clone(),
                         SchedulePlan {
                             computed_at: now,
                             upcoming,
-                            input_keys,
                         },
                     );
                     if !current_actions.is_empty() {
@@ -1354,7 +1454,6 @@ impl KernelRuntime {
                         .await;
                     }
                 }
-                Ok(Ok(None)) => {}
                 Ok(Err(err)) => {
                     warn!(automation = %auto.name, error = %err, "schedule script error");
                 }
@@ -1374,94 +1473,6 @@ impl KernelRuntime {
             .values()
             .filter_map(|plan| plan.upcoming.first().map(|t| t.at))
             .min()
-    }
-
-    pub async fn set_input_api(
-        &self,
-        key: &str,
-        value: serde_json::Value,
-        updated_by: String,
-    ) -> Result<Option<InputView>> {
-        let now = Utc::now();
-        let trace_id = Uuid::now_v7();
-        let ov = InputOverride {
-            value: value.clone(),
-            updated_at: now,
-            updated_by: updated_by.clone(),
-        };
-        {
-            let mut st = self.state.write().await;
-            let Some(spec) = st.config.inputs.get(key) else {
-                return Ok(None);
-            };
-            spec.validate_value(key, &value)
-                .map_err(|msg| anyhow::anyhow!("{msg}"))?;
-            st.input_overrides.insert(key.to_string(), ov.clone());
-        }
-        self.store.upsert_input_override(key, &ov).await?;
-        self.refresh_schedules().await;
-        self.schedule_wake.notify_one();
-        self.run_reconcile_pass().await;
-        self.publish_event(KernelEvent {
-            id: Uuid::now_v7(),
-            trace_id,
-            timestamp: now,
-            payload: EventPayload::InputChanged {
-                key: key.to_string(),
-                value,
-                updated_by,
-            },
-        })
-        .await;
-        let view = self
-            .state
-            .read()
-            .await
-            .input_views()
-            .into_iter()
-            .find(|v| v.key == key);
-        Ok(view)
-    }
-
-    pub async fn reset_input_api(
-        &self,
-        key: &str,
-        updated_by: String,
-    ) -> Result<Option<InputView>> {
-        let now = Utc::now();
-        let trace_id = Uuid::now_v7();
-        let default_val = {
-            let mut st = self.state.write().await;
-            let Some(spec) = st.config.inputs.get(key) else {
-                return Ok(None);
-            };
-            let default_val = spec.default.clone();
-            st.input_overrides.remove(key);
-            default_val
-        };
-        self.store.delete_input_override(key).await?;
-        self.refresh_schedules().await;
-        self.schedule_wake.notify_one();
-        self.run_reconcile_pass().await;
-        self.publish_event(KernelEvent {
-            id: Uuid::now_v7(),
-            trace_id,
-            timestamp: now,
-            payload: EventPayload::InputChanged {
-                key: key.to_string(),
-                value: default_val,
-                updated_by,
-            },
-        })
-        .await;
-        let view = self
-            .state
-            .read()
-            .await
-            .input_views()
-            .into_iter()
-            .find(|v| v.key == key);
-        Ok(view)
     }
 
     pub async fn set_automation_enabled_api(
@@ -1511,7 +1522,7 @@ impl KernelRuntime {
         }
         if enabled {
             self.refresh_schedules().await;
-            self.run_reconcile_pass().await;
+            self.run_state_automations(false).await;
         }
         self.schedule_wake.notify_one();
         self.publish_event(KernelEvent {
@@ -1580,6 +1591,19 @@ impl KernelRuntime {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
         let started = Instant::now();
+        {
+            let st = self.state.read().await;
+            if let Some(binding) = st
+                .config
+                .entities
+                .get(entity_id)
+                .and_then(|spec| spec.traits.get(&desired.kind()))
+            {
+                binding
+                    .validate_trait_value(entity_id, &desired)
+                    .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+            }
+        }
         let _persist_guard = self.lease_persist_lock.lock().await;
         let mutation = {
             let mut st = self.state.write().await;
@@ -1603,8 +1627,18 @@ impl KernelRuntime {
                 .await,
         );
         let events_count = all_events.len();
+        let mut observed_entities = Vec::new();
         for ev in all_events {
+            if let EventPayload::TraitObserved {
+                entity_id: ref eid, ..
+            } = ev.payload
+            {
+                observed_entities.push(eid.clone());
+            }
             self.publish_event(ev).await;
+        }
+        for eid in observed_entities {
+            self.react_to_entity_change(&eid, now, trace_id).await;
         }
         self.record_span(TraceSpan {
             trace_id,
@@ -1642,8 +1676,18 @@ impl KernelRuntime {
                 .await,
         );
         let events_count = all_events.len();
+        let mut observed_entities = Vec::new();
         for ev in all_events {
+            if let EventPayload::TraitObserved {
+                entity_id: ref eid, ..
+            } = ev.payload
+            {
+                observed_entities.push(eid.clone());
+            }
             self.publish_event(ev).await;
+        }
+        for eid in observed_entities {
+            self.react_to_entity_change(&eid, now, trace_id).await;
         }
         Ok((events_count, cmds_count, trace_id))
     }
@@ -1691,8 +1735,18 @@ impl KernelRuntime {
                 .await,
         );
         let total_events = collected.len();
+        let mut observed_entities = Vec::new();
         for ev in collected {
+            if let EventPayload::TraitObserved {
+                entity_id: ref eid, ..
+            } = ev.payload
+            {
+                observed_entities.push(eid.clone());
+            }
             self.publish_event(ev).await;
+        }
+        for eid in observed_entities {
+            self.react_to_entity_change(&eid, now, trace_id).await;
         }
         Ok((total_events, total_cmds, trace_id))
     }
@@ -1769,9 +1823,19 @@ impl KernelRuntime {
         let cfg = DomusConfig::load_dir(&self.config_dir)?;
         let cfg_check = cfg.clone();
         let now = Utc::now();
-        tokio::task::spawn_blocking(move || ScriptEngine::validate_config(&cfg_check, now))
+        let manifests =
+            tokio::task::spawn_blocking(move || -> Result<BTreeMap<String, AutomationManifest>> {
+                ScriptEngine::validate_config(&cfg_check, now)?;
+                let mut map = BTreeMap::new();
+                for auto in &cfg_check.automations {
+                    let m = ScriptEngine::inspect_automation(&auto.path, &auto.source)?;
+                    map.insert(auto.name.clone(), m);
+                }
+                Ok(map)
+            })
             .await
             .context("starlark validation task panicked")??;
+        let persisted_virtual = self.store.load_virtual_states().await?;
         let bridges_changed = self.bridges_dirty.load(Ordering::Acquire)
             || self.last_bridges.lock().await.as_ref() != Some(&cfg.bridges);
 
@@ -1788,6 +1852,8 @@ impl KernelRuntime {
         {
             let mut st = self.state.write().await;
             st.reload_config(cfg.clone());
+            st.automation_manifests = manifests;
+            st.seed_virtual_defaults(&persisted_virtual, now);
             if !bridges_changed {
                 // Seed newly bound `(entity_id, trait_kind)` entries directly from
                 // the raw driver observation cache without overwriting existing
@@ -1838,6 +1904,7 @@ impl KernelRuntime {
             info!("reloaded declarative config (kept live drivers connected)");
         }
         self.refresh_schedules().await;
+        self.run_state_automations(false).await;
         self.schedule_wake.notify_one();
         Ok(())
     }
@@ -1850,6 +1917,37 @@ impl KernelRuntime {
     ) -> Vec<KernelEvent> {
         let mut out = Vec::with_capacity(commands.len());
         for (eid, drv, val) in commands {
+            if drv == "virtual" {
+                if let Err(err) = self.store.upsert_virtual_state(&eid, &val, now).await {
+                    warn!(entity_id = %eid, error = %err, "failed to persist virtual entity state");
+                }
+                let obs_ev = {
+                    let mut st = self.state.write().await;
+                    st.record_observation(
+                        &eid,
+                        "virtual",
+                        val.clone(),
+                        ValueQuality::Ok,
+                        now,
+                        trace_id,
+                    )
+                };
+                self.matter.sync_observation(&eid, &val, ValueQuality::Ok);
+                if let Some(ev) = obs_ev {
+                    out.push(ev);
+                }
+                out.push(KernelEvent {
+                    id: Uuid::now_v7(),
+                    trace_id,
+                    timestamp: now,
+                    payload: EventPayload::CommandEmitted {
+                        entity_id: eid,
+                        driver: drv,
+                        desired: val,
+                    },
+                });
+                continue;
+            }
             let ext_device = {
                 let st = self.state.read().await;
                 st.config

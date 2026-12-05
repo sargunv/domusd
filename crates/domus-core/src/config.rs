@@ -319,121 +319,6 @@ pub struct BridgesConfig {
     pub smarthq: Option<SmartHqBridgeConfig>,
 }
 
-/// Declarative specification for a mutable automation input (`[inputs.<key>]`).
-///
-/// The `default` value lives in `domusd.toml`, while runtime overrides from
-/// dashboards or the API are persisted in SQLite.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct InputSpec {
-    pub default: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unit: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
-}
-
-impl InputSpec {
-    pub fn validate(&self, key: &str) -> Result<(), String> {
-        let is_num = self.default.as_f64().is_some();
-        let is_bool = self.default.is_boolean();
-        let is_str = self.default.is_string();
-        if !is_num && !is_bool && !is_str {
-            return Err(format!(
-                "input '{key}' default must be a number, boolean, or string"
-            ));
-        }
-        if let Some(n) = self.default.as_f64()
-            && !n.is_finite()
-        {
-            return Err(format!("input '{key}' default must be finite"));
-        }
-        if self.min.is_some() || self.max.is_some() || self.step.is_some() {
-            if !is_num {
-                return Err(format!(
-                    "input '{key}' specifies min/max/step but default is not numeric"
-                ));
-            }
-            if let Some(min) = self.min
-                && !min.is_finite()
-            {
-                return Err(format!("input '{key}' min must be finite"));
-            }
-            if let Some(max) = self.max
-                && !max.is_finite()
-            {
-                return Err(format!("input '{key}' max must be finite"));
-            }
-            if let (Some(min), Some(max)) = (self.min, self.max)
-                && min > max
-            {
-                return Err(format!("input '{key}' min ({min}) exceeds max ({max})"));
-            }
-            if let Some(step) = self.step
-                && (!step.is_finite() || step <= 0.0)
-            {
-                return Err(format!("input '{key}' step must be finite and positive"));
-            }
-        }
-        if !self.options.is_empty() {
-            if !is_str {
-                return Err(format!(
-                    "input '{key}' specifies options but default is not a string"
-                ));
-            }
-            if self.options.iter().any(|o| o.trim().is_empty()) {
-                return Err(format!("input '{key}' options must be non-empty strings"));
-            }
-        }
-        self.validate_value(key, &self.default)
-    }
-
-    pub fn validate_value(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {
-        if self.default.is_boolean() {
-            if !value.is_boolean() {
-                return Err(format!("input '{key}' expects a boolean"));
-            }
-            return Ok(());
-        }
-        if self.default.is_string() {
-            let Some(s) = value.as_str() else {
-                return Err(format!("input '{key}' expects a string"));
-            };
-            if !self.options.is_empty() && !self.options.iter().any(|o| o == s) {
-                return Err(format!(
-                    "input '{key}' value '{s}' is not one of {:?}",
-                    self.options
-                ));
-            }
-            return Ok(());
-        }
-        let Some(n) = value.as_f64() else {
-            return Err(format!("input '{key}' expects a number"));
-        };
-        if !n.is_finite() {
-            return Err(format!("input '{key}' value must be finite"));
-        }
-        if let Some(min) = self.min
-            && n < min
-        {
-            return Err(format!("input '{key}' value {n} is below min {min}"));
-        }
-        if let Some(max) = self.max
-            && n > max
-        {
-            return Err(format!("input '{key}' value {n} exceeds max {max}"));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RoomSpec {
     pub name: String,
@@ -441,7 +326,7 @@ pub struct RoomSpec {
     pub floor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TraitBinding {
     pub driver: String,
     #[serde(default)]
@@ -452,9 +337,178 @@ pub struct TraitBinding {
     /// multi-action `trigger_only` bindings (e.g. IR remotes or HDMI switches).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub actions: BTreeMap<String, String>,
+    /// Default value for `driver = "virtual"` control traits (`switchable`, `number`, `select`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+    /// Optional lower bound for `number` traits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// Optional upper bound for `number` traits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Optional UI step size for `number` traits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// Optional unit suffix (e.g. `"h"`, `"min"`, `"%"`) for `number` traits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Allowed choices for `select` traits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 impl TraitBinding {
+    pub fn is_virtual(&self) -> bool {
+        self.driver == "virtual"
+    }
+
+    /// Resolve the default `TraitValue` for a `driver = "virtual"` binding.
+    pub fn default_trait_value(&self, kind: TraitKind) -> Option<TraitValue> {
+        let raw = self.default.as_ref()?;
+        match kind {
+            TraitKind::Switchable => raw.as_bool().map(|on| TraitValue::Switchable { on }),
+            TraitKind::Number => raw
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(|value| TraitValue::Number { value }),
+            TraitKind::Select => raw.as_str().map(|s| TraitValue::Select {
+                value: s.to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Validate a desired `TraitValue` against bounds/options declared on this binding.
+    pub fn validate_trait_value(&self, entity_id: &str, value: &TraitValue) -> Result<(), String> {
+        match value {
+            TraitValue::Number { value: n } => {
+                if !n.is_finite() {
+                    return Err(format!("entity '{entity_id}' number value must be finite"));
+                }
+                if let Some(min) = self.min
+                    && *n < min
+                {
+                    return Err(format!("entity '{entity_id}' value {n} is below min {min}"));
+                }
+                if let Some(max) = self.max
+                    && *n > max
+                {
+                    return Err(format!("entity '{entity_id}' value {n} exceeds max {max}"));
+                }
+                Ok(())
+            }
+            TraitValue::Select { value: s } => {
+                if !self.options.is_empty() && !self.options.iter().any(|o| o == s) {
+                    return Err(format!(
+                        "entity '{entity_id}' value '{s}' is not one of {:?}",
+                        self.options
+                    ));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Validate metadata fields (`default`, `min`, `max`, `step`, `unit`, `options`).
+    pub fn validate_binding(&self, entity_id: &str, kind: TraitKind) -> Result<(), String> {
+        if self.is_virtual() {
+            if !matches!(
+                kind,
+                TraitKind::Switchable | TraitKind::Number | TraitKind::Select
+            ) {
+                return Err(format!(
+                    "entity '{entity_id}' trait '{}' cannot use driver 'virtual' (supported: switchable, number, select)",
+                    kind.as_str()
+                ));
+            }
+            let Some(default_val) = self.default_trait_value(kind) else {
+                return Err(format!(
+                    "virtual entity '{entity_id}' trait '{}' must specify a valid 'default'",
+                    kind.as_str()
+                ));
+            };
+            self.validate_bounds_and_options(entity_id, kind)?;
+            self.validate_trait_value(entity_id, &default_val)?;
+            return Ok(());
+        }
+
+        if self.default.is_some() {
+            return Err(format!(
+                "entity '{entity_id}' trait '{}' specifies 'default' but driver is '{}' (expected 'virtual')",
+                kind.as_str(),
+                self.driver
+            ));
+        }
+        if self.device.trim().is_empty() && self.actions.is_empty() {
+            return Err(format!(
+                "entity '{entity_id}' trait '{}' must specify 'device' or 'actions'",
+                kind.as_str()
+            ));
+        }
+        for (act, dev) in &self.actions {
+            if act.trim().is_empty() || dev.trim().is_empty() {
+                return Err(format!(
+                    "entity '{entity_id}' trait '{}' has empty action name or device mapping",
+                    kind.as_str()
+                ));
+            }
+        }
+        self.validate_bounds_and_options(entity_id, kind)
+    }
+
+    fn validate_bounds_and_options(&self, entity_id: &str, kind: TraitKind) -> Result<(), String> {
+        if self.min.is_some() || self.max.is_some() || self.step.is_some() || self.unit.is_some() {
+            if kind != TraitKind::Number {
+                return Err(format!(
+                    "entity '{entity_id}' trait '{}' specifies min/max/step/unit which is only valid on 'number'",
+                    kind.as_str()
+                ));
+            }
+            if let Some(min) = self.min
+                && !min.is_finite()
+            {
+                return Err(format!("entity '{entity_id}' min must be finite"));
+            }
+            if let Some(max) = self.max
+                && !max.is_finite()
+            {
+                return Err(format!("entity '{entity_id}' max must be finite"));
+            }
+            if let (Some(min), Some(max)) = (self.min, self.max)
+                && min > max
+            {
+                return Err(format!(
+                    "entity '{entity_id}' min ({min}) exceeds max ({max})"
+                ));
+            }
+            if let Some(step) = self.step
+                && (!step.is_finite() || step <= 0.0)
+            {
+                return Err(format!(
+                    "entity '{entity_id}' step must be finite and positive"
+                ));
+            }
+        }
+        if kind == TraitKind::Select {
+            if self.options.is_empty() {
+                return Err(format!(
+                    "entity '{entity_id}' select trait must declare non-empty 'options'"
+                ));
+            }
+            if self.options.iter().any(|o| o.trim().is_empty()) {
+                return Err(format!(
+                    "entity '{entity_id}' select options must be non-empty strings"
+                ));
+            }
+        } else if !self.options.is_empty() {
+            return Err(format!(
+                "entity '{entity_id}' trait '{}' specifies 'options' which is only valid on 'select'",
+                kind.as_str()
+            ));
+        }
+        Ok(())
+    }
     /// Resolve the external driver device ID for a desired trait value.
     pub fn resolve_device(&self, desired: &TraitValue) -> Option<String> {
         if let TraitValue::TriggerOnly {
@@ -505,6 +559,13 @@ pub struct EntitySpec {
     pub matter_expose: bool,
 }
 
+impl EntitySpec {
+    /// True when every trait binding on this entity is backed by the built-in `virtual` driver.
+    pub fn is_virtual(&self) -> bool {
+        !self.traits.is_empty() && self.traits.values().all(TraitBinding::is_virtual)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupSpec {
     pub name: String,
@@ -544,9 +605,6 @@ pub struct RootFile {
     pub git_mode: GitMode,
     #[serde(default)]
     pub bridges: BridgesConfig,
-    /// Declarative mutable automation inputs with explicit defaults and bounds.
-    #[serde(default)]
-    pub inputs: BTreeMap<String, InputSpec>,
     /// Friendly `content_id` -> URI mappings for local media players (e.g. Sonos).
     #[serde(default)]
     pub media_presets: BTreeMap<String, String>,
@@ -587,7 +645,6 @@ pub struct DomusConfig {
     pub temperature_unit: TemperatureUnit,
     pub git_mode: GitMode,
     pub bridges: BridgesConfig,
-    pub inputs: BTreeMap<String, InputSpec>,
     #[serde(default)]
     pub media_presets: BTreeMap<String, String>,
     pub rooms: BTreeMap<String, RoomSpec>,
@@ -607,7 +664,6 @@ impl Default for DomusConfig {
             temperature_unit: TemperatureUnit::default(),
             git_mode: GitMode::Embedded,
             bridges: BridgesConfig::default(),
-            inputs: BTreeMap::new(),
             media_presets: BTreeMap::new(),
             rooms: BTreeMap::new(),
             entities: BTreeMap::new(),
@@ -647,7 +703,6 @@ impl DomusConfig {
             temperature_unit: root.temperature_unit,
             git_mode: root.git_mode,
             bridges: root.bridges,
-            inputs: root.inputs,
             media_presets: root.media_presets,
             rooms: root.rooms,
             entities: root.entities,
@@ -745,21 +800,10 @@ impl DomusConfig {
                     "entity '{id}' must declare at least one trait binding"
                 )));
             }
-            for (kind, binding) in &entity.traits {
-                if binding.device.trim().is_empty() && binding.actions.is_empty() {
-                    return Err(ConfigError::Validation(format!(
-                        "entity '{id}' trait '{}' must specify 'device' or 'actions'",
-                        kind.as_str()
-                    )));
-                }
-                for (act, dev) in &binding.actions {
-                    if act.trim().is_empty() || dev.trim().is_empty() {
-                        return Err(ConfigError::Validation(format!(
-                            "entity '{id}' trait '{}' has empty action name or device mapping",
-                            kind.as_str()
-                        )));
-                    }
-                }
+            for (&kind, binding) in &entity.traits {
+                binding
+                    .validate_binding(id, kind)
+                    .map_err(ConfigError::Validation)?;
             }
         }
 
@@ -790,10 +834,6 @@ impl DomusConfig {
                     )));
                 }
             }
-        }
-
-        for (key, input) in &self.inputs {
-            input.validate(key).map_err(ConfigError::Validation)?;
         }
 
         for rule in &self.guardrails {

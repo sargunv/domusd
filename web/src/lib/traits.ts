@@ -45,6 +45,8 @@ export const TRAIT_LABELS: Record<TraitKind, string> = {
   sensor: "Sensor",
   binary_sensor: "Presence",
   trigger_only: "Trigger",
+  number: "Value",
+  select: "Selection",
 };
 
 export function isTraitKind(kind: string): kind is TraitKind {
@@ -275,6 +277,17 @@ export function summarizeValue(
     }
     case "trigger_only":
       return str(value, "action") ?? "Ready";
+    case "number": {
+      const reading = num(value, "value");
+      if (reading === null) {
+        return "Unknown";
+      }
+      return Number.isInteger(reading)
+        ? String(reading)
+        : Number(reading.toFixed(2)).toString();
+    }
+    case "select":
+      return str(value, "value") ?? "Unknown";
     default: {
       const parts: string[] = [];
       for (const [key, field] of Object.entries(value)) {

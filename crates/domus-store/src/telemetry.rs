@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use domus_core::{
-    AutomationState, DiscoveredDevice, DriverHealth, DriverStatus, EventPayload, InputOverride,
-    KernelEvent, Lease, LeasePriority, TraceSpan, TraitKind, TraitValue,
+    AutomationState, DiscoveredDevice, DriverHealth, DriverStatus, EventPayload, KernelEvent,
+    Lease, LeasePriority, TraceSpan, TraitKind, TraitValue,
 };
 use sqlx::Row;
 
@@ -373,62 +373,48 @@ impl Store {
         Ok(())
     }
 
-    pub async fn load_input_overrides(
+    pub async fn load_virtual_states(
         &self,
-    ) -> Result<BTreeMap<String, InputOverride>, StoreError> {
+    ) -> Result<BTreeMap<(String, TraitKind), TraitValue>, StoreError> {
         let rows = sqlx::query(
-            "SELECT key, value_json, updated_at, updated_by
-             FROM input_overrides
-             ORDER BY key ASC",
+            "SELECT entity_id, trait_kind, value_json
+             FROM virtual_entity_state
+             ORDER BY entity_id ASC, trait_kind ASC",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut out = BTreeMap::new();
         for row in rows {
-            let key: String = row.get("key");
+            let entity_id: String = row.get("entity_id");
+            let kind_s: String = row.get("trait_kind");
             let value_s: String = row.get("value_json");
-            let updated_s: String = row.get("updated_at");
-            let updated_by: String = row.get("updated_by");
-            out.insert(
-                key,
-                InputOverride {
-                    value: serde_json::from_str(&value_s)?,
-                    updated_at: parse_dt(&updated_s)?,
-                    updated_by,
-                },
-            );
+            let kind: TraitKind = serde_json::from_str(&format!("\"{kind_s}\""))?;
+            let value: TraitValue = serde_json::from_str(&value_s)?;
+            out.insert((entity_id, kind), value);
         }
         Ok(out)
     }
 
-    pub async fn upsert_input_override(
+    pub async fn upsert_virtual_state(
         &self,
-        key: &str,
-        ov: &InputOverride,
+        entity_id: &str,
+        value: &TraitValue,
+        updated_at: DateTime<Utc>,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO input_overrides (key, value_json, updated_at, updated_by)
+            "INSERT INTO virtual_entity_state (entity_id, trait_kind, value_json, updated_at)
              VALUES (?, ?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET
+             ON CONFLICT(entity_id, trait_kind) DO UPDATE SET
                value_json = excluded.value_json,
-               updated_at = excluded.updated_at,
-               updated_by = excluded.updated_by",
+               updated_at = excluded.updated_at",
         )
-        .bind(key)
-        .bind(serde_json::to_string(&ov.value)?)
-        .bind(ov.updated_at.to_rfc3339())
-        .bind(&ov.updated_by)
+        .bind(entity_id)
+        .bind(value.kind().as_str())
+        .bind(serde_json::to_string(value)?)
+        .bind(updated_at.to_rfc3339())
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    pub async fn delete_input_override(&self, key: &str) -> Result<bool, StoreError> {
-        let res = sqlx::query("DELETE FROM input_overrides WHERE key = ?")
-            .bind(key)
-            .execute(&self.pool)
-            .await?;
-        Ok(res.rows_affected() > 0)
     }
 
     pub async fn load_automation_states(
@@ -501,7 +487,6 @@ fn event_meta(payload: &EventPayload) -> (&'static str, Option<&str>) {
         EventPayload::CommandEmitted { entity_id, .. } => {
             ("command_emitted", Some(entity_id.as_str()))
         }
-        EventPayload::InputChanged { .. } => ("input_changed", None),
         EventPayload::AutomationToggled { .. } => ("automation_toggled", None),
         EventPayload::GuardrailDenied { entity_id, .. } => {
             ("guardrail_denied", Some(entity_id.as_str()))

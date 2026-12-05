@@ -94,11 +94,6 @@ pub enum EventPayload {
         driver: String,
         desired: TraitValue,
     },
-    InputChanged {
-        key: String,
-        value: serde_json::Value,
-        updated_by: String,
-    },
     AutomationToggled {
         name: String,
         enabled: bool,
@@ -189,11 +184,6 @@ impl<'de> Deserialize<'de> for EventPayload {
                 entity_id: req_str("entity_id")?,
                 driver: req_str("driver")?,
                 desired: serde_json::from_value(field("desired")?).map_err(D::Error::custom)?,
-            }),
-            "input_changed" => Ok(Self::InputChanged {
-                key: req_str("key")?,
-                value: field("value")?,
-                updated_by: req_str("updated_by")?,
             }),
             "automation_toggled" => Ok(Self::AutomationToggled {
                 name: req_str("name")?,

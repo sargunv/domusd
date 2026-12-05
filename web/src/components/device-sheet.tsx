@@ -27,7 +27,11 @@ import {
 } from "../lib/devices";
 import { useAcquireLease, useTriggerEntity } from "../lib/mutations";
 import { entitiesQuery, explainQuery } from "../lib/queries";
-import { automationOwners, formatScheduleTime } from "../lib/schedule";
+import {
+  automationOwners,
+  formatScheduleSummary,
+  formatScheduleTime,
+} from "../lib/schedule";
 import { formatRelative, formatTimestamp, useNow } from "../lib/time";
 import {
   formatTemperature,
@@ -49,7 +53,9 @@ import { Term } from "../ui/tooltip";
 import {
   BrightnessSlider,
   ColorTempSlider,
+  NumberSlider,
   PowerToggle,
+  SelectControl,
   VolumeSlider,
   type OverrideOptions,
 } from "./controls";
@@ -285,6 +291,20 @@ function Controls({
       </Field>,
     );
   }
+  if (traits.includes("number")) {
+    rows.push(
+      <Field key="number" label="Value">
+        <NumberSlider entity={entity} options={options} showReset />
+      </Field>,
+    );
+  }
+  if (traits.includes("select")) {
+    rows.push(
+      <Field key="select" label="Selection">
+        <SelectControl entity={entity} options={options} showReset />
+      </Field>,
+    );
+  }
   if (traits.includes("trigger_only")) {
     rows.push(<TriggerPad key="trigger_only" entity={entity} />);
   }
@@ -345,8 +365,47 @@ function AutomationStatus({
   const nowMs = useNow(15_000);
   const nowDate = new Date(nowMs);
   const nextScheduled = entity.next_scheduled ?? null;
-  if (!hasAutomationIntent(entity) && nextScheduled === null) {
+  const scheduleReaders = entity.schedule_readers ?? [];
+  const scheduleSummary = formatScheduleSummary(
+    entity.schedule_upcoming ?? [],
+    unit,
+    nowDate,
+  );
+  if (
+    !hasAutomationIntent(entity) &&
+    nextScheduled === null &&
+    scheduleSummary === null
+  ) {
     return null;
+  }
+  if (!hasAutomationIntent(entity) && nextScheduled === null) {
+    return (
+      <section
+        aria-label="Schedule"
+        className="grid min-w-0 gap-1 rounded-[8px] border border-line bg-bg px-3 py-2.5"
+      >
+        <div className="flex items-start gap-2.5">
+          <Clock
+            className="mt-0.5 size-4 shrink-0 text-ink-3"
+            strokeWidth={1.75}
+          />
+          <div className="grid min-w-0 flex-1 gap-0.5">
+            <p className="text-[13.5px] font-semibold [overflow-wrap:anywhere] text-ink">
+              Used by{" "}
+              {scheduleReaders.map((name, index) => (
+                <Fragment key={name}>
+                  {index > 0 && ", "}
+                  <AutomationLink name={name} />
+                </Fragment>
+              ))}
+            </p>
+            <p className="text-[12.5px] text-ink-2 tabular-nums">
+              {scheduleSummary}
+            </p>
+          </div>
+        </div>
+      </section>
+    );
   }
   const conflict = automationConflict(entity, unit);
   const override = activeOverride(entity);
@@ -643,6 +702,7 @@ function SheetBody({ entity, room }: { entity: EntityView; room: string }) {
           </Dialog.Title>
           <Dialog.Description className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-3">
             <span>{room}</span>
+            {entity.is_virtual && <Badge tone="neutral">Virtual</Badge>}
             {entity.matter_expose && <Badge tone="focus">Matter</Badge>}
             {quality === "stale" && <Badge tone="warn">Stale</Badge>}
             {quality === "unavailable" && (

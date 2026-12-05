@@ -210,47 +210,6 @@ pub async fn list_dashboards(State(rt): State<KernelRuntime>) -> impl IntoRespon
 }
 
 #[derive(Deserialize)]
-pub struct SetInputRequest {
-    value: serde_json::Value,
-}
-
-pub async fn list_inputs(State(rt): State<KernelRuntime>) -> impl IntoResponse {
-    let inputs = rt.state.read().await.input_views();
-    Json(serde_json::json!({ "inputs": inputs }))
-}
-
-pub async fn set_input(
-    State(rt): State<KernelRuntime>,
-    Extension(principal): Extension<AuthPrincipal>,
-    Path(key): Path<String>,
-    Json(req): Json<SetInputRequest>,
-) -> ApiResult<impl IntoResponse> {
-    let updated = rt
-        .set_input_api(&key, req.value, principal.username)
-        .await
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
-    match updated {
-        Some(input) => Ok(Json(input)),
-        None => Err(ApiError::not_found(format!("unknown input '{key}'"))),
-    }
-}
-
-pub async fn reset_input(
-    State(rt): State<KernelRuntime>,
-    Extension(principal): Extension<AuthPrincipal>,
-    Path(key): Path<String>,
-) -> ApiResult<impl IntoResponse> {
-    let updated = rt
-        .reset_input_api(&key, principal.username)
-        .await
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
-    match updated {
-        Some(input) => Ok(Json(input)),
-        None => Err(ApiError::not_found(format!("unknown input '{key}'"))),
-    }
-}
-
-#[derive(Deserialize)]
 pub struct SetAutomationEnabledRequest {
     enabled: bool,
 }
@@ -264,7 +223,12 @@ pub async fn list_automations(State(rt): State<KernelRuntime>) -> impl IntoRespo
         .map(|a| {
             let state = st.automation_states.get(&a.name);
             let enabled = state.map(|s| s.enabled).unwrap_or(true);
-            let scheduled = domus_starlark::ScriptEngine::defines_schedule(&a.source);
+            let manifest = st
+                .automation_manifests
+                .get(&a.name)
+                .cloned()
+                .unwrap_or_default();
+            let scheduled = manifest.is_deterministic_schedule(&st.config);
             let upcoming = if enabled {
                 st.schedule_plans
                     .get(&a.name)
@@ -279,6 +243,10 @@ pub async fn list_automations(State(rt): State<KernelRuntime>) -> impl IntoRespo
                 "source": a.source,
                 "enabled": enabled,
                 "scheduled": scheduled,
+                "clock": manifest.clock,
+                "on": manifest.on,
+                "reads": manifest.reads,
+                "writes": manifest.writes,
                 "upcoming": upcoming,
                 "updated_at": state.map(|s| s.updated_at),
                 "updated_by": state.map(|s| s.updated_by.clone()),

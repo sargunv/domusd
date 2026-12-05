@@ -47,6 +47,10 @@ pub enum DashboardWidget {
         label: Option<String>,
         entity_id: String,
     },
+    Entity {
+        label: Option<String>,
+        entity_id: String,
+    },
     Dimmer {
         label: Option<String>,
         entity_id: String,
@@ -72,20 +76,5 @@ pub enum DashboardWidget {
     StatusBadge {
         label: String,
         entity_id: String,
-    },
-    InputSlider {
-        key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-    },
-    InputToggle {
-        key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-    },
-    InputSelect {
-        key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
     },
 }

@@ -1,22 +1,10 @@
-import type {
-  DashboardPage,
-  EntityView,
-  InputView,
-  TemperatureUnit,
-} from "./api";
+import type { DashboardPage, EntityView, TemperatureUnit } from "./api";
 import { deviceKind, humanize } from "./devices";
 import { findMetric, formatNumber, metricInfo, metricValue } from "./traits";
 
-/** One item in a panel: a device, mutable input, action/trigger button, or missing widget. */
+/** One item in a panel: a device, action/trigger button, or missing widget. */
 export type Row =
   | { kind: "entity"; key: string; entity: EntityView; label?: string | null }
-  | {
-      kind: "input";
-      key: string;
-      widget: "slider" | "toggle" | "select";
-      input: InputView;
-      label?: string | null;
-    }
   | {
       kind: "action";
       key: string;
@@ -62,6 +50,7 @@ export type Home = {
 
 /** Widgets that draw as a device row. */
 export const ENTITY_WIDGETS: ReadonlySet<string> = new Set([
+  "entity",
   "toggle",
   "dimmer",
   "media_card",
@@ -123,7 +112,6 @@ export function fromPage(
   entities: ReadonlyMap<string, EntityView>,
   rooms: Record<string, string>,
   unit: TemperatureUnit = "C",
-  inputs: ReadonlyMap<string, InputView> = new Map(),
 ): Home {
   const scenes: Scene[] = [];
   const chips: Chip[] = [];
@@ -191,37 +179,6 @@ export function fromPage(
             label,
             entityId: entity.id,
             action: widget.action ?? null,
-          });
-        }
-        return;
-      }
-      if (
-        widget.type === "input_slider" ||
-        widget.type === "input_toggle" ||
-        widget.type === "input_select"
-      ) {
-        const targetGroup = ensureGroup();
-        const inputKey = widget.key ?? "";
-        const input = inputKey ? inputs.get(inputKey) : undefined;
-        if (input === undefined) {
-          targetGroup.rows.push({
-            kind: "missing",
-            key,
-            label: widget.label ?? inputKey ?? widget.type,
-            target: inputKey || widget.type,
-          });
-        } else {
-          const widgetMap = {
-            input_slider: "slider",
-            input_toggle: "toggle",
-            input_select: "select",
-          } as const;
-          targetGroup.rows.push({
-            kind: "input",
-            key,
-            widget: widgetMap[widget.type],
-            input,
-            label: widget.label ?? null,
           });
         }
         return;

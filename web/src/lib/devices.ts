@@ -28,6 +28,7 @@ export function humanize(id: string): string {
 export type DeviceKind =
   | "light"
   | "switch"
+  | "control"
   | "media"
   | "climate"
   | "air"
@@ -55,6 +56,9 @@ export function deviceKind(entity: EntityView): DeviceKind {
     return LIGHT_WORDS.test(words.replaceAll(/[._-]/g, " "))
       ? "light"
       : "switch";
+  }
+  if (traits.includes("number") || traits.includes("select")) {
+    return "control";
   }
   if (traits.includes("media_player")) {
     return "media";
@@ -106,7 +110,20 @@ const CONTROLLABLE: readonly TraitKind[] = [
   "color_rgb",
   "media_player",
   "climate",
+  "number",
+  "select",
 ];
+
+/** Formats a numeric control value with its optional unit suffix. */
+export function formatControlNumber(
+  value: number,
+  unit?: string | null,
+): string {
+  const text = Number.isInteger(value)
+    ? String(value)
+    : Number(value.toFixed(2)).toString();
+  return unit ? `${text} ${unit}` : text;
+}
 
 /** Whether an entity has anything the console can change. */
 export function isControllable(entity: EntityView): boolean {
@@ -269,6 +286,17 @@ export function readout(
       return target === null
         ? formatTemperature(current, unit)
         : `${formatTemperature(current, unit)}, set ${formatTemperature(target, unit)}`;
+    }
+    case "control": {
+      const numberVal = num(observed(entity, "number")?.value, "value");
+      if (numberVal !== null) {
+        return formatControlNumber(numberVal, entity.trait_meta?.number?.unit);
+      }
+      const selectVal = str(observed(entity, "select")?.value, "value");
+      if (selectVal !== null) {
+        return selectVal;
+      }
+      return null;
     }
     case "media": {
       const value = observed(entity, "media_player")?.value;

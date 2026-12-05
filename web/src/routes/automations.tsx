@@ -7,6 +7,7 @@ import {
   FileCode2,
   Sparkles,
   Workflow,
+  Zap,
 } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { useEffect, useMemo, useRef } from "react";
@@ -14,12 +15,8 @@ import { useEffect, useMemo, useRef } from "react";
 import { CodeViewer } from "../components/code-viewer";
 import { DeviceLink } from "../components/device-link";
 import { ConflictPill } from "../components/device-row";
-import type { AutomationFile, EntityView } from "../lib/api";
-import {
-  automationTitle,
-  entitiesInSource,
-  sourceSummary,
-} from "../lib/automations";
+import type { AutomationFile, AutomationTrigger, EntityView } from "../lib/api";
+import { automationTitle, sourceSummary } from "../lib/automations";
 import { requestConfigJump } from "../lib/config-drafts";
 import { automationConflict } from "../lib/devices";
 import { useSetAutomationEnabled } from "../lib/mutations";
@@ -45,6 +42,49 @@ export function validateAutomationsSearch(
 const route = getRouteApi("/automations");
 const linkButton = buttonStyles({ variant: "default" });
 
+function TriggerChip({
+  trigger,
+  byId,
+}: {
+  trigger: AutomationTrigger;
+  byId: ReadonlyMap<string, EntityView>;
+}) {
+  if (trigger.kind === "action") {
+    return (
+      <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-bg px-2.5 text-[12.5px] font-medium text-ink">
+        <Zap className="size-3 shrink-0 text-ink-3" strokeWidth={1.75} />
+        <span>Action:</span>
+        <code className="font-mono text-[12px]">{trigger.name}</code>
+      </span>
+    );
+  }
+  const entity = byId.get(trigger.entity_id);
+  const label = entity?.name ?? trigger.entity_id;
+  if (trigger.kind === "button") {
+    return (
+      <DeviceLink
+        id={trigger.entity_id}
+        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-bg px-2.5 text-[12.5px] font-medium text-ink hover:border-line-strong"
+      >
+        <Zap className="size-3 shrink-0 text-ink-3" strokeWidth={1.75} />
+        {label}
+      </DeviceLink>
+    );
+  }
+  return (
+    <DeviceLink
+      id={trigger.entity_id}
+      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-bg px-2.5 text-[12.5px] font-medium text-ink hover:border-line-strong"
+    >
+      <Clock className="size-3 shrink-0 text-ink-3" strokeWidth={1.75} />
+      <span>{label}</span>
+      <span className="text-ink-3">
+        {trigger.owner ? `(${trigger.owner} expired)` : "(expired)"}
+      </span>
+    </DeviceLink>
+  );
+}
+
 function AutomationCard({
   automation,
   byId,
@@ -60,11 +100,13 @@ function AutomationCard({
   const unit = useTemperatureUnit();
   const toggleAutomation = useSetAutomationEnabled();
   const itemRef = useRef<HTMLLIElement>(null);
-  const touched = entitiesInSource(automation.source, new Set(byId.keys()));
   const summary = sourceSummary(automation.source);
   const title = automationTitle(automation.name);
   const source = automation.source.replace(/\s+$/, "");
   const upcoming = automation.upcoming ?? [];
+  const triggers = automation.on ?? [];
+  const reads = automation.reads ?? [];
+  const writes = automation.writes ?? [];
 
   useEffect(() => {
     if (focused) {
@@ -166,13 +208,51 @@ function AutomationCard({
         </div>
       )}
 
-      {touched.length > 0 && (
+      {(triggers.length > 0 || reads.length > 0 || automation.clock) && (
+        <div className="grid gap-1.5">
+          <span className="text-[12px] text-ink-3">Inputs</span>
+          <ul className="flex flex-wrap gap-1.5">
+            {triggers.map((trig, index) => (
+              <li key={`${trig.kind}:${index}`}>
+                <TriggerChip trigger={trig} byId={byId} />
+              </li>
+            ))}
+            {automation.clock && (
+              <li>
+                <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-bg px-2.5 text-[12.5px] font-medium text-ink-2">
+                  <Clock
+                    className="size-3 shrink-0 text-ink-3"
+                    strokeWidth={1.75}
+                  />
+                  Solar clock
+                </span>
+              </li>
+            )}
+            {reads.map((id) => {
+              const entity = byId.get(id);
+              return (
+                <li key={id}>
+                  <DeviceLink
+                    id={id}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-bg px-2.5 text-[12.5px] font-medium text-ink hover:border-line-strong"
+                  >
+                    {entity?.name ?? id}
+                  </DeviceLink>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {writes.length > 0 && (
         <div className="grid gap-1.5">
           <span className="text-[12px] text-ink-3">
-            Uses {touched.length} {touched.length === 1 ? "device" : "devices"}
+            Controls {writes.length}{" "}
+            {writes.length === 1 ? "device" : "devices"}
           </span>
           <ul className="flex flex-wrap gap-1.5">
-            {touched.map((id) => {
+            {writes.map((id) => {
               const entity = byId.get(id);
               const conflict =
                 entity === undefined ? null : automationConflict(entity, unit);

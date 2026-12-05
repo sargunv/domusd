@@ -31,11 +31,6 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         )
         .route("/scenes/{id}/activate", post(entities::activate_scene))
         .route("/actions/{action}", post(entities::invoke_action))
-        .route("/inputs", get(entities::list_inputs))
-        .route(
-            "/inputs/{key}",
-            put(entities::set_input).delete(entities::reset_input),
-        )
         .route("/dashboards", get(entities::list_dashboards))
         .route("/ws", get(entities::ws_handler));
 
@@ -721,10 +716,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutable_inputs_and_runtime_automation_toggle_work_end_to_end() {
+    async fn virtual_entities_and_runtime_automation_toggle_work_end_to_end() {
         use axum::body::to_bytes;
 
-        let dir = std::env::temp_dir().join(format!("domusd-inputs-test-{}", uuid::Uuid::now_v7()));
+        let dir =
+            std::env::temp_dir().join(format!("domusd-virtual-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(dir.join("automations")).unwrap();
         std::fs::write(
             dir.join("domusd.toml"),
@@ -732,16 +728,19 @@ mod tests {
 name = "Test Home"
 git_mode = "readonly"
 
-[inputs.grow_light_daily_hours]
+[rooms.living_room]
+name = "Living Room"
+
+[entities."living_room.grow_light_daily_hours"]
+name = "Grow Light Hours"
+room = "living_room"
+[entities."living_room.grow_light_daily_hours".traits.number]
+driver = "virtual"
 default = 5.0
 min = 0.0
 max = 16.0
 step = 0.5
 unit = "h"
-label = "Grow Light Hours"
-
-[rooms.living_room]
-name = "Living Room"
 
 [entities."living_room.grow_light"]
 name = "Grow Light"
@@ -755,9 +754,15 @@ device = "grow1"
         std::fs::write(
             dir.join("automations/grow_lights.star"),
             r#"
-def reconcile(world, clock):
-    hours = input(world, "grow_light_daily_hours", 5.0)
+def run(ctx):
+    hours = number(ctx, "living_room.grow_light_daily_hours")
     return [intent("living_room.grow_light", power = hours >= 8.0, reason = "threshold")]
+
+automation(
+    reads = ["living_room.grow_light_daily_hours"],
+    writes = ["living_room.grow_light"],
+    run = run,
+)
 "#,
         )
         .unwrap();
@@ -779,12 +784,12 @@ def reconcile(world, clock):
         .unwrap();
         let app = build_router(rt.clone(), None);
 
-        // 1. GET /api/v1/inputs returns declared default.
+        // 1. Virtual entity boots with default 5.0 and trait_meta.number.
         let res = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/inputs")
+                    .uri("/api/v1/entities/living_room.grow_light_daily_hours")
                     .header("authorization", "Bearer bootstrap-secret")
                     .body(Body::empty())
                     .unwrap(),
@@ -794,45 +799,46 @@ def reconcile(world, clock):
         assert_eq!(res.status(), StatusCode::OK);
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
-        assert_eq!(body["inputs"][0]["key"], "grow_light_daily_hours");
-        assert_eq!(body["inputs"][0]["value"], 5.0);
-        assert_eq!(body["inputs"][0]["overridden"], false);
+        assert_eq!(body["is_virtual"], true);
+        assert_eq!(body["observed"]["number"]["value"]["value"], 5.0);
+        assert_eq!(body["trait_meta"]["number"]["default"], 5.0);
+        assert_eq!(body["trait_meta"]["number"]["unit"], "h");
 
-        // 2. Out-of-bounds PUT returns 400.
+        // 2. Out-of-bounds write returns 400.
         let bad = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method(Method::PUT)
-                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .method(Method::POST)
+                    .uri("/api/v1/entities/living_room.grow_light_daily_hours/leases")
                     .header("authorization", "Bearer bootstrap-secret")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"value":24.0}"#))
+                    .body(Body::from(
+                        r#"{"owner":"web","priority":"manual","desired":{"kind":"number","value":24.0},"reason":"test","ttl_seconds":5}"#,
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
-        // 3. Valid PUT persists override and triggers immediate reconcile -> power=true.
+        // 3. Valid write persists virtual state and immediately triggers reactive automation -> power=true.
         let ok = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method(Method::PUT)
-                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .method(Method::POST)
+                    .uri("/api/v1/entities/living_room.grow_light_daily_hours/leases")
                     .header("authorization", "Bearer bootstrap-secret")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"value":10.0}"#))
+                    .body(Body::from(
+                        r#"{"owner":"web","priority":"manual","desired":{"kind":"number","value":10.0},"reason":"test","ttl_seconds":5}"#,
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
-        let updated: serde_json::Value =
-            serde_json::from_slice(&to_bytes(ok.into_body(), 64 * 1024).await.unwrap()).unwrap();
-        assert_eq!(updated["value"], 10.0);
-        assert_eq!(updated["overridden"], true);
         {
             let st = rt.state.read().await;
             let leases = st.arbitrator.active_leases(chrono::Utc::now());
@@ -869,7 +875,7 @@ def reconcile(world, clock):
             );
         }
 
-        // 5. Re-enabling automation + resetting input reconciles back to default (power=false).
+        // 5. Re-enabling automation + setting back to default 5.0 reconciles to power=false.
         let enable = app
             .clone()
             .oneshot(
@@ -889,19 +895,18 @@ def reconcile(world, clock):
             .clone()
             .oneshot(
                 Request::builder()
-                    .method(Method::DELETE)
-                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .method(Method::POST)
+                    .uri("/api/v1/entities/living_room.grow_light_daily_hours/leases")
                     .header("authorization", "Bearer bootstrap-secret")
-                    .body(Body::empty())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"owner":"web","priority":"manual","desired":{"kind":"number","value":5.0},"reason":"reset","ttl_seconds":5}"#,
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(reset.status(), StatusCode::OK);
-        let reset_val: serde_json::Value =
-            serde_json::from_slice(&to_bytes(reset.into_body(), 64 * 1024).await.unwrap()).unwrap();
-        assert_eq!(reset_val["value"], 5.0);
-        assert_eq!(reset_val["overridden"], false);
         {
             let st = rt.state.read().await;
             let leases = st.arbitrator.active_leases(chrono::Utc::now());
@@ -916,7 +921,7 @@ def reconcile(world, clock):
     }
 
     #[tokio::test]
-    async fn schedule_automation_exposes_upcoming_plan_and_updates_on_input_change() {
+    async fn schedule_automation_exposes_upcoming_plan_and_updates_on_virtual_entity_change() {
         use axum::body::to_bytes;
 
         let dir =
@@ -926,18 +931,11 @@ def reconcile(world, clock):
         std::fs::write(
             dir.join("domusd.toml"),
             r#"
-[home]
 name = "Schedule Test"
+
+[location]
 latitude = 37.7749
 longitude = -122.4194
-
-[inputs.grow_light_daily_hours]
-default = 4.0
-min = 0.0
-max = 12.0
-step = 0.5
-unit = "h"
-label = "Daily Hours"
 "#,
         )
         .unwrap();
@@ -947,10 +945,20 @@ label = "Daily Hours"
 [rooms.living_room]
 name = "Living Room"
 
+[entities."living_room.grow_light_daily_hours"]
+name = "Daily Hours"
+room = "living_room"
+[entities."living_room.grow_light_daily_hours".traits.number]
+driver = "virtual"
+default = 4.0
+min = 0.0
+max = 12.0
+step = 0.5
+unit = "h"
+
 [entities."living_room.grow_light"]
 name = "Grow Light"
 room = "living_room"
-
 [entities."living_room.grow_light".traits.switchable]
 driver = "mock"
 device = "grow1"
@@ -960,12 +968,19 @@ device = "grow1"
         std::fs::write(
             dir.join("automations/grow_lights.star"),
             r#"
-def schedule(clock, inputs):
-    hours = inputs.get("grow_light_daily_hours", 4.0)
+def run(ctx):
+    hours = number(ctx, "living_room.grow_light_daily_hours")
     half = duration(hours = hours / 2.0)
-    noon = clock["solar_noon"]
-    on = hours > 0 and clock["now"] >= (noon - half) and clock["now"] < (noon + half)
+    noon = ctx["clock"]["solar_noon"]
+    on = hours > 0 and ctx["clock"]["now"] >= (noon - half) and ctx["clock"]["now"] < (noon + half)
     return [intent("living_room.grow_light", power = on, reason = "solar schedule")]
+
+automation(
+    reads = ["living_room.grow_light_daily_hours"],
+    writes = ["living_room.grow_light"],
+    clock = True,
+    run = run,
+)
 "#,
         )
         .unwrap();
@@ -987,7 +1002,7 @@ def schedule(clock, inputs):
         .unwrap();
         let app = build_router(rt.clone(), None);
 
-        // 1. GET /api/v1/automations marks it scheduled with upcoming transitions.
+        // 1. GET /api/v1/automations marks it scheduled with manifest + upcoming transitions.
         let res = app
             .clone()
             .oneshot(
@@ -1005,6 +1020,15 @@ def schedule(clock, inputs):
         let auto = &autos["automations"][0];
         assert_eq!(auto["name"], "grow_lights");
         assert_eq!(auto["scheduled"], true);
+        assert_eq!(auto["clock"], true);
+        assert_eq!(
+            auto["reads"],
+            serde_json::json!(["living_room.grow_light_daily_hours"])
+        );
+        assert_eq!(
+            auto["writes"],
+            serde_json::json!(["living_room.grow_light"])
+        );
         let initial_upcoming = auto["upcoming"].as_array().unwrap();
         assert!(
             !initial_upcoming.is_empty(),
@@ -1012,31 +1036,8 @@ def schedule(clock, inputs):
         );
         let initial_first_at = initial_upcoming[0]["at"].as_str().unwrap().to_string();
 
-        // 2. GET /api/v1/inputs exposes automations + upcoming for the referenced input.
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/inputs")
-                    .header("authorization", "Bearer bootstrap-secret")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let inputs: serde_json::Value =
-            serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
-        assert_eq!(
-            inputs["inputs"][0]["automations"],
-            serde_json::json!(["grow_lights"])
-        );
-        assert_eq!(
-            inputs["inputs"][0]["upcoming"][0]["at"].as_str().unwrap(),
-            initial_first_at
-        );
-
-        // 3. GET /api/v1/entities exposes next_scheduled on the controlled entity.
+        // 2. GET /api/v1/entities exposes schedule_readers/schedule_upcoming on the virtual entity
+        //    and next_scheduled on the controlled grow light.
         let res = app
             .clone()
             .oneshot(
@@ -1051,41 +1052,67 @@ def schedule(clock, inputs):
         assert_eq!(res.status(), StatusCode::OK);
         let entities: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let list = entities["entities"].as_array().unwrap();
+        let grow = list
+            .iter()
+            .find(|e| e["id"] == "living_room.grow_light")
+            .unwrap();
+        let hours_ent = list
+            .iter()
+            .find(|e| e["id"] == "living_room.grow_light_daily_hours")
+            .unwrap();
+        assert_eq!(grow["next_scheduled"]["automation"], "grow_lights");
         assert_eq!(
-            entities["entities"][0]["next_scheduled"]["automation"],
-            "grow_lights"
+            grow["next_scheduled"]["at"].as_str().unwrap(),
+            initial_first_at
         );
         assert_eq!(
-            entities["entities"][0]["next_scheduled"]["at"]
-                .as_str()
-                .unwrap(),
+            hours_ent["schedule_readers"],
+            serde_json::json!(["grow_lights"])
+        );
+        assert_eq!(
+            hours_ent["schedule_upcoming"][0]["at"].as_str().unwrap(),
             initial_first_at
         );
 
-        // 4. PUT /api/v1/inputs/grow_light_daily_hours immediately recalculates upcoming transitions.
+        // 3. Updating the virtual entity immediately recalculates upcoming transitions.
         let res = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method(Method::PUT)
-                    .uri("/api/v1/inputs/grow_light_daily_hours")
+                    .method(Method::POST)
+                    .uri("/api/v1/entities/living_room.grow_light_daily_hours/leases")
                     .header("authorization", "Bearer bootstrap-secret")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"value":8.0}"#))
+                    .body(Body::from(
+                        r#"{"owner":"web","priority":"manual","desired":{"kind":"number","value":8.0},"reason":"slider","ttl_seconds":5}"#,
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/entities/living_room.grow_light_daily_hours")
+                    .header("authorization", "Bearer bootstrap-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let updated: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
-        let updated_first_at = updated["upcoming"][0]["at"].as_str().unwrap();
+        let updated_first_at = updated["schedule_upcoming"][0]["at"].as_str().unwrap();
         assert_ne!(
             updated_first_at, initial_first_at,
-            "changing input hours must shift the scheduled transition timestamp immediately"
+            "changing virtual hours entity must shift the scheduled transition timestamp immediately"
         );
 
-        // 5. Disabling the automation clears upcoming on inputs and next_scheduled on entities.
+        // 4. Disabling the automation clears next_scheduled and schedule_upcoming.
         let disable = app
             .clone()
             .oneshot(
@@ -1105,16 +1132,16 @@ def schedule(clock, inputs):
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/entities")
+                    .uri("/api/v1/entities/living_room.grow_light")
                     .header("authorization", "Bearer bootstrap-secret")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        let entities_after: serde_json::Value =
+        let grow_after: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
-        assert!(entities_after["entities"][0]["next_scheduled"].is_null());
+        assert!(grow_after["next_scheduled"].is_null());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -38,6 +38,18 @@ tags = ["plants"]
 driver = "lutron_leap"
 device = "/zone/6"
 
+[entities."living_room.grow_light_daily_hours"]
+name = "Grow Light Hours"
+room = "living_room"
+tags = ["plants"]
+[entities."living_room.grow_light_daily_hours".traits.number]
+driver = "virtual"
+default = 5.0
+min = 0.0
+max = 16.0
+step = 0.5
+unit = "h"
+
 [entities."living_room.air_quality"]
 name = "Living Room Air Quality"
 room = "living_room"

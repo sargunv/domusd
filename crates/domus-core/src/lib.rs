@@ -8,7 +8,7 @@ pub mod traits;
 
 pub use config::{
     AutomationFile, ConfigError, DashboardFile, DomusConfig, EntitySpec, GitMode, GroupSpec,
-    HomeLocation, InputSpec, RoomSpec, SceneSpec, TemperatureUnit, TraitBinding,
+    HomeLocation, RoomSpec, SceneSpec, TemperatureUnit, TraitBinding,
 };
 pub use dashboard::{DashboardPage, DashboardSection, DashboardWidget};
 pub use events::{
@@ -16,8 +16,9 @@ pub use events::{
     TraceSpan,
 };
 pub use graph::{
-    AutomationState, EntityScheduledChange, EntitySnapshot, EntityView, InputOverride, InputView,
-    KernelState, SchedulePlan, ScheduledChange, ScheduledTransition, StateMutation,
+    AutomationManifest, AutomationState, AutomationTrigger, EntityScheduledChange, EntitySnapshot,
+    EntityView, KernelState, SchedulePlan, ScheduledChange, ScheduledTransition, StateMutation,
+    TraitMeta,
 };
 pub use guardrails::{GuardrailDecision, GuardrailRule, PolicyGuardrails};
 pub use lease::{ExplainReport, Lease, LeaseArbitrator, LeasePriority, TraitExplanation};

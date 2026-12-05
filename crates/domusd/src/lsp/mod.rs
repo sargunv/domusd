@@ -413,8 +413,7 @@ mod tests {
             TraitBinding {
                 driver: "lifx".to_string(),
                 device: "d0:73:d5:00:00:01".to_string(),
-                endpoint: None,
-                actions: BTreeMap::new(),
+                ..Default::default()
             },
         );
         cfg.entities.insert(
@@ -434,12 +433,11 @@ mod tests {
     fn starlark_diagnostics_flag_syntax_and_unknown_entity() {
         let cfg = sample_config();
 
-        let bad_syntax = "def reconcile(world, clock):\n    return [\n";
+        let bad_syntax = "def run(ctx):\n    return [\n";
         let diags = compute_diagnostics("automations/test.star", bad_syntax, &cfg);
         assert!(diags.iter().any(|d| d.severity == 1));
 
-        let unknown_ent =
-            "def reconcile(world, clock):\n    return [intent(\"living_room.typo\", power=True)]\n";
+        let unknown_ent = "def run(ctx):\n    return [intent(\"living_room.typo\", power=True)]\nautomation(writes=[\"living_room.typo\"], run=run)\n";
         let diags = compute_diagnostics("automations/test.star", unknown_ent, &cfg);
         assert!(diags.iter().any(|d| {
             d.message
@@ -478,8 +476,7 @@ mod tests {
             .collect();
 
         // Completions inside intent("...") suggest live entity IDs
-        let src =
-            "def reconcile(world, clock):\n    return [intent(\"living_room.lamp\", power=True)]\n";
+        let src = "def run(ctx):\n    return [intent(\"living_room.lamp\", power=True)]\nautomation(writes=[\"living_room.lamp\"], run=run)\n";
         let comps = compute_completions(
             "automations/test.star",
             src,
@@ -539,15 +536,20 @@ mod tests {
     }
 
     #[test]
-    fn starlark_diagnostics_accepts_on_action_and_standard_globals() {
+    fn starlark_diagnostics_accepts_action_automation_and_standard_globals() {
         let cfg = sample_config();
         let src = r#"
-def on_action(action, args, world, clock):
-    if action != "ping":
-        return None
-    if media_state(world, "living_room.lamp") == None:
+def run(event, ctx):
+    if media_state(ctx, "living_room.lamp") == None:
         return [trigger("living_room.lamp", "power_on", after_secs=8)]
     return []
+
+automation(
+    on=[action("ping")],
+    reads=["living_room.lamp"],
+    writes=["living_room.lamp"],
+    run=run,
+)
 "#;
         let diags = compute_diagnostics("automations/media.star", src, &cfg);
         assert!(

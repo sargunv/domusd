@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   Box,
   CircleDot,
+  Clock,
   DoorClosed,
   DoorOpen,
   Footprints,
@@ -10,6 +12,7 @@ import {
   Pause,
   Play,
   Plug,
+  SlidersHorizontal,
   Speaker,
   Thermometer,
   Tv,
@@ -25,11 +28,14 @@ import {
   brightness,
   deviceKind,
   entityQuality,
+  formatControlNumber,
   pendingTarget,
   readout,
 } from "../lib/devices";
 import { useAcquireLease } from "../lib/mutations";
 import { driversQuery } from "../lib/queries";
+import { formatScheduleSummary } from "../lib/schedule";
+import { useNow } from "../lib/time";
 import { bool, observed, str } from "../lib/traits";
 import { useTemperatureUnit } from "../lib/units";
 import { Button } from "../ui/button";
@@ -38,7 +44,9 @@ import { Dot } from "../ui/dot";
 import {
   BrightnessSlider,
   mediaDesired,
+  NumberSlider,
   PowerToggle,
+  SelectControl,
   usePower,
   type OverrideOptions,
 } from "./controls";
@@ -71,6 +79,8 @@ export function DeviceIcon({
       return <Lightbulb {...props} />;
     case "switch":
       return <Plug {...props} />;
+    case "control":
+      return <SlidersHorizontal {...props} />;
     case "media":
       return /speaker|sonos|audio/i.test(entity.name) ? (
         <Speaker {...props} />
@@ -251,6 +261,37 @@ export function ConflictPill({
  * no drivers connected, missing readings show as a quiet dash instead of
  * repeating "No reading" on every row.
  */
+function ScheduleCaption({
+  summary,
+  automation,
+}: {
+  summary: string;
+  automation?: string;
+}) {
+  const inner = (
+    <>
+      <Clock className="size-3 shrink-0" strokeWidth={1.75} />
+      <span className="truncate">{summary}</span>
+    </>
+  );
+  if (automation !== undefined) {
+    return (
+      <Link
+        to="/automations"
+        search={{ automation }}
+        className="relative inline-flex min-w-0 items-center gap-1 text-[12px] text-ink-3 tabular-nums hover:text-ink"
+      >
+        {inner}
+      </Link>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-[12px] text-ink-3 tabular-nums">
+      {inner}
+    </span>
+  );
+}
+
 export function DeviceRow({
   entity,
   label,
@@ -264,19 +305,71 @@ export function DeviceRow({
   const kind = deviceKind(entity);
   const switchable = entity.declared_traits.includes("switchable");
   const dimmable = entity.declared_traits.includes("dimmable");
+  const isNumber = entity.declared_traits.includes("number");
+  const isSelect = entity.declared_traits.includes("select");
   const power = usePower(entity);
   const lit = (kind === "light" || kind === "switch") && power.on;
   const quality = entityQuality(entity);
   const unit = useTemperatureUnit();
+  const now = new Date(useNow(30_000));
   const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
+  const [draftNumber, setDraftNumber] = useState<number | null>(null);
   const reportedBrightness = brightness(entity);
   const showDimmable = dimmable && lit && quality !== "unavailable";
+  const conflict = automationConflict(entity, unit);
+  const meterPct = Math.max(0, Math.min(100, reportedBrightness ?? 0));
+  const scheduleSummary = formatScheduleSummary(
+    entity.schedule_upcoming ?? [],
+    unit,
+    now,
+  );
+  const primaryScheduleReader = entity.schedule_readers?.[0];
+
+  if (isNumber) {
+    const numberText =
+      draftNumber !== null
+        ? formatControlNumber(draftNumber, entity.trait_meta?.number?.unit)
+        : readout(entity, unit);
+    return (
+      <li className="relative isolate -mx-2 grid gap-1 rounded-[5px] px-2 py-1.5 transition-colors duration-150 hover:bg-subtle motion-reduce:transition-none">
+        <div className="flex items-center gap-2.5">
+          <DeviceIcon entity={entity} className="size-4 shrink-0 text-ink-3" />
+          <DeviceLink
+            id={entity.id}
+            className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink after:absolute after:inset-0 after:rounded-[5px] hover:underline hover:decoration-line-strong hover:underline-offset-2"
+          >
+            {name}
+          </DeviceLink>
+          <ConflictPill text={conflict} />
+          <span className="shrink-0 font-mono text-[12.5px] text-ink-2 tabular-nums">
+            {numberText ?? (noDrivers ? "—" : "No reading")}
+          </span>
+        </div>
+        <div className="relative pl-6.5">
+          <NumberSlider
+            entity={entity}
+            label={name}
+            showValue={false}
+            showReset
+            onDraftChange={setDraftNumber}
+          />
+        </div>
+        {scheduleSummary !== null && (
+          <div className="pl-6.5">
+            <ScheduleCaption
+              summary={scheduleSummary}
+              automation={primaryScheduleReader}
+            />
+          </div>
+        )}
+      </li>
+    );
+  }
+
   const text =
     showDimmable && draftBrightness !== null
       ? `${Math.round(draftBrightness)}%`
       : readout(entity, unit);
-  const conflict = automationConflict(entity, unit);
-  const meterPct = Math.max(0, Math.min(100, reportedBrightness ?? 0));
 
   return (
     <li className="relative isolate -mx-2 rounded-[5px] px-2 transition-colors duration-150 hover:bg-subtle motion-reduce:transition-none">
@@ -302,16 +395,23 @@ export function DeviceRow({
             />
           </div>
         )}
-        <Readout
-          entity={entity}
-          text={text}
-          empty={noDrivers ? "—" : "No reading"}
-          lit={lit}
-          className={cx(
-            "shrink justify-end text-right text-[12.5px]",
-            showDimmable && "min-w-9",
-          )}
-        />
+        {!isSelect && (
+          <Readout
+            entity={entity}
+            text={text}
+            empty={noDrivers ? "—" : "No reading"}
+            lit={lit}
+            className={cx(
+              "shrink justify-end text-right text-[12.5px]",
+              showDimmable && "min-w-9",
+            )}
+          />
+        )}
+        {isSelect && quality !== "unavailable" && (
+          <span className="relative flex">
+            <SelectControl entity={entity} label={name} showReset />
+          </span>
+        )}
         {switchable && quality !== "unavailable" && (
           <span className="relative flex">
             <PowerToggle entity={entity} label={name} />
@@ -323,6 +423,14 @@ export function DeviceRow({
           </span>
         )}
       </div>
+      {scheduleSummary !== null && (
+        <div className="pb-1.5 pl-6.5">
+          <ScheduleCaption
+            summary={scheduleSummary}
+            automation={primaryScheduleReader}
+          />
+        </div>
+      )}
       {showDimmable && reportedBrightness !== null && (
         <div
           aria-hidden

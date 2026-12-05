@@ -16,10 +16,11 @@ while staying self-contained enough to run as a single binary in any homelab:
   desired state with priority and TTL (`safety > manual > agent > automation`)
   so your house stops fighting physical switches—and `domusctl explain` tells
   you _why_ anything is in its current state.
-- **Pure, embedded Starlark scripting.** Deterministic automations and
-  declarative dashboards with kernel-owned durable timers, mutable runtime
-  inputs (`[inputs.<key>]`), live enable/disable toggles, and offline replay
-  simulation against real event logs.
+- **Pure, embedded Starlark scripting.** Capability-declared automations
+  (`reads`, `writes`, `on`, `clock`) and declarative dashboards with
+  kernel-owned exact timers, persisted virtual entities (`driver = "virtual"`),
+  live enable/disable toggles, and offline replay simulation against real event
+  logs.
 - **Portable observability.** Built-in SQLite history, structured logs,
   `/metrics`, and an integrated trace/`explain` inspector out of the box—plus
   optional OpenTelemetry (OTLP) export to whatever observability stack you

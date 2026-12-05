@@ -1,13 +1,9 @@
 # Bedside remote button toggles a kernel-owned 2-hour sleep rain audio lease.
-def on_event(event, world, clock):
-    if event.get("type") != "button_pressed":
-        return []
-    if event.get("entity_id") != "bedroom.sound_remote":
-        return []
+def run(event, ctx):
     if event.get("button_id") != "button_1" or event.get("press") != "short":
         return []
 
-    if has_lease(world, "bedroom.speaker", "sleep_rain"):
+    if has_lease(ctx, "bedroom.speaker", "sleep_rain"):
         return [
             release_lease("bedroom.speaker", "sleep_rain"),
         ]
@@ -25,3 +21,11 @@ def on_event(event, world, clock):
             repeat="one",
         ),
     ]
+
+
+automation(
+    on=[button("bedroom.sound_remote")],
+    reads=["bedroom.speaker"],
+    writes=["bedroom.speaker"],
+    run=run,
+)

@@ -20,14 +20,13 @@ import {
   type CreateApiKeyRequest,
   type CreateUserRequest,
   type DiscoveryDraftRequest,
-  type InputView,
   type LeasePriority,
   type MutationResponse,
   type SendAgentMessageRequest,
   type UpdateUserRequest,
   type WriteConfigFileRequest,
 } from "./api";
-import { inputsQuery, keys } from "./queries";
+import { keys } from "./queries";
 import { toast } from "./toast";
 
 /** The owner this console sets and clears its overrides as. */
@@ -211,69 +210,6 @@ export function useInvokeAction() {
       toast({
         tone: "fault",
         title: `Couldn't run ${input.label ?? input.action}`,
-        body: errorMessage(error),
-      });
-    },
-    onSettled: invalidate,
-  });
-}
-
-function updateInputCache(queryClient: QueryClient, updated: InputView) {
-  queryClient.setQueryData(inputsQuery.queryKey, (current) => {
-    if (current === undefined) {
-      return current;
-    }
-    return {
-      ...current,
-      inputs: current.inputs.map((item) =>
-        item.key === updated.key ? updated : item,
-      ),
-    };
-  });
-}
-
-export function useSetInput() {
-  const queryClient = useQueryClient();
-  const invalidate = useInvalidateAll();
-  return useMutation({
-    mutationFn: (input: { key: string; value: unknown; label?: string }) =>
-      unwrap(
-        api.PUT("/api/v1/inputs/{key}", {
-          params: { path: { key: input.key } },
-          body: { value: input.value },
-        }),
-      ),
-    onSuccess: (updated) => {
-      updateInputCache(queryClient, updated);
-    },
-    onError: (error, input) => {
-      toast({
-        tone: "fault",
-        title: `Couldn't update ${input.label ?? input.key}`,
-        body: errorMessage(error),
-      });
-    },
-    onSettled: invalidate,
-  });
-}
-
-export function useResetInput() {
-  const queryClient = useQueryClient();
-  const invalidate = useInvalidateAll();
-  return useMutation({
-    mutationFn: (input: { key: string; label?: string }) =>
-      unwrap(
-        api.DELETE("/api/v1/inputs/{key}", {
-          params: { path: { key: input.key } },
-        }),
-      ),
-    onSuccess: (updated) => {
-      updateInputCache(queryClient, updated);
-    },
-    onError: (error, input) => {
-      toast({
-        tone: "fault",
-        title: `Couldn't reset ${input.label ?? input.key}`,
         body: errorMessage(error),
       });
     },

@@ -1133,14 +1133,12 @@ Layout rules:
   Valid metric keys: \"co2_ppm\", \"temp_c\", \"humidity_pct\", \"voc_ppb\", \"pm25_ugm3\", \"power_w\", \"energy_kwh\", \"battery_pct\".
   Never guess \"value\" for air_quality entities — always use \"temp_c\", \"humidity_pct\", \"co2_ppm\", etc.
 Row widgets inside cards:
+- `entity(entity_id, label=None)` — generic entity row (physical devices or virtual `number`/`select`/`switchable` controls).
 - `dimmer(entity_id, label=None)` — light row with toggle + brightness slider.
 - `toggle(entity_id, label=None)` — switch row with toggle + wattage when metered.
 - `media_card(entity_id, label=None)` — speaker/TV row with playback state, track title, and play/pause.
 - `climate_card(entity_id, label=None)` — thermostat/AC row with mode and current/target temperature.
 - `status_badge(label, entity_id)` — read-only status row (doors, windows, sensors).
-- `input_slider(key, label=None)` — mutable numeric input slider backed by `[inputs.<key>]` in `domusd.toml`.
-- `input_toggle(key, label=None)` — mutable boolean input switch backed by `[inputs.<key>]` in `domusd.toml`.
-- `input_select(key, label=None)` — mutable select control backed by `[inputs.<key>]` with `options` in `domusd.toml`.
 Keep dashboards scannable: group into 4-8 balanced cards (by room or by function), avoid duplicate devices across cards, and use concise labels.";
 
 fn build_preamble(autonomy: AgentAutonomy) -> String {
@@ -1161,7 +1159,8 @@ fn build_preamble(autonomy: AgentAutonomy) -> String {
          - Use `query_discovery` and `query_entities` with `query`/`driver`/`room`/`quality` filters instead of scanning everything.\n\
          - In topology TOML, prefer inline dotted traits matching the surrounding file style (e.g. `traits.switchable = {{ driver = \"...\", device = \"...\" }}`).\n\
          Use plain, human-friendly language (say \"override\" or \"paused automation\", never jargon like \"lease\" or \"arbitrator\").\n\
-         Starlark Automations (`automations/*.star`): define pure `schedule(clock, inputs)` (for deterministic time/solar schedules — exact timer-scheduled with live UI forecast), `reconcile(world, clock)` (when live entity state is needed), `on_event(event, world, clock)`, or `on_action(action, args, world, clock)` returning lists of `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, `trigger(...)`, or `alert(...)`. Builtins: `input(world, key, default)`, `has_lease(world, entity_id, owner)`, `is_on(world, entity_id)`, `room_entities(world, room_id)`, `duration(seconds=, minutes=, hours=)`.\n\
+         Virtual Controls (`topology/*.toml`): declare user-editable sliders, toggles, or dropdowns as first-class entities with `driver = \"virtual\"` and trait `number` (`default`, `min`, `max`, `step`, `unit`), `select` (`default`, `options`), or `switchable` (`default`).\n\
+         Starlark Automations (`automations/*.star`): register with `automation(run=..., on=[...], reads=[...], writes=[...], clock=False)`. Declared `reads`, `writes`, and `clock` are strictly enforced. State automations (`on=[]`) reading only `clock=True` + virtual entities are automatically exact-timer scheduled and forecast in the UI; state automations reading physical entities wake immediately on entity changes; triggered automations use `on=[button(id), lease_expired(id, owner=...), action(name)]` with `def run(event, ctx):`. Helpers: `is_on(ctx, id)`, `number(ctx, id)`, `select(ctx, id)`, `media_state(ctx, id)`, `has_lease(ctx, id, owner)`, `entity_state(ctx, id)`, `duration(seconds=, minutes=, hours=)`, `intent(...)`, `acquire_lease(...)`, `release_lease(...)`, `trigger(...)`, `alert(...)`.\n\
          {DASHBOARD_DSL_GUIDE}\n\
          {mode_note}\n\
          History may include `[Tools executed in this turn: ...]` notes summarizing prior tool calls and proposal outcomes; never echo those bracketed notes in your own replies.\n\
