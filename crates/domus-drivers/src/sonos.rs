@@ -382,20 +382,54 @@ pub async fn sonos_apply_media_player(
     Ok(())
 }
 
-/// Dispatch one-shot Sonos transport/topology actions (`next`, `previous`, `unjoin`).
-pub async fn sonos_transport_action(host: &str, action: &str) -> anyhow::Result<()> {
+/// Dispatch one-shot Sonos transport/topology actions (`play_pause`, `next`, `previous`,
+/// `volume_up`, `volume_down`, `unjoin`, `join:all`).
+pub async fn sonos_transport_action(
+    host: &str,
+    action: &str,
+    coordinator_uuid: Option<&str>,
+    member_hosts: &[(String, String)],
+) -> anyhow::Result<()> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let base = format!("http://{}:1400", host.trim_end_matches('/'));
-    let url = format!("{base}/MediaRenderer/AVTransport/Control");
+    let av_url = format!("{base}/MediaRenderer/AVTransport/Control");
+    let rc_url = format!("{base}/MediaRenderer/RenderingControl/Control");
 
     match action.trim().to_ascii_lowercase().as_str() {
+        "play_pause" | "toggle" => {
+            let info_xml = soap_call(
+                &client,
+                &av_url,
+                "urn:schemas-upnp-org:service:AVTransport:1#GetTransportInfo",
+                r#"<u:GetTransportInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetTransportInfo>"#,
+            )
+            .await?;
+            let state = extract_xml_tag(&info_xml, "CurrentTransportState").unwrap_or_default();
+            if state.eq_ignore_ascii_case("PLAYING") {
+                soap_call(
+                    &client,
+                    &av_url,
+                    "urn:schemas-upnp-org:service:AVTransport:1#Pause",
+                    r#"<u:Pause xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:Pause>"#,
+                )
+                .await?;
+            } else {
+                soap_call(
+                    &client,
+                    &av_url,
+                    "urn:schemas-upnp-org:service:AVTransport:1#Play",
+                    r#"<u:Play xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><Speed>1</Speed></u:Play>"#,
+                )
+                .await?;
+            }
+        }
         "next" => {
             soap_call(
                 &client,
-                &url,
+                &av_url,
                 "urn:schemas-upnp-org:service:AVTransport:1#Next",
                 r#"<u:Next xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:Next>"#,
             )
@@ -404,20 +438,59 @@ pub async fn sonos_transport_action(host: &str, action: &str) -> anyhow::Result<
         "previous" | "prev" => {
             soap_call(
                 &client,
-                &url,
+                &av_url,
                 "urn:schemas-upnp-org:service:AVTransport:1#Previous",
                 r#"<u:Previous xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:Previous>"#,
+            )
+            .await?;
+        }
+        "volume_up" => {
+            soap_call(
+                &client,
+                &rc_url,
+                "urn:schemas-upnp-org:service:RenderingControl:1#SetRelativeVolume",
+                r#"<u:SetRelativeVolume xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID><Channel>Master</Channel><Adjustment>5</Adjustment></u:SetRelativeVolume>"#,
+            )
+            .await?;
+        }
+        "volume_down" => {
+            soap_call(
+                &client,
+                &rc_url,
+                "urn:schemas-upnp-org:service:RenderingControl:1#SetRelativeVolume",
+                r#"<u:SetRelativeVolume xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID><Channel>Master</Channel><Adjustment>-5</Adjustment></u:SetRelativeVolume>"#,
             )
             .await?;
         }
         "unjoin" | "leave_group" => {
             soap_call(
                 &client,
-                &url,
+                &av_url,
                 "urn:schemas-upnp-org:service:AVTransport:1#BecomeCoordinatorOfStandaloneGroup",
                 r#"<u:BecomeCoordinatorOfStandaloneGroup xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:BecomeCoordinatorOfStandaloneGroup>"#,
             )
             .await?;
+        }
+        "join_all" | "join:all" => {
+            let Some(uuid) = coordinator_uuid else {
+                anyhow::bail!("cannot join Sonos speakers: coordinator UUID unknown");
+            };
+            let rincon_uri = escape_xml(&format!("x-rincon:{uuid}"));
+            let join_body = format!(
+                r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{rincon_uri}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI>"#
+            );
+            for (_member_id, member_host) in member_hosts {
+                if member_host != host {
+                    let member_base = format!("http://{}:1400", member_host.trim_end_matches('/'));
+                    soap_call(
+                        &client,
+                        &format!("{member_base}/MediaRenderer/AVTransport/Control"),
+                        "urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI",
+                        &join_body,
+                    )
+                    .await?;
+                }
+            }
         }
         other => anyhow::bail!("unsupported Sonos transport action '{other}'"),
     }

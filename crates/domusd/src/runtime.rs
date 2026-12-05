@@ -780,6 +780,19 @@ impl KernelRuntime {
                             if val.kind() != declared_kind {
                                 continue;
                             }
+                            if let TraitValue::Button { button_id, press } = val {
+                                emitted_events.push(KernelEvent {
+                                    id: Uuid::now_v7(),
+                                    trace_id,
+                                    timestamp: now,
+                                    payload: EventPayload::ButtonPressed {
+                                        entity_id: entity_id.clone(),
+                                        button_id: button_id.clone(),
+                                        press: *press,
+                                    },
+                                });
+                                continue;
+                            }
                             self.matter.sync_observation(&entity_id, val, quality);
                             if quality == ValueQuality::Ok
                                 && let Some((mname, mval)) = val.primary_metric()
@@ -812,7 +825,8 @@ impl KernelRuntime {
 
                 for ev in emitted_events {
                     let eid = match &ev.payload {
-                        EventPayload::TraitObserved { entity_id, .. } => Some(entity_id.clone()),
+                        EventPayload::TraitObserved { entity_id, .. }
+                        | EventPayload::ButtonPressed { entity_id, .. } => Some(entity_id.clone()),
                         _ => None,
                     };
                     self.record_span(TraceSpan {
@@ -1377,12 +1391,21 @@ impl KernelRuntime {
             let mut st = self.state.write().await;
             st.expire_leases(now, trace_id)
         };
-        if !mutation.events.is_empty() {
+        if !mutation.events.is_empty() || !mutation.commands.is_empty() {
             if let Err(err) = self.sync_leases(now).await {
                 warn!(error = %err, "failed to persist leases after expiry");
             }
-            for ev in mutation.events {
+            let mut evs = mutation.events;
+            evs.extend(
+                self.dispatch_commands_to_events(mutation.commands, now, trace_id)
+                    .await,
+            );
+            for ev in evs {
+                let payload = ev.payload.clone();
                 self.publish_event(ev).await;
+                if matches!(payload, EventPayload::LeaseExpired { .. }) {
+                    self.eval_event_automations(&payload, now, trace_id).await;
+                }
             }
         }
     }

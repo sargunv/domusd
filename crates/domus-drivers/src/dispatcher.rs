@@ -306,7 +306,16 @@ impl DriverDispatcher {
                     }
                     TraitValue::TriggerOnly {
                         action: Some(action),
-                    } => sonos_transport_action(&host, action).await,
+                    } => {
+                        let coordinator_uuid = uuids.read().await.get(external_device).cloned();
+                        sonos_transport_action(
+                            &host,
+                            action,
+                            coordinator_uuid.as_deref(),
+                            &all_hosts,
+                        )
+                        .await
+                    }
                     _ => anyhow::bail!("sonos driver cannot actuate {desired:?}"),
                 };
                 if let Some(notify) = poll_now {

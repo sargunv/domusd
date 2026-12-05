@@ -320,7 +320,10 @@ impl KernelState {
             };
 
         if kind == TraitKind::TriggerOnly {
-            if let Some(driver) = self.driver_for(entity_id, kind) {
+            if let Some(driver) = self
+                .driver_for(entity_id, kind)
+                .or_else(|| self.driver_for(entity_id, TraitKind::MediaPlayer))
+            {
                 commands.push((entity_id.to_string(), driver, final_val));
             }
             return StateMutation { events, commands };
