@@ -206,7 +206,7 @@ fn pack_inner(value: &OpackValue, table: &mut Vec<Vec<u8>>) -> Vec<u8> {
             buf.extend_from_slice(u.as_bytes());
             buf
         }
-        OpackValue::Int(v) => encode_uint(*v as u64),
+        OpackValue::Int(v) => encode_int(*v),
         OpackValue::Uint(v) => encode_uint(*v),
         OpackValue::Float(f) => {
             let mut buf = Vec::with_capacity(9);
@@ -303,17 +303,49 @@ fn pack_inner(value: &OpackValue, table: &mut Vec<Vec<u8>>) -> Vec<u8> {
     encoded
 }
 
+/// Encode a signed integer matching Apple CoreUtils `OPACKEncoderCreateData`:
+/// tags `0x30`..=`0x33` carry signed two's-complement little-endian integers
+/// (`i8`, `i16`, `i32`, `i64`), `0x07` is `-1`, and `0x08`..=`0x2F` are `0`..=`39`.
+fn encode_int(v: i64) -> Vec<u8> {
+    if v == -1 {
+        vec![0x07]
+    } else if (0..0x28).contains(&v) {
+        vec![(v as u8) + 8]
+    } else if let Ok(v8) = i8::try_from(v) {
+        vec![0x30, v8 as u8]
+    } else if let Ok(v16) = i16::try_from(v) {
+        let mut b = Vec::with_capacity(3);
+        b.push(0x31);
+        b.extend_from_slice(&v16.to_le_bytes());
+        b
+    } else if let Ok(v32) = i32::try_from(v) {
+        let mut b = Vec::with_capacity(5);
+        b.push(0x32);
+        b.extend_from_slice(&v32.to_le_bytes());
+        b
+    } else {
+        let mut b = Vec::with_capacity(9);
+        b.push(0x33);
+        b.extend_from_slice(&v.to_le_bytes());
+        b
+    }
+}
+
+/// Encode an unsigned integer matching Apple CoreUtils `OPACKEncoderCreateData`.
+/// Values `128..=255` MUST use `0x31` (2-byte signed `i16`), `32768..=65535`
+/// MUST use `0x32` (4-byte signed `i32`), and `2^31..=2^32-1` MUST use `0x33`
+/// (8-byte `i64`) — otherwise `OPACKDecodeData` sign-extends them as negative.
 fn encode_uint(v: u64) -> Vec<u8> {
     if v < 0x28 {
         vec![(v as u8) + 8]
-    } else if v <= 0xFF {
+    } else if v <= i8::MAX as u64 {
         vec![0x30, v as u8]
-    } else if v <= 0xFFFF {
+    } else if v <= i16::MAX as u64 {
         let mut b = Vec::with_capacity(3);
         b.push(0x31);
         b.extend_from_slice(&(v as u16).to_le_bytes());
         b
-    } else if v <= 0xFFFF_FFFF {
+    } else if v <= i32::MAX as u64 {
         let mut b = Vec::with_capacity(5);
         b.push(0x32);
         b.extend_from_slice(&(v as u32).to_le_bytes());
@@ -371,6 +403,10 @@ fn unpack_inner<'a>(data: &'a [u8], table: &mut Vec<OpackValue>) -> Result<(Opac
             let raw = u64::from_le_bytes(data[1..9].try_into().unwrap());
             (OpackValue::Uint(raw), &data[9..])
         }
+        0x07 => {
+            add_to_table = false;
+            (OpackValue::Int(-1), &data[1..])
+        }
         0x08..=0x2F => {
             add_to_table = false;
             (OpackValue::Uint(u64::from(tag - 8)), &data[1..])
@@ -380,8 +416,20 @@ fn unpack_inner<'a>(data: &'a [u8], table: &mut Vec<OpackValue>) -> Result<(Opac
             if data.len() < 1 + nbytes {
                 bail!("truncated OPACK integer (expected {nbytes} bytes)");
             }
-            let v = read_le_uint(&data[1..1 + nbytes]);
-            (OpackValue::Uint(v), &data[1 + nbytes..])
+            let slice = &data[1..1 + nbytes];
+            let signed = match nbytes {
+                1 => i64::from(i8::from_le_bytes([slice[0]])),
+                2 => i64::from(i16::from_le_bytes([slice[0], slice[1]])),
+                4 => i64::from(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])),
+                8 => i64::from_le_bytes(slice.try_into().unwrap()),
+                _ => unreachable!(),
+            };
+            let val = if signed >= 0 {
+                OpackValue::Uint(signed as u64)
+            } else {
+                OpackValue::Int(signed)
+            };
+            (val, &data[1 + nbytes..])
         }
         0x35 => {
             if data.len() < 5 {
@@ -402,6 +450,9 @@ fn unpack_inner<'a>(data: &'a [u8], table: &mut Vec<OpackValue>) -> Result<(Opac
             if data.len() < 1 + len {
                 bail!("truncated OPACK short string");
             }
+            if len == 0 {
+                add_to_table = false;
+            }
             let s = std::str::from_utf8(&data[1..1 + len])?.to_string();
             (OpackValue::String(s), &data[1 + len..])
         }
@@ -421,6 +472,9 @@ fn unpack_inner<'a>(data: &'a [u8], table: &mut Vec<OpackValue>) -> Result<(Opac
             let len = usize::from(tag - 0x70);
             if data.len() < 1 + len {
                 bail!("truncated OPACK short bytes");
+            }
+            if len == 0 {
+                add_to_table = false;
             }
             (
                 OpackValue::Bytes(data[1..1 + len].to_vec()),
@@ -598,9 +652,64 @@ mod tests {
             Some(-15.5)
         );
         assert_eq!(decoded.get("_vol").and_then(OpackValue::as_f64), Some(0.75));
+        assert_eq!(decoded.get("neg").and_then(OpackValue::as_i64), Some(-42));
+    }
+
+    #[test]
+    fn encodes_signed_integer_boundaries_like_apple_coreutils() {
+        // Matches CoreUtils OPACKEncoderCreateData / OPACKDecodeData byte-for-byte.
+        assert_eq!(pack(&OpackValue::from(-1i64)), vec![0x07]);
+        assert_eq!(pack(&OpackValue::from(-128i64)), vec![0x30, 0x80]);
+        assert_eq!(pack(&OpackValue::from(-129i64)), vec![0x31, 0x7f, 0xff]);
+        assert_eq!(pack(&OpackValue::from(0u64)), vec![0x08]);
+        assert_eq!(pack(&OpackValue::from(39u64)), vec![0x2f]);
+        assert_eq!(pack(&OpackValue::from(40u64)), vec![0x30, 0x28]);
+        assert_eq!(pack(&OpackValue::from(127u64)), vec![0x30, 0x7f]);
+        // 128..=255 MUST be 0x31 (signed i16), never 0x30 (signed i8)!
+        assert_eq!(pack(&OpackValue::from(128u64)), vec![0x31, 0x80, 0x00]);
+        assert_eq!(pack(&OpackValue::from(200u64)), vec![0x31, 0xc8, 0x00]);
+        assert_eq!(pack(&OpackValue::from(255u64)), vec![0x31, 0xff, 0x00]);
+        assert_eq!(pack(&OpackValue::from(32767u64)), vec![0x31, 0xff, 0x7f]);
         assert_eq!(
-            decoded.get("neg").and_then(OpackValue::as_u64),
-            Some((-42i64) as u64)
+            pack(&OpackValue::from(32768u64)),
+            vec![0x32, 0x00, 0x80, 0x00, 0x00]
         );
+        assert_eq!(
+            pack(&OpackValue::from(2_147_483_647u64)),
+            vec![0x32, 0xff, 0xff, 0xff, 0x7f]
+        );
+        assert_eq!(
+            pack(&OpackValue::from(2_147_483_648u64)),
+            vec![0x33, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00]
+        );
+
+        for v in [
+            -1i64,
+            -128,
+            -129,
+            -32768,
+            -32769,
+            0,
+            39,
+            40,
+            127,
+            128,
+            200,
+            255,
+            256,
+            500,
+            1000,
+            32767,
+            32768,
+            65535,
+            2_147_483_647,
+            2_147_483_648,
+            15_000_000_000,
+        ] {
+            let encoded = pack(&OpackValue::from(v));
+            let (decoded, rest) = unpack(&encoded).unwrap();
+            assert!(rest.is_empty());
+            assert_eq!(decoded.as_i64(), Some(v), "failed roundtrip for {v}");
+        }
     }
 }
