@@ -400,7 +400,8 @@ pub fn spawn_apple_tv_driver(
                                                 | CompanionEvent::MediaControlFlags(_)
                                                 | CompanionEvent::TextInputStarted(_)
                                                 | CompanionEvent::TextInputUpdated(_)
-                                                | CompanionEvent::TextInputStopped,
+                                                | CompanionEvent::TextInputStopped
+                                                | CompanionEvent::SiriEndpoint,
                                             ) => {}
                                             Ok(CompanionEvent::Disconnected(reason)) => {
                                                 warn!(
