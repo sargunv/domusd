@@ -1341,6 +1341,9 @@ impl Wake for ForwardingWaker {
 /// waker fails `will_wake` against its own clones, so every poll adds a
 /// duplicate timer entry; once the queue is full, each insert evicts and wakes
 /// an older entry, which polls the stack again and spins it at full CPU.
+///
+/// Remove once a released tokio includes
+/// <https://github.com/tokio-rs/tokio/pull/8819>.
 async fn with_stable_waker<F: Future>(fut: F) -> F::Output {
     let forward = Arc::new(ForwardingWaker(Mutex::new(None)));
     let waker = Waker::from(Arc::clone(&forward));
