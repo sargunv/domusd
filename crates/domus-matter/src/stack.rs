@@ -1,9 +1,12 @@
 //! Live `rs-matter` Ethernet bridge runtime (UDP 5540 + mDNS + persistent
 //! fabrics + dynamic bridged endpoints for `domusd` entities).
 
+use std::future::{Future, poll_fn};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -1301,8 +1304,8 @@ pub(crate) fn spawn_matter_stack(
             }
         };
         rt.block_on(async move {
-            if let Err(err) = run_matter_stack(cfg, state, status.clone(), cmd_tx, control_rx).await
-            {
+            let stack = run_matter_stack(cfg, state, status.clone(), cmd_tx, control_rx);
+            if let Err(err) = with_stable_waker(stack).await {
                 warn!(error = %err, "Matter bridge stack exited with error");
             }
             let mut st = status.write().await;
@@ -1312,6 +1315,46 @@ pub(crate) fn spawn_matter_stack(
     }) {
         warn!(error = %err, "failed to spawn Matter bridge thread");
     }
+}
+
+/// Forwards wakes to the most recent waker of the task polling
+/// [`with_stable_waker`].
+struct ForwardingWaker(Mutex<Option<Waker>>);
+
+impl Wake for ForwardingWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(waker) = guard.as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+/// Poll `fut` with one waker whose identity never changes.
+///
+/// `rs-matter` timers use the `embassy-time` std driver, whose fixed-size
+/// queue deduplicates entries with [`Waker::will_wake`]. Tokio's `block_on`
+/// waker fails `will_wake` against its own clones, so every poll adds a
+/// duplicate timer entry; once the queue is full, each insert evicts and wakes
+/// an older entry, which polls the stack again and spins it at full CPU.
+async fn with_stable_waker<F: Future>(fut: F) -> F::Output {
+    let forward = Arc::new(ForwardingWaker(Mutex::new(None)));
+    let waker = Waker::from(Arc::clone(&forward));
+    let mut fut = pin!(fut);
+    poll_fn(move |cx| {
+        {
+            let mut current = forward.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if !current.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                *current = Some(cx.waker().clone());
+            }
+        }
+        fut.as_mut().poll(&mut Context::from_waker(&waker))
+    })
+    .await
 }
 
 async fn run_matter_stack(
@@ -1579,4 +1622,50 @@ pub(crate) fn apply_reachability_to_state(
         BRIDGED_INFO_CLUSTER.id,
         bridged_device_basic_information::AttributeId::Reachable as _,
     ))
+}
+
+#[cfg(test)]
+mod stable_waker_tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::task::Poll;
+
+    use rs_matter::utils::timers::{Duration, Instant, Timer};
+
+    use super::*;
+
+    /// A few spurious wakes must not snowball through the `embassy-time`
+    /// queue into a busy loop (see [`with_stable_waker`]). The tokio waker only
+    /// fails `will_wake` in optimized builds, so this guards the fix under
+    /// `cargo test --release`.
+    #[test]
+    fn embassy_timers_stay_idle_under_tokio_block_on() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let polls = AtomicU32::new(0);
+        rt.block_on(with_stable_waker(async {
+            let mut parked = pin!(Timer::at(Instant::MAX));
+            let mut done = pin!(Timer::after(Duration::from_millis(300)));
+            let mut kicks = 100;
+            poll_fn(|cx| {
+                polls.fetch_add(1, Ordering::Relaxed);
+                let _ = parked.as_mut().poll(cx);
+                if done.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(());
+                }
+                if kicks > 0 {
+                    kicks -= 1;
+                    cx.waker().wake_by_ref();
+                }
+                Poll::Pending
+            })
+            .await;
+        }));
+        let polls = polls.load(Ordering::Relaxed);
+        assert!(
+            polls < 1_000,
+            "timer queue amplified 100 wakes into {polls} polls"
+        );
+    }
 }
