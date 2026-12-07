@@ -303,6 +303,10 @@ fn toml_completions(
                     "media_presets",
                     "Friendly `content_id` -> audio stream URI mappings",
                 ),
+                (
+                    "spotify",
+                    "Spotify playback on Sonos through Spotify Soloist",
+                ),
             ]
         } else {
             &[
@@ -337,6 +341,8 @@ fn toml_completions(
         &["default", "label", "min", "max", "step", "unit", "options"]
     } else if section == "location" {
         &["latitude", "longitude", "timezone"]
+    } else if section == "spotify" {
+        &["soloist_data_dir", "stream_base_url", "soloist_cache_dir"]
     } else if section.starts_with("bridges.") {
         &[
             "id",

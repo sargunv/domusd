@@ -15,8 +15,10 @@ use crate::leap::{LeapCommandHandle, parse_zone_id};
 use crate::nest_sdm::NestSdmCommandHandle;
 use crate::smarthq::SmartHqCommandHandle;
 use crate::sonos::{
-    SonosMediaCommand, SonosUuidMap, sonos_apply_media_player, sonos_transport_action,
+    SonosMediaCommand, SonosUuidMap, as_radio_uri, resolve_media_uri, sonos_apply_media_player,
+    sonos_transport_action,
 };
+use crate::spotify::{SpotifyStreamer, is_spotify_uri};
 use crate::tuya::{TuyaCommandHandle, parse_tuya_device_selector};
 use crate::webos::{WebOsCommand, WebOsCommandHandle};
 use crate::zigbee2mqtt::Z2mCommandHandle;
@@ -43,11 +45,56 @@ struct DispatcherState {
 #[derive(Clone, Default)]
 pub struct DriverDispatcher {
     state: Arc<RwLock<DispatcherState>>,
+    /// Lives outside `state` so driver restarts do not cut a playing Spotify stream.
+    spotify: SpotifyStreamer,
+}
+
+/// How a Sonos `media_player` command relates to Spotify playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpotifyRoute<'a> {
+    /// Not Spotify content: plain Sonos control.
+    None,
+    /// Start (or keep) streaming this Spotify URI to the speaker.
+    Play(&'a str),
+    /// Spotify content without a playing intent: control the speaker, load nothing.
+    Hold,
+}
+
+fn spotify_route(state: MediaPlaybackState, resolved_uri: Option<&str>) -> SpotifyRoute<'_> {
+    match resolved_uri {
+        Some(uri) if is_spotify_uri(uri) => {
+            if state == MediaPlaybackState::Playing {
+                SpotifyRoute::Play(uri.trim())
+            } else {
+                SpotifyRoute::Hold
+            }
+        }
+        _ => SpotifyRoute::None,
+    }
+}
+
+/// Whether a command ends the Spotify stream feeding the speaker it targets.
+fn ends_spotify_stream(
+    state: MediaPlaybackState,
+    route: SpotifyRoute<'_>,
+    loads_content: bool,
+) -> bool {
+    let stopping = matches!(state, MediaPlaybackState::Idle | MediaPlaybackState::Off);
+    match route {
+        SpotifyRoute::Play(_) => false,
+        SpotifyRoute::Hold => stopping,
+        SpotifyRoute::None => stopping || loads_content,
+    }
 }
 
 impl DriverDispatcher {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The Spotify playback session shared with the HTTP stream route.
+    pub fn spotify(&self) -> &SpotifyStreamer {
+        &self.spotify
     }
 
     pub async fn reset(&self) {
@@ -226,20 +273,55 @@ impl DriverDispatcher {
                         ..
                     } => {
                         let coordinator_uuid = uuids.read().await.get(external_device).cloned();
-                        sonos_apply_media_player(
-                            &host,
-                            SonosMediaCommand {
-                                state: Some(*state),
-                                volume: *volume,
-                                content_id: content_id.as_deref(),
-                                repeat: repeat.as_deref(),
-                                group_members,
-                            },
-                            &presets,
-                            coordinator_uuid.as_deref(),
-                            &all_hosts,
-                        )
-                        .await
+                        let content = content_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let route =
+                            spotify_route(*state, content.map(|c| resolve_media_uri(c, &presets)));
+                        let res = async {
+                            let radio_uri = match route {
+                                SpotifyRoute::Play(uri) => {
+                                    let repeat_one = repeat
+                                        .as_deref()
+                                        .is_some_and(|r| r.trim().eq_ignore_ascii_case("one"));
+                                    let stream =
+                                        self.spotify.play(uri, repeat_one, external_device).await?;
+                                    Some(as_radio_uri(&stream.url).ok_or_else(|| {
+                                        anyhow::anyhow!("spotify.stream_base_url must be http://")
+                                    })?)
+                                }
+                                SpotifyRoute::None | SpotifyRoute::Hold => None,
+                            };
+                            // Sonos plays the live stream as radio, which has no play modes:
+                            // Spotify repeat is done by looping Soloist instead.
+                            let (content_id, repeat, title) = match route {
+                                SpotifyRoute::Play(_) => (radio_uri.as_deref(), None, content),
+                                SpotifyRoute::Hold => (None, None, None),
+                                SpotifyRoute::None => (content, repeat.as_deref(), None),
+                            };
+                            sonos_apply_media_player(
+                                &host,
+                                SonosMediaCommand {
+                                    state: Some(*state),
+                                    volume: *volume,
+                                    content_id,
+                                    repeat,
+                                    title,
+                                    group_members,
+                                },
+                                &presets,
+                                coordinator_uuid.as_deref(),
+                                &all_hosts,
+                            )
+                            .await
+                        }
+                        .await;
+                        let failed_start = res.is_err() && matches!(route, SpotifyRoute::Play(_));
+                        if failed_start || ends_spotify_stream(*state, route, content.is_some()) {
+                            self.spotify.stop_if_owned_by(external_device).await;
+                        }
+                        res
                     }
                     TraitValue::TriggerOnly {
                         action: Some(action),
@@ -510,5 +592,62 @@ impl DriverDispatcher {
             }
             other => anyhow::bail!("driver '{other}' does not support actuation"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_spotify_presets_to_the_stream() {
+        let mut presets = BTreeMap::new();
+        presets.insert(
+            "rain_sleep".to_string(),
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_string(),
+        );
+        presets.insert(
+            "radio".to_string(),
+            "http://192.0.2.10:8000/stream".to_string(),
+        );
+        fn route<'a>(
+            presets: &'a BTreeMap<String, String>,
+            state: MediaPlaybackState,
+            content: &'a str,
+        ) -> SpotifyRoute<'a> {
+            spotify_route(state, Some(resolve_media_uri(content, presets)))
+        }
+        assert_eq!(
+            route(&presets, MediaPlaybackState::Playing, "rain_sleep"),
+            SpotifyRoute::Play("spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        );
+        assert_eq!(
+            route(&presets, MediaPlaybackState::Playing, "spotify:track:abc"),
+            SpotifyRoute::Play("spotify:track:abc")
+        );
+        assert_eq!(
+            route(&presets, MediaPlaybackState::Idle, "rain_sleep"),
+            SpotifyRoute::Hold
+        );
+        assert_eq!(
+            route(&presets, MediaPlaybackState::Playing, "radio"),
+            SpotifyRoute::None
+        );
+        assert_eq!(
+            spotify_route(MediaPlaybackState::Playing, None),
+            SpotifyRoute::None
+        );
+    }
+
+    #[test]
+    fn idle_or_other_content_ends_the_spotify_stream() {
+        use MediaPlaybackState::{Idle, Off, Paused, Playing};
+        let play = SpotifyRoute::Play("spotify:track:abc");
+        assert!(!ends_spotify_stream(Playing, play, true));
+        assert!(ends_spotify_stream(Idle, SpotifyRoute::Hold, true));
+        assert!(ends_spotify_stream(Off, SpotifyRoute::None, false));
+        assert!(ends_spotify_stream(Playing, SpotifyRoute::None, true));
+        assert!(!ends_spotify_stream(Paused, SpotifyRoute::Hold, true));
+        assert!(!ends_spotify_stream(Playing, SpotifyRoute::None, false));
     }
 }

@@ -61,6 +61,8 @@ Open `http://127.0.0.1:8080` or query via `domusctl health`, `domusctl get`,
 ## Architecture
 
 Read the full vision and architecture in [`docs/vision.md`](docs/vision.md).
+[`docs/spotify.md`](docs/spotify.md) covers Spotify playback on Sonos through
+Spotify Soloist.
 
 ## License
 

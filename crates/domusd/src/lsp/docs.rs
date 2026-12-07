@@ -282,7 +282,23 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
     ),
     (
         "media_presets",
-        "Map of friendly `content_id` names to audio stream/file URIs (e.g. `rain_sleep = \"http://.../media/rain.mp3\"`).",
+        "Map of friendly `content_id` names to audio stream/file URIs or Spotify URIs (e.g. `rain_sleep = \"spotify:track:<id>\"`).",
+    ),
+    (
+        "spotify",
+        "Spotify playback on Sonos through Spotify Soloist. The API key comes from `DOMUSD_SOLOIST_API_KEY`.",
+    ),
+    (
+        "soloist_data_dir",
+        "Writable Soloist data dir holding a session paired with `soloist --pair --data-dir <dir>`.",
+    ),
+    (
+        "stream_base_url",
+        "LAN-reachable `http://host:port` base URL of domusd that speakers fetch `/stream/<token>.mp3` from.",
+    ),
+    (
+        "soloist_cache_dir",
+        "Soloist audio cache dir (default `<state dir>/spotify/cache`).",
     ),
     (
         "mac",

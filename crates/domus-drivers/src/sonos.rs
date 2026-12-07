@@ -250,6 +250,8 @@ pub struct SonosMediaCommand<'a> {
     pub volume: Option<f32>,
     pub content_id: Option<&'a str>,
     pub repeat: Option<&'a str>,
+    /// Display title sent as radio DIDL metadata with `content_id`.
+    pub title: Option<&'a str>,
     pub group_members: &'a [String],
 }
 
@@ -297,10 +299,14 @@ pub async fn sonos_apply_media_player(
     // Load stream / audio URI when specified alongside an active playback intent.
     if let Some(raw_content) = cmd.content_id.map(str::trim).filter(|s| !s.is_empty()) {
         let uri = resolve_media_uri(raw_content, presets);
+        let escaped_meta = cmd
+            .title
+            .map(|title| escape_xml(&radio_didl(title)))
+            .unwrap_or_default();
         let set_uri = |uri: &str| {
             let escaped_uri = escape_xml(uri);
             format!(
-                r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI>"#
+                r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData>{escaped_meta}</CurrentURIMetaData></u:SetAVTransportURI>"#
             )
         };
         let url = format!("{base}/MediaRenderer/AVTransport/Control");
@@ -696,12 +702,22 @@ fn upnp_error_code(err: &anyhow::Error) -> Option<u16> {
     err.downcast_ref::<UpnpFault>().and_then(|f| f.code)
 }
 
-/// Rewrite an HTTP(S) URI to Sonos' internet-radio scheme.
-fn as_radio_uri(uri: &str) -> Option<String> {
+/// Rewrite an HTTP(S) URI to Sonos' internet-radio scheme, like SoCo's
+/// `play_uri(force_radio=True)`; Sonos only plays a live stream of unknown length this way.
+pub fn as_radio_uri(uri: &str) -> Option<String> {
     let rest = uri
         .strip_prefix("http://")
         .or_else(|| uri.strip_prefix("https://"))?;
     Some(format!("x-rincon-mp3radio://{rest}"))
+}
+
+/// Minimal DIDL-Lite metadata for an internet-radio item, matching SoCo's `play_uri` radio
+/// metadata, so the speaker shows `title` instead of the stream URL.
+fn radio_didl(title: &str) -> String {
+    let title = escape_xml(title);
+    format!(
+        r#"<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="R:0/0/0" parentID="R:0/0" restricted="true"><dc:title>{title}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON65031_</desc></item></DIDL-Lite>"#
+    )
 }
 
 fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {

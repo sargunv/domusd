@@ -298,6 +298,40 @@ fn default_leap_port() -> u16 {
     8081
 }
 
+/// Spotify playback on Sonos through Spotify Soloist (`[spotify]` in `domusd.toml`). The Soloist
+/// API key comes from the `DOMUSD_SOLOIST_API_KEY` environment variable, never from config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SpotifyConfig {
+    /// Writable Soloist data dir holding a session paired with `soloist --pair --data-dir`.
+    pub soloist_data_dir: String,
+    /// LAN-reachable `http://host:port` base URL of this daemon that speakers fetch streams from.
+    pub stream_base_url: String,
+    /// Soloist audio cache dir (default `<state dir>/spotify/cache`).
+    #[serde(default)]
+    pub soloist_cache_dir: Option<String>,
+}
+
+impl SpotifyConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.soloist_data_dir.trim().is_empty() {
+            return Err("spotify.soloist_data_dir must not be empty".to_string());
+        }
+        let base = self.stream_base_url.trim();
+        let host = base
+            .strip_prefix("http://")
+            .map(|rest| rest.split('/').next().unwrap_or(""));
+        if host.is_none_or(|h| h.is_empty() || h.contains(['?', '#', '@']))
+            || base.contains(char::is_whitespace)
+            || base.contains(['?', '#'])
+        {
+            return Err(format!(
+                "spotify.stream_base_url must be a plain http://host:port URL, got '{base}'"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BridgesConfig {
     #[serde(default)]
@@ -650,6 +684,9 @@ pub struct RootFile {
     /// Friendly `content_id` -> URI mappings for local media players (e.g. Sonos).
     #[serde(default)]
     pub media_presets: BTreeMap<String, String>,
+    /// Optional Spotify playback through Spotify Soloist.
+    #[serde(default)]
+    pub spotify: Option<SpotifyConfig>,
     #[serde(default)]
     pub rooms: BTreeMap<String, RoomSpec>,
     #[serde(default)]
@@ -689,6 +726,8 @@ pub struct DomusConfig {
     pub bridges: BridgesConfig,
     #[serde(default)]
     pub media_presets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub spotify: Option<SpotifyConfig>,
     pub rooms: BTreeMap<String, RoomSpec>,
     pub entities: BTreeMap<String, EntitySpec>,
     pub groups: BTreeMap<String, GroupSpec>,
@@ -707,6 +746,7 @@ impl Default for DomusConfig {
             git_mode: GitMode::Embedded,
             bridges: BridgesConfig::default(),
             media_presets: BTreeMap::new(),
+            spotify: None,
             rooms: BTreeMap::new(),
             entities: BTreeMap::new(),
             groups: BTreeMap::new(),
@@ -746,6 +786,7 @@ impl DomusConfig {
             git_mode: root.git_mode,
             bridges: root.bridges,
             media_presets: root.media_presets,
+            spotify: root.spotify,
             rooms: root.rooms,
             entities: root.entities,
             groups: root.groups,
@@ -828,6 +869,10 @@ impl DomusConfig {
                 "invalid longitude: {}",
                 self.location.longitude
             )));
+        }
+
+        if let Some(spotify) = &self.spotify {
+            spotify.validate().map_err(ConfigError::Validation)?;
         }
 
         for (id, entity) in &self.entities {
@@ -992,4 +1037,45 @@ fn relative_display(root: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_validates_spotify_table() {
+        let root: RootFile = toml::from_str(
+            r#"
+            [media_presets]
+            rain_sleep = "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+
+            [spotify]
+            soloist_data_dir = "/var/lib/domusd/soloist"
+            stream_base_url = "http://192.0.2.10:8080"
+            "#,
+        )
+        .unwrap();
+        let spotify = root.spotify.unwrap();
+        assert_eq!(spotify.soloist_cache_dir, None);
+        assert!(spotify.validate().is_ok());
+
+        let with_url = |url: &str| SpotifyConfig {
+            stream_base_url: url.to_string(),
+            ..spotify.clone()
+        };
+        assert!(
+            with_url("http://domusd.example:8080/prefix")
+                .validate()
+                .is_ok()
+        );
+        assert!(with_url("https://192.0.2.10:8443").validate().is_err());
+        assert!(with_url("192.0.2.10:8080").validate().is_err());
+        assert!(with_url("http://").validate().is_err());
+        assert!(with_url("http://192.0.2.10:8080/?x=1").validate().is_err());
+
+        let missing: Result<RootFile, _> =
+            toml::from_str("[spotify]\nstream_base_url = \"http://192.0.2.10:8080\"\n");
+        assert!(missing.is_err());
+    }
 }

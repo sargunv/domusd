@@ -4,6 +4,7 @@ mod config;
 mod entities;
 mod error;
 mod integrations;
+mod stream;
 mod users;
 
 use std::path::PathBuf;
@@ -173,6 +174,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
     let mut app = Router::new()
         .nest("/api/v1", api)
         .route("/media/{name}", get(config::serve_media))
+        .route("/stream/{name}", get(stream::serve_spotify_stream))
         .route("/metrics", get(entities::prometheus_metrics))
         .layer(TraceLayer::new_for_http())
         .with_state(runtime);
@@ -217,6 +219,7 @@ mod tests {
         let store = Store::open_in_memory().await.unwrap();
         let prom = PrometheusBuilder::new().build_recorder().handle();
         let rt = KernelRuntime::boot(
+            dir.clone(),
             dir.clone(),
             store.clone(),
             prom,
@@ -397,6 +400,23 @@ mod tests {
             .unwrap();
         assert_eq!(rejected_ext.status(), StatusCode::NOT_FOUND);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unknown_stream_tokens_are_not_found_without_auth() {
+        let (app, _store, dir) = test_app().await;
+        for uri in [
+            "/stream/0123456789abcdef0123456789abcdef.mp3",
+            "/stream/0123456789abcdef0123456789abcdef",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -771,6 +791,7 @@ automation(
         let prom = PrometheusBuilder::new().build_recorder().handle();
         let rt = KernelRuntime::boot(
             dir.clone(),
+            dir.clone(),
             store,
             prom,
             Some("bootstrap-secret".to_string()),
@@ -988,6 +1009,7 @@ automation(
         let store = Store::open_in_memory().await.unwrap();
         let prom = PrometheusBuilder::new().build_recorder().handle();
         let rt = KernelRuntime::boot(
+            dir.clone(),
             dir.clone(),
             store,
             prom,

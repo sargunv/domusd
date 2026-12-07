@@ -8,6 +8,7 @@ mod oidc;
 mod runtime;
 
 use std::collections::HashSet;
+use std::future::IntoFuture;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
@@ -201,12 +202,13 @@ async fn main() -> Result<()> {
         None
     };
 
-    let matter_storage_dir = args
+    let state_dir = args
         .db
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."))
-        .join("matter");
+        .to_path_buf();
+    let matter_storage_dir = state_dir.join("matter");
     let matter_config = MatterBridgeConfig {
         enabled: args.matter_enabled,
         port: args.matter_port,
@@ -219,6 +221,7 @@ async fn main() -> Result<()> {
 
     let runtime = KernelRuntime::boot(
         args.config.clone(),
+        state_dir,
         store,
         prometheus,
         args.api_token.clone(),
@@ -230,7 +233,7 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    let app = build_router(runtime, args.web_dir.clone());
+    let app = build_router(runtime.clone(), args.web_dir.clone());
     let listener = tokio::net::TcpListener::bind(args.addr).await?;
     info!(
         addr = %args.addr,
@@ -238,12 +241,33 @@ async fn main() -> Result<()> {
         db = %args.db.display(),
         "domusd listening"
     );
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
-    Ok(())
+    );
+    tokio::select! {
+        res = server.into_future() => res?,
+        () = shutdown_signal() => info!("shutting down"),
+    }
+    runtime.shutdown().await;
+    // Exit without waiting on long-lived blocking driver tasks, as the default signal handling did.
+    std::process::exit(0);
+}
+
+/// SIGINT or SIGTERM.
+async fn shutdown_signal() {
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
 }
 
 fn init_tracing(format: &str) {

@@ -536,6 +536,34 @@ mod tests {
     }
 
     #[test]
+    fn completes_spotify_table_keys_with_docs() {
+        let cfg = sample_config();
+        let views = HashMap::new();
+        let src = "[spotify]\nso\n";
+        let comps = compute_completions(
+            "domusd.toml",
+            src,
+            LspPosition {
+                line: 1,
+                character: 2,
+            },
+            &cfg,
+            &views,
+        );
+        let data_dir = comps
+            .iter()
+            .find(|c| c["label"] == "soloist_data_dir")
+            .expect("soloist_data_dir completion");
+        assert!(
+            data_dir["detail"]
+                .as_str()
+                .unwrap()
+                .contains("soloist --pair")
+        );
+        assert!(comps.iter().any(|c| c["label"] == "stream_base_url"));
+    }
+
+    #[test]
     fn starlark_diagnostics_accepts_action_automation_and_standard_globals() {
         let cfg = sample_config();
         let src = r#"

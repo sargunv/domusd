@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use domus_agent::AgentConfig;
-use domus_core::config::{AutomationFile, BridgesConfig};
+use domus_core::config::{AutomationFile, BridgesConfig, SpotifyConfig};
 use domus_core::{
     AutomationManifest, AutomationState, BridgeMessage, DashboardPage, DiscoveredDevice,
     DomusConfig, DriverHealth, EventPayload, ExplainReport, KernelEvent, KernelState,
@@ -16,12 +16,12 @@ use domus_core::{
 };
 use domus_drivers::{
     AppleTvCredentials, AppleTvDeviceTarget, AwairDeviceTarget, DriverDispatcher, DriverEvent,
-    EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, NestSdmOptions, SmartHqOptions,
-    SonosDeviceTarget, TuyaDeviceTarget, TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions,
-    parse_tuya_local_key, spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers,
-    spawn_esphome_native_driver, spawn_lifx_poller, spawn_lutron_leap_driver,
-    spawn_nest_sdm_driver, spawn_smarthq_driver, spawn_sonos_drivers, spawn_tuya_driver,
-    spawn_webos_drivers, spawn_zigbee2mqtt_driver,
+    EspHomeDeviceTarget, EspHomeNativeTarget, LutronLeapOptions, NestSdmOptions,
+    SOLOIST_API_KEY_ENV, SmartHqOptions, SonosDeviceTarget, SpotifySettings, TuyaDeviceTarget,
+    TuyaVersionPref, WebOsDeviceTarget, Zigbee2MqttOptions, parse_tuya_local_key,
+    spawn_apple_tv_driver, spawn_awair_pollers, spawn_esphome_drivers, spawn_esphome_native_driver,
+    spawn_lifx_poller, spawn_lutron_leap_driver, spawn_nest_sdm_driver, spawn_smarthq_driver,
+    spawn_sonos_drivers, spawn_tuya_driver, spawn_webos_drivers, spawn_zigbee2mqtt_driver,
 };
 use domus_matter::{MatterBridge, MatterBridgeConfig};
 use domus_starlark::{ScriptAction, ScriptEngine};
@@ -38,6 +38,29 @@ use crate::config_git::{
     ConfigCommitDiff, ConfigHistoryResponse, commit_diff, ensure_git_initialized, list_commits,
 };
 use crate::oidc::OidcAuth;
+
+/// Resolve `[spotify]` against the state dir; the API key only ever comes from the environment.
+fn spotify_settings(cfg: &SpotifyConfig, state_dir: &Path) -> SpotifySettings {
+    let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+    let base = state_dir.join("spotify");
+    SpotifySettings {
+        data_dir: absolute(PathBuf::from(cfg.soloist_data_dir.trim())),
+        cache_dir: absolute(
+            cfg.soloist_cache_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| base.join("cache"), PathBuf::from),
+        ),
+        install_dir: absolute(base.join("bin")),
+        run_dir: absolute(base.join("run")),
+        stream_base_url: cfg.stream_base_url.trim().trim_end_matches('/').to_string(),
+        api_key: std::env::var(SOLOIST_API_KEY_ENV)
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+    }
+}
 
 #[derive(Default)]
 pub struct PairingSessions {
@@ -81,6 +104,8 @@ type DriverObservationCache = HashMap<(String, String), CachedDeviceObservation>
 #[derive(Clone)]
 pub struct KernelRuntime {
     pub config_dir: PathBuf,
+    /// Persistent local state dir (the database's directory).
+    pub state_dir: PathBuf,
     pub state: Arc<RwLock<KernelState>>,
     /// Serializes lease snapshot persistence so older snapshots never overwrite
     /// newer state in SQLite under concurrent writes.
@@ -134,6 +159,7 @@ impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
     pub async fn boot(
         config_dir: PathBuf,
+        state_dir: PathBuf,
         store: Store,
         prometheus: PrometheusHandle,
         api_token: Option<String>,
@@ -186,6 +212,7 @@ impl KernelRuntime {
         let (events_tx, _) = broadcast::channel(512);
         let runtime = Self {
             config_dir,
+            state_dir,
             state: Arc::new(RwLock::new(kernel_state)),
             lease_persist_lock: Arc::new(Mutex::new(())),
             config_mutation_lock: Arc::new(Mutex::new(())),
@@ -237,10 +264,24 @@ impl KernelRuntime {
             }
         });
 
+        runtime.configure_spotify(&config).await;
         runtime.refresh_schedules().await;
         runtime.run_state_automations(false).await;
         runtime.spawn_background_tasks(&config).await;
         Ok(runtime)
+    }
+
+    /// Stop work that outlives the process otherwise (Spotify's Soloist and PulseAudio).
+    pub async fn shutdown(&self) {
+        self.dispatcher.spotify().shutdown().await;
+    }
+
+    async fn configure_spotify(&self, config: &DomusConfig) {
+        let settings = config
+            .spotify
+            .as_ref()
+            .map(|cfg| spotify_settings(cfg, &self.state_dir));
+        self.dispatcher.spotify().configure(settings).await;
     }
 
     pub async fn session_lock(&self, session_id: Uuid) -> Arc<Mutex<()>> {
@@ -1904,6 +1945,7 @@ impl KernelRuntime {
             }
         }
         self.cancel_all_pending_delays().await;
+        self.configure_spotify(&cfg).await;
         self.matter.reload_endpoints(&cfg).await;
         {
             let st = self.state.read().await;

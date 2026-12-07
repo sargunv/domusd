@@ -13,7 +13,7 @@ RUN pnpm --filter @domusd/api run build \
  && pnpm --filter @domusd/web run gen \
  && pnpm --filter @domusd/web run build
 
-FROM docker.io/library/rust:1-slim-bookworm AS rust-builder
+FROM docker.io/library/rust:1-slim-trixie AS rust-builder
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config build-essential ca-certificates \
@@ -23,9 +23,11 @@ COPY crates ./crates
 COPY examples ./examples
 RUN cargo build --release --bins
 
-FROM docker.io/library/debian:bookworm-slim AS runtime
+# Trixie: Spotify Soloist needs glibc >= 2.38. It plays through PulseAudio (private capture
+# daemon), needs libatomic, and domusd encodes its audio to MP3 with lame.
+FROM docker.io/library/debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates git curl \
+      ca-certificates git curl pulseaudio libatomic1 lame \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --create-home --home-dir /var/lib/domusd domusd
 

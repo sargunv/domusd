@@ -29,6 +29,7 @@ aes-gcm = "0.11.1"
 anyhow = "1.0"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 base64 = "0.23.1"
+bytes = "1.12.2"
 chacha20poly1305 = "0.11.0"
 chrono = { version = "0.4.45", features = ["serde"] }
 cipher = "0.5.2"
@@ -36,6 +37,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 curve25519-dalek = "5.1.0"
 ed25519-dalek = "3.0.0"
 embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }
+flate2 = "1.1.11"
 futures-util = "0.3.34"
 hex = "0.4.3"
 hkdf = "0.13.0"
@@ -79,6 +81,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "migrate",
 ] }
 starlark = "0.14.3"
+tar = "0.4.46"
 thiserror = "2.0"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-rustls = "0.26.6"
