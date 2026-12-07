@@ -10,7 +10,7 @@ use domus_core::{
     ValueQuality,
 };
 use tokio::sync::{Notify, RwLock, mpsc};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::DriverEvent;
 
@@ -297,17 +297,26 @@ pub async fn sonos_apply_media_player(
     // Load stream / audio URI when specified alongside an active playback intent.
     if let Some(raw_content) = cmd.content_id.map(str::trim).filter(|s| !s.is_empty()) {
         let uri = resolve_media_uri(raw_content, presets);
-        let escaped_uri = escape_xml(uri);
-        let body = format!(
-            r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI>"#
-        );
-        soap_call(
-            &client,
-            &format!("{base}/MediaRenderer/AVTransport/Control"),
-            "urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI",
-            &body,
-        )
-        .await?;
+        let set_uri = |uri: &str| {
+            let escaped_uri = escape_xml(uri);
+            format!(
+                r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI>"#
+            )
+        };
+        let url = format!("{base}/MediaRenderer/AVTransport/Control");
+        let action = "urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI";
+        match soap_call(&client, &url, action, &set_uri(uri)).await {
+            Ok(_) => {}
+            // Sonos rejects plain HTTP live streams (unknown length) as an illegal MIME type;
+            // retry them as internet radio, like SoCo's `play_uri(force_radio=True)`.
+            Err(err) if upnp_error_code(&err) == Some(UPNP_ILLEGAL_MIME_TYPE) => {
+                let Some(radio_uri) = as_radio_uri(uri) else {
+                    return Err(err);
+                };
+                soap_call(&client, &url, action, &set_uri(&radio_uri)).await?;
+            }
+            Err(err) => return Err(err),
+        }
     }
 
     if let Some(rep) = cmd.repeat {
@@ -315,13 +324,24 @@ pub async fn sonos_apply_media_player(
         let body = format!(
             r#"<u:SetPlayMode xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><NewPlayMode>{mode}</NewPlayMode></u:SetPlayMode>"#
         );
-        soap_call(
+        match soap_call(
             &client,
             &format!("{base}/MediaRenderer/AVTransport/Control"),
             "urn:schemas-upnp-org:service:AVTransport:1#SetPlayMode",
             &body,
         )
-        .await?;
+        .await
+        {
+            Ok(_) => {}
+            // Radio streams have no queue to repeat; play the stream anyway.
+            Err(err) if upnp_error_code(&err) == Some(UPNP_PLAY_MODE_NOT_SUPPORTED) => {
+                debug!(
+                    host,
+                    mode, "Sonos source does not support play mode; ignoring repeat"
+                );
+            }
+            Err(err) => return Err(err),
+        }
     }
 
     // Join requested member speakers to this coordinator if a RINCON UUID is known.
@@ -398,11 +418,23 @@ pub async fn sonos_transport_action(
     let av_url = format!("{base}/MediaRenderer/AVTransport/Control");
     let rc_url = format!("{base}/MediaRenderer/RenderingControl/Control");
 
-    match action.trim().to_ascii_lowercase().as_str() {
+    let action = action.trim().to_ascii_lowercase();
+    // Group members reject transport commands, so send them to the group coordinator.
+    let transport_url = if matches!(
+        action.as_str(),
+        "play_pause" | "toggle" | "next" | "previous" | "prev"
+    ) {
+        let coordinator = group_coordinator_host(&client, &base, host).await?;
+        format!("http://{coordinator}:1400/MediaRenderer/AVTransport/Control")
+    } else {
+        av_url.clone()
+    };
+
+    match action.as_str() {
         "play_pause" | "toggle" => {
             let info_xml = soap_call(
                 &client,
-                &av_url,
+                &transport_url,
                 "urn:schemas-upnp-org:service:AVTransport:1#GetTransportInfo",
                 r#"<u:GetTransportInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetTransportInfo>"#,
             )
@@ -411,7 +443,7 @@ pub async fn sonos_transport_action(
             if state.eq_ignore_ascii_case("PLAYING") {
                 soap_call(
                     &client,
-                    &av_url,
+                    &transport_url,
                     "urn:schemas-upnp-org:service:AVTransport:1#Pause",
                     r#"<u:Pause xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:Pause>"#,
                 )
@@ -419,7 +451,7 @@ pub async fn sonos_transport_action(
             } else {
                 soap_call(
                     &client,
-                    &av_url,
+                    &transport_url,
                     "urn:schemas-upnp-org:service:AVTransport:1#Play",
                     r#"<u:Play xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><Speed>1</Speed></u:Play>"#,
                 )
@@ -429,7 +461,7 @@ pub async fn sonos_transport_action(
         "next" => {
             soap_call(
                 &client,
-                &av_url,
+                &transport_url,
                 "urn:schemas-upnp-org:service:AVTransport:1#Next",
                 r#"<u:Next xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:Next>"#,
             )
@@ -438,7 +470,7 @@ pub async fn sonos_transport_action(
         "previous" | "prev" => {
             soap_call(
                 &client,
-                &av_url,
+                &transport_url,
                 "urn:schemas-upnp-org:service:AVTransport:1#Previous",
                 r#"<u:Previous xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:Previous>"#,
             )
@@ -549,6 +581,53 @@ pub fn parse_zone_group_members(soap_xml: &str, self_uuid: &str) -> Vec<String> 
     Vec::new()
 }
 
+/// Host of the speaker coordinating `host`'s group, or `host` itself when it is not a member.
+async fn group_coordinator_host(
+    client: &reqwest::Client,
+    base: &str,
+    host: &str,
+) -> anyhow::Result<String> {
+    let media_xml = soap_call(
+        client,
+        &format!("{base}/MediaRenderer/AVTransport/Control"),
+        "urn:schemas-upnp-org:service:AVTransport:1#GetMediaInfo",
+        r#"<u:GetMediaInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetMediaInfo>"#,
+    )
+    .await?;
+    let Some(uuid) = extract_xml_tag(&media_xml, "CurrentURI")
+        .and_then(|uri| uri.strip_prefix("x-rincon:").map(str::to_string))
+    else {
+        return Ok(host.to_string());
+    };
+    let zones_xml = soap_call(
+        client,
+        &format!("{base}/ZoneGroupTopology/Control"),
+        "urn:schemas-upnp-org:service:ZoneGroupTopology:1#GetZoneGroupState",
+        r#"<u:GetZoneGroupState xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1"></u:GetZoneGroupState>"#,
+    )
+    .await?;
+    parse_zone_member_host(&zones_xml, &uuid)
+        .ok_or_else(|| anyhow::anyhow!("Sonos group coordinator {uuid} not found"))
+}
+
+/// Host of the zone member with `uuid`, from its `Location` URL in `GetZoneGroupState`.
+fn parse_zone_member_host(soap_xml: &str, uuid: &str) -> Option<String> {
+    let decoded = unescape_xml(&extract_xml_tag(soap_xml, "ZoneGroupState")?);
+    let mut rest = decoded.as_str();
+    while let Some(pos) = rest.find("<ZoneGroupMember ") {
+        let slice = &rest[pos..];
+        let tag = &slice[..slice.find('>')?];
+        if extract_xml_attr(tag, "UUID").as_deref() == Some(uuid) {
+            let location = extract_xml_attr(tag, "Location")?;
+            let authority = location.strip_prefix("http://")?.split('/').next()?;
+            let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+            return Some(host.to_string());
+        }
+        rest = &slice[tag.len()..];
+    }
+    None
+}
+
 fn extract_xml_attr(tag: &str, attr: &str) -> Option<String> {
     let needle = format!("{attr}=\"");
     let start = tag.find(&needle)? + needle.len();
@@ -570,17 +649,59 @@ async fn soap_call(
     let envelope = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>{inner_body}</s:Body></s:Envelope>"#
     );
-    let text = client
+    let resp = client
         .post(url)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
         .header("SOAPACTION", format!("\"{soap_action}\""))
         .body(envelope)
         .send()
-        .await?
-        .error_for_status()?
-        .text()
         .await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(UpnpFault {
+            action: soap_action
+                .rsplit_once('#')
+                .map_or(soap_action, |(_, a)| a)
+                .to_string(),
+            url: url.to_string(),
+            status: status.as_u16(),
+            code: parse_upnp_error_code(&text),
+        }
+        .into());
+    }
     Ok(text)
+}
+
+/// UPnP AVTransport error 714 "Illegal MIME-type".
+const UPNP_ILLEGAL_MIME_TYPE: u16 = 714;
+/// UPnP AVTransport error 712 "Play mode not supported".
+const UPNP_PLAY_MODE_NOT_SUPPORTED: u16 = 712;
+
+/// A SOAP fault from a Sonos UPnP service, keeping the UPnP error code for callers.
+#[derive(Debug, thiserror::Error)]
+#[error("Sonos {action} failed with HTTP {status}{} for url ({url})", code.map(|c| format!(", UPnP error {c}")).unwrap_or_default())]
+struct UpnpFault {
+    action: String,
+    url: String,
+    status: u16,
+    code: Option<u16>,
+}
+
+fn parse_upnp_error_code(body: &str) -> Option<u16> {
+    extract_xml_tag(body, "errorCode")?.parse().ok()
+}
+
+fn upnp_error_code(err: &anyhow::Error) -> Option<u16> {
+    err.downcast_ref::<UpnpFault>().and_then(|f| f.code)
+}
+
+/// Rewrite an HTTP(S) URI to Sonos' internet-radio scheme.
+fn as_radio_uri(uri: &str) -> Option<String> {
+    let rest = uri
+        .strip_prefix("http://")
+        .or_else(|| uri.strip_prefix("https://"))?;
+    Some(format!("x-rincon-mp3radio://{rest}"))
 }
 
 fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
@@ -687,5 +808,47 @@ mod tests {
             resolve_media_uri("http://192.0.2.10/custom.mp3", &presets),
             "http://192.0.2.10/custom.mp3"
         );
+    }
+
+    #[test]
+    fn parses_upnp_fault_error_code() {
+        let fault = concat!(
+            r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault>"#,
+            "<faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail>",
+            r#"<UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>714</errorCode></UPnPError>"#,
+            "</detail></s:Fault></s:Body></s:Envelope>",
+        );
+        assert_eq!(parse_upnp_error_code(fault), Some(UPNP_ILLEGAL_MIME_TYPE));
+        assert_eq!(parse_upnp_error_code("<html>500</html>"), None);
+    }
+
+    #[test]
+    fn finds_zone_member_host_by_uuid() {
+        let soap = concat!(
+            "<ZoneGroupState>&lt;ZoneGroups&gt;",
+            "&lt;ZoneGroup Coordinator=&quot;RINCON_AAA&quot;&gt;",
+            "&lt;ZoneGroupMember UUID=&quot;RINCON_BBB&quot; Location=&quot;http://192.0.2.2:1400/xml/device_description.xml&quot; ZoneName=&quot;Living Room&quot;/&gt;",
+            "&lt;ZoneGroupMember UUID=&quot;RINCON_AAA&quot; Location=&quot;http://192.0.2.1:1400/xml/device_description.xml&quot; ZoneName=&quot;Kitchen&quot;/&gt;",
+            "&lt;/ZoneGroup&gt;",
+            "&lt;/ZoneGroups&gt;</ZoneGroupState>",
+        );
+        assert_eq!(
+            parse_zone_member_host(soap, "RINCON_AAA").as_deref(),
+            Some("192.0.2.1")
+        );
+        assert_eq!(parse_zone_member_host(soap, "RINCON_CCC"), None);
+    }
+
+    #[test]
+    fn rewrites_http_streams_as_radio() {
+        assert_eq!(
+            as_radio_uri("http://192.0.2.10:8007/stream/default").as_deref(),
+            Some("x-rincon-mp3radio://192.0.2.10:8007/stream/default")
+        );
+        assert_eq!(
+            as_radio_uri("https://example.com/live.mp3").as_deref(),
+            Some("x-rincon-mp3radio://example.com/live.mp3")
+        );
+        assert_eq!(as_radio_uri("x-rincon:RINCON_AAA"), None);
     }
 }
