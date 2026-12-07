@@ -10,7 +10,7 @@ use domus_core::{
     ValueQuality,
 };
 use tokio::sync::{Notify, RwLock, mpsc};
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::DriverEvent;
 
@@ -299,30 +299,21 @@ pub async fn sonos_apply_media_player(
     // Load stream / audio URI when specified alongside an active playback intent.
     if let Some(raw_content) = cmd.content_id.map(str::trim).filter(|s| !s.is_empty()) {
         let uri = resolve_media_uri(raw_content, presets);
+        let escaped_uri = escape_xml(uri);
         let escaped_meta = cmd
             .title
             .map(|title| escape_xml(&radio_didl(title)))
             .unwrap_or_default();
-        let set_uri = |uri: &str| {
-            let escaped_uri = escape_xml(uri);
-            format!(
-                r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData>{escaped_meta}</CurrentURIMetaData></u:SetAVTransportURI>"#
-            )
-        };
-        let url = format!("{base}/MediaRenderer/AVTransport/Control");
-        let action = "urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI";
-        match soap_call(&client, &url, action, &set_uri(uri)).await {
-            Ok(_) => {}
-            // Sonos rejects plain HTTP live streams (unknown length) as an illegal MIME type;
-            // retry them as internet radio, like SoCo's `play_uri(force_radio=True)`.
-            Err(err) if upnp_error_code(&err) == Some(UPNP_ILLEGAL_MIME_TYPE) => {
-                let Some(radio_uri) = as_radio_uri(uri) else {
-                    return Err(err);
-                };
-                soap_call(&client, &url, action, &set_uri(&radio_uri)).await?;
-            }
-            Err(err) => return Err(err),
-        }
+        let body = format!(
+            r#"<u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData>{escaped_meta}</CurrentURIMetaData></u:SetAVTransportURI>"#
+        );
+        soap_call(
+            &client,
+            &format!("{base}/MediaRenderer/AVTransport/Control"),
+            "urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI",
+            &body,
+        )
+        .await?;
     }
 
     if let Some(rep) = cmd.repeat {
@@ -330,24 +321,13 @@ pub async fn sonos_apply_media_player(
         let body = format!(
             r#"<u:SetPlayMode xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><NewPlayMode>{mode}</NewPlayMode></u:SetPlayMode>"#
         );
-        match soap_call(
+        soap_call(
             &client,
             &format!("{base}/MediaRenderer/AVTransport/Control"),
             "urn:schemas-upnp-org:service:AVTransport:1#SetPlayMode",
             &body,
         )
-        .await
-        {
-            Ok(_) => {}
-            // Radio streams have no queue to repeat; play the stream anyway.
-            Err(err) if upnp_error_code(&err) == Some(UPNP_PLAY_MODE_NOT_SUPPORTED) => {
-                debug!(
-                    host,
-                    mode, "Sonos source does not support play mode; ignoring repeat"
-                );
-            }
-            Err(err) => return Err(err),
-        }
+        .await?;
     }
 
     // Join requested member speakers to this coordinator if a RINCON UUID is known.
@@ -679,11 +659,6 @@ async fn soap_call(
     Ok(text)
 }
 
-/// UPnP AVTransport error 714 "Illegal MIME-type".
-const UPNP_ILLEGAL_MIME_TYPE: u16 = 714;
-/// UPnP AVTransport error 712 "Play mode not supported".
-const UPNP_PLAY_MODE_NOT_SUPPORTED: u16 = 712;
-
 /// A SOAP fault from a Sonos UPnP service, keeping the UPnP error code for callers.
 #[derive(Debug, thiserror::Error)]
 #[error("Sonos {action} failed with HTTP {status}{} for url ({url})", code.map(|c| format!(", UPnP error {c}")).unwrap_or_default())]
@@ -696,10 +671,6 @@ struct UpnpFault {
 
 fn parse_upnp_error_code(body: &str) -> Option<u16> {
     extract_xml_tag(body, "errorCode")?.parse().ok()
-}
-
-fn upnp_error_code(err: &anyhow::Error) -> Option<u16> {
-    err.downcast_ref::<UpnpFault>().and_then(|f| f.code)
 }
 
 /// Rewrite an HTTP(S) URI to Sonos' internet-radio scheme, like SoCo's
@@ -834,7 +805,7 @@ mod tests {
             r#"<UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>714</errorCode></UPnPError>"#,
             "</detail></s:Fault></s:Body></s:Envelope>",
         );
-        assert_eq!(parse_upnp_error_code(fault), Some(UPNP_ILLEGAL_MIME_TYPE));
+        assert_eq!(parse_upnp_error_code(fault), Some(714));
         assert_eq!(parse_upnp_error_code("<html>500</html>"), None);
     }
 
