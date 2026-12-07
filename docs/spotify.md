@@ -43,8 +43,9 @@ rain_sleep = "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
 [spotify]
 # Paired Soloist session; must be writable by domusd.
 soloist_data_dir = "/var/lib/domusd/soloist"
-# How speakers reach domusd on the LAN (plain http://host:port).
-stream_base_url = "http://192.0.2.10:8080"
+# How speakers reach domusd on the LAN (plain http://host:port); usually the
+# DOMUSD_STREAM_ADDR listener below.
+stream_base_url = "http://192.0.2.10:8090"
 # Optional; defaults to <state dir>/spotify/cache.
 # soloist_cache_dir = "/var/cache/domusd/soloist"
 ```
@@ -62,3 +63,9 @@ PulseAudio directories live in `<state dir>/spotify/run`.
 
 The `/stream/<token>.mp3` route is public like `/media/<name>` because speakers
 cannot authenticate; unknown tokens return 404.
+
+Speakers must be able to open a TCP connection to `stream_base_url`. Rather than
+exposing the whole API port to the LAN, set `DOMUSD_STREAM_ADDR` (for example
+`0.0.0.0:8090`) to start a second listener that serves only `/media` and
+`/stream`, allow that port through the host firewall, and point
+`stream_base_url` at it.

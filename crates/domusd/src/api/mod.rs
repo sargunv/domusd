@@ -18,6 +18,21 @@ use tower_http::trace::TraceLayer;
 
 use crate::runtime::KernelRuntime;
 
+/// Unauthenticated media and stream routes that LAN speakers fetch.
+fn public_media_routes() -> Router<KernelRuntime> {
+    Router::new()
+        .route("/media/{name}", get(config::serve_media))
+        .route("/stream/{name}", get(stream::serve_spotify_stream))
+}
+
+/// Router for the optional speaker-facing listener: only the public media and
+/// stream routes, so the LAN can reach speaker audio without reaching the API.
+pub fn build_media_router(runtime: KernelRuntime) -> Router {
+    public_media_routes()
+        .layer(TraceLayer::new_for_http())
+        .with_state(runtime)
+}
+
 pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router {
     // Accessible by any authenticated role (guest, member, admin).
     let guest_routes = Router::new()
@@ -173,8 +188,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
 
     let mut app = Router::new()
         .nest("/api/v1", api)
-        .route("/media/{name}", get(config::serve_media))
-        .route("/stream/{name}", get(stream::serve_spotify_stream))
+        .merge(public_media_routes())
         .route("/metrics", get(entities::prometheus_metrics))
         .layer(TraceLayer::new_for_http())
         .with_state(runtime);
@@ -416,6 +430,29 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn media_router_serves_only_public_media_routes() {
+        let (_app, rt, _store, dir) = test_app_with_git_mode("readonly").await;
+        let app = build_media_router(rt);
+        for (uri, status) in [
+            (
+                "/stream/0123456789abcdef0123456789abcdef.mp3",
+                StatusCode::NOT_FOUND,
+            ),
+            ("/media/missing.mp3", StatusCode::NOT_FOUND),
+            ("/api/v1/health", StatusCode::NOT_FOUND),
+            ("/metrics", StatusCode::NOT_FOUND),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status, "{uri}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

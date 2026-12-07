@@ -21,7 +21,7 @@ use metrics_exporter_prometheus::PrometheusBuilder;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use crate::api::build_router;
+use crate::api::{build_media_router, build_router};
 use crate::oidc::{OidcAuth, OidcConfig};
 use crate::runtime::KernelRuntime;
 
@@ -39,6 +39,12 @@ struct Args {
     /// HTTP listen address.
     #[arg(long, env = "DOMUSD_ADDR", default_value = "127.0.0.1:8080")]
     addr: SocketAddr,
+
+    /// Optional listen address for a LAN-facing listener that serves only the public
+    /// `/media` and `/stream` routes, so speakers can fetch audio without the API
+    /// being exposed. Point `spotify.stream_base_url` at it.
+    #[arg(long, env = "DOMUSD_STREAM_ADDR")]
+    stream_addr: Option<SocketAddr>,
 
     /// Optional directory containing built web SPA assets.
     #[arg(long, env = "DOMUSD_WEB_DIR")]
@@ -245,8 +251,23 @@ async fn main() -> Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     );
+    let media_server = match args.stream_addr {
+        Some(addr) => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            info!(addr = %addr, "domusd media/stream listener");
+            Some(axum::serve(listener, build_media_router(runtime.clone())))
+        }
+        None => None,
+    };
+    let media = async {
+        match media_server {
+            Some(s) => s.into_future().await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         res = server.into_future() => res?,
+        res = media => res?,
         () = shutdown_signal() => info!("shutting down"),
     }
     runtime.shutdown().await;

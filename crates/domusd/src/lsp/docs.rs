@@ -294,7 +294,7 @@ pub(super) const TOML_KEY_DOCS: &[(&str, &str)] = &[
     ),
     (
         "stream_base_url",
-        "LAN-reachable `http://host:port` base URL of domusd that speakers fetch `/stream/<token>.mp3` from.",
+        "LAN-reachable `http://host:port` base URL of domusd that speakers fetch `/stream/<token>.mp3` from, usually the `DOMUSD_STREAM_ADDR` listener.",
     ),
     (
         "soloist_cache_dir",
