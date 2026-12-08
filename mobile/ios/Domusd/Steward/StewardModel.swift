@@ -43,7 +43,9 @@ final class StewardModel {
     }
   }
 
-  func delete(_ ids: some Sequence<String>) async {
+  func delete(_ ids: Set<String>) async {
+    // Gone right away; the reload after brings back any that failed.
+    sessions.removeAll { ids.contains($0.id) }
     for id in ids {
       do {
         try await client.deleteAgentSession(id: id)
@@ -71,17 +73,13 @@ final class ChatModel {
   /// Whether the server is running a reply, so it can be stopped.
   var isRunning: Bool { run != nil }
   private(set) var isSending = false
-  /// Why the last run, send, or stop failed, shown under the transcript.
+  /// Why the last run, send, or stop failed, or why the reply in progress
+  /// can't be followed, shown under the transcript.
   private(set) var failure: String?
   private(set) var loadError: String?
   var draft = ""
   /// Changes when the view should attach again: after a send, or to retry.
   private(set) var attachment = 0
-
-  /// Called when the conversation settles with no run going, so the
-  /// conversation list can refresh.
-  @ObservationIgnored var onRunFinished: () async -> Void = {}
-  @ObservationIgnored private var attached: Task<Void, Never>?
 
   init(client: KernelClient, sessionID: String) {
     self.client = client
@@ -96,41 +94,26 @@ final class ChatModel {
   }
 
   func retry() {
+    loadError = nil
     attachment += 1
-  }
-
-  /// Loads the conversation and follows its run, if there is one, until the
-  /// run ends or the calling task is cancelled. Waits for an earlier call to
-  /// wind down first, so two streams never apply at once.
-  func attach() async {
-    attached?.cancel()
-    let task = Task { [previous = attached] in
-      await previous?.value
-      await follow()
-    }
-    attached = task
-    await withTaskCancellationHandler {
-      await task.value
-    } onCancel: {
-      task.cancel()
-    }
   }
 
   /// Posts the message. The view attaches to the run it starts.
   func send() async {
-    let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let typed = draft
+    let content = typed.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend else { return }
-    draft = ""
     failure = nil
     isSending = true
     defer { isSending = false }
     do {
       let message = try await client.sendAgentMessage(sessionID: sessionID, content: content)
+      // Keep anything typed while the message was on its way.
+      if draft == typed { draft = "" }
       session?.messages.append(message)
       run = AgentRun()
       attachment += 1
     } catch {
-      draft = content
       if !(error is CancellationError) { failure = error.localizedDescription }
     }
   }
@@ -144,42 +127,37 @@ final class ChatModel {
     }
   }
 
-  /// Reloads the session and streams its run until it ends. A stream that
-  /// drops early, as when the network changes, reloads and reattaches.
-  private func follow() async {
+  /// Loads the conversation and streams its run, if there is one, until the
+  /// run ends or the calling task is cancelled. A stream that drops, as when
+  /// the network changes, reloads and reattaches, backing off while it can't,
+  /// and says so after a few tries without giving up on the run.
+  func attach() async {
     var failures = 0
     while !Task.isCancelled {
       do {
         let session = try await client.agentSession(id: sessionID)
         try Task.checkCancellation()
         show(session)
-        guard session.running else { break }
-        if try await stream() {
-          // Reload once more for the final transcript and title.
-          failures = 0
-          continue
-        }
+        failures = 0
+        guard session.running else { return }
+        // Reload once more after the run ends, for the final transcript and title.
+        if try await stream() { continue }
         failures += 1
       } catch {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
-        failures += 1
-        // Give a reconnecting network a few tries before saying so.
         if session == nil {
           loadError = error.localizedDescription
           return
         }
-        if failures > 3 {
-          failure = error.localizedDescription
-          run = nil
-          return
-        }
+        failures += 1
+        // Give a reconnecting network a few tries before saying so. The next
+        // load that works clears it.
+        if failures >= 3 { failure = error.localizedDescription }
       }
       do {
-        try await Task.sleep(for: .seconds(min(1 << failures, 30)))
+        try await Task.sleep(for: .seconds(min(1 << min(failures, 5), 30)))
       } catch { return }
     }
-    // The list may not know yet that a run ended, or the title it got.
-    if !Task.isCancelled { await onRunFinished() }
   }
 
   private func show(_ session: AgentSession) {

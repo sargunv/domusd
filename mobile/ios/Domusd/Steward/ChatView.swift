@@ -2,14 +2,9 @@ import DomusKit
 import SwiftUI
 
 struct ChatView: View {
-  @State private var model: ChatModel
+  @State var model: ChatModel
+  @Environment(StewardModel.self) private var steward
   @Environment(\.scenePhase) private var scenePhase
-
-  init(client: KernelClient, sessionID: String, onRunFinished: @escaping () async -> Void) {
-    let model = ChatModel(client: client, sessionID: sessionID)
-    model.onRunFinished = onRunFinished
-    _model = State(initialValue: model)
-  }
 
   var body: some View {
     ScrollView {
@@ -21,12 +16,18 @@ struct ChatView: View {
           ReplyView(parts: run.parts, isStreaming: true)
         }
         if let failure = model.failure {
-          Label(failure, systemImage: "exclamationmark.triangle.fill")
-            .font(.subheadline)
-            .foregroundStyle(.red)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(.red.opacity(0.1), in: .rect(cornerRadius: 12))
+          HStack {
+            Label(failure, systemImage: "exclamationmark.triangle.fill")
+              .foregroundStyle(.red)
+            Spacer()
+            // While a reply runs, a failure is a lost connection to it.
+            if model.isRunning {
+              Button("Try Again", action: model.retry)
+            }
+          }
+          .font(.subheadline)
+          .padding()
+          .background(.red.opacity(0.1), in: .rect(cornerRadius: 12))
         }
       }
       .padding()
@@ -58,17 +59,15 @@ struct ChatView: View {
     .navigationBarTitleDisplayMode(.inline)
     // Attached while shown and the app isn't in the background, again after
     // each send. Leaving stops listening; the reply carries on on the server.
-    .task(
-      id: AttachKey(
-        sessionID: model.sessionID, attachment: model.attachment,
-        isActive: scenePhase != .background)
-    ) {
-      if scenePhase != .background { await model.attach() }
+    .task(id: AttachKey(attachment: model.attachment, isActive: scenePhase != .background)) {
+      guard scenePhase != .background else { return }
+      await model.attach()
+      // The list may not know yet that a run ended, or the title it got.
+      if !Task.isCancelled { await steward.load() }
     }
   }
 
   private struct AttachKey: Equatable {
-    var sessionID: String
     var attachment: Int
     var isActive: Bool
   }
