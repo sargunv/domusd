@@ -31,7 +31,8 @@ A declarative, agent-friendly microkernel for local-first home automation.
   serving).
 - `crates/domusctl/` — CLI binary (`check`, `simulate`, `health`, `get`, `set`,
   `explain`, `discover`, `drivers`, `traces`, `reload`).
-- `api/` — TypeSpec API contract emitting `api/gen/openapi.yaml`.
+- `api/` — TypeSpec API contract emitting `api/gen/openapi.yaml` (OpenAPI
+  3.1.0).
 - `web/` — Vite + TypeScript + React 19 + Tailwind v4 + TanStack Router/Query +
   Radix UI SPA rendering Starlark dashboards, live entity controls,
   explain/trace views, and system diagnostics.
@@ -64,6 +65,11 @@ lightweight scaffolding put in place now to prepare for native mobile clients
 and a future `v1.0` (when self-hosted servers and store-distributed clients will
 skew in both directions and `/api/v1` will switch to additive-only evolution
 with automated OpenAPI breaking-change checks).
+
+`api/gen/openapi.yaml` targets OpenAPI 3.1.0 so `openapi-typescript`,
+`openapi-generator`, and `swift-openapi-generator` can all read one file. SSE
+payload types are still emitted as named `components.schemas` (e.g.
+`AgentStreamEvent`), even though 3.1 drops the stream's `itemSchema`.
 
 ## Project invariants
 

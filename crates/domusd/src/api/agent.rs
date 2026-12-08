@@ -370,6 +370,13 @@ pub async fn cancel_agent_run(
     Ok(Json(serde_json::json!({ "cancelled": cancelled })))
 }
 
+/// One SSE frame: `event:` names the variant and `data:` is the same event as
+/// JSON, still carrying its `type` tag so clients can decode it standalone.
+fn sse_event(ev: &AgentStreamEvent) -> Event {
+    let data = serde_json::to_string(ev).unwrap_or_default();
+    Event::default().event(ev.event_name()).data(data)
+}
+
 pub async fn stream_agent_session(
     State(rt): State<KernelRuntime>,
     Path(id): Path<String>,
@@ -399,40 +406,28 @@ pub async fn stream_agent_session(
             match state {
                 StreamState::SendInitial { mut initial, rx } => {
                     let ev = initial.take()?;
-                    let data = serde_json::to_string(&ev).unwrap_or_default();
                     let next = match rx {
                         Some(rx) => StreamState::Live(rx),
                         None => StreamState::Done,
                     };
-                    Some((
-                        Ok::<Event, Infallible>(Event::default().data(data)),
-                        (next, runs),
-                    ))
+                    Some((Ok::<Event, Infallible>(sse_event(&ev)), (next, runs)))
                 }
                 StreamState::Live(mut rx) => match rx.recv().await {
                     Ok(ev) => {
-                        let terminal = matches!(
-                            ev,
-                            AgentStreamEvent::RunCompleted { .. }
-                                | AgentStreamEvent::RunFailed { .. }
-                                | AgentStreamEvent::RunCancelled
-                        );
-                        let data = serde_json::to_string(&ev).unwrap_or_default();
-                        let next = if terminal {
+                        let next = if ev.is_terminal() {
                             StreamState::Done
                         } else {
                             StreamState::Live(rx)
                         };
-                        Some((Ok(Event::default().data(data)), (next, runs)))
+                        Some((Ok(sse_event(&ev)), (next, runs)))
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let (snap, new_rx) = runs.subscribe(session_id).await;
-                        let data = serde_json::to_string(&snap).unwrap_or_default();
                         let next = match new_rx {
                             Some(fresh_rx) => StreamState::Live(fresh_rx),
                             None => StreamState::Done,
                         };
-                        Some((Ok(Event::default().data(data)), (next, runs)))
+                        Some((Ok(sse_event(&snap)), (next, runs)))
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 },

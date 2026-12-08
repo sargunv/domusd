@@ -1,8 +1,14 @@
 import "@typespec/http";
 import "@typespec/openapi";
+import "@typespec/sse";
+import "@typespec/events";
+import "@typespec/streams";
+import "@typespec/http/streams";
 
 using TypeSpec.Http;
 using TypeSpec.OpenAPI;
+using TypeSpec.SSE;
+using TypeSpec.Events;
 
 // NOTE — v0 API evolution policy:
 // During the v0 epoch, breaking changes to this schema are welcome whenever
@@ -509,6 +515,93 @@ model ActiveAgentRun {
   tool_calls: ActiveToolCall[];
   parts: AgentMessagePart[];
 }
+
+/** First event on every connection: the run so far, or why it isn't running. */
+model AgentStreamSnapshot {
+  type: "snapshot";
+  running: boolean;
+  active_run?: ActiveAgentRun;
+  last_error?: string;
+}
+
+model AgentStreamRunStarted {
+  type: "run_started";
+  session_id: string;
+  started_at: utcDateTime;
+}
+
+model AgentStreamThinkingDelta {
+  type: "thinking_delta";
+  text: string;
+}
+
+model AgentStreamToolCallStarted {
+  type: "tool_call_started";
+  id: string;
+  tool: string;
+  arguments: Record<unknown>;
+}
+
+model AgentStreamToolCallFinished {
+  type: "tool_call_finished";
+  id: string;
+  tool: string;
+  ok: boolean;
+  result: string;
+}
+
+model AgentStreamTextDelta {
+  type: "text_delta";
+  text: string;
+}
+
+model AgentStreamRunCompleted {
+  type: "run_completed";
+  message: AgentMessage;
+}
+
+model AgentStreamRunFailed {
+  type: "run_failed";
+  error: string;
+}
+
+model AgentStreamRunCancelled {
+  type: "run_cancelled";
+}
+
+/**
+ * Events on `GET /api/v1/agent/sessions/{id}/stream`. Each SSE frame's
+ * `event:` field is the variant name and its `data:` is this JSON object, whose
+ * `type` repeats the variant name. The server closes the stream after a
+ * terminal event, or right after the snapshot when no run is in flight.
+ */
+@events
+@discriminated(#{ envelope: "none", discriminatorPropertyName: "type" })
+union AgentStreamEvent {
+  snapshot: AgentStreamSnapshot,
+  run_started: AgentStreamRunStarted,
+  thinking_delta: AgentStreamThinkingDelta,
+  tool_call_started: AgentStreamToolCallStarted,
+  tool_call_finished: AgentStreamToolCallFinished,
+  text_delta: AgentStreamTextDelta,
+  @terminalEvent run_completed: AgentStreamRunCompleted,
+  @terminalEvent run_failed: AgentStreamRunFailed,
+  @terminalEvent run_cancelled: AgentStreamRunCancelled,
+}
+
+/** Raw `text/event-stream` body. Each operation documents its event union. */
+#suppress "@typespec/openapi3/streams-not-supported" "We emit OpenAPI 3.1 so every client generator can read the spec; the event union is still a named schema."
+scalar ServerSentEvents extends string;
+
+// Same as `TypeSpec.SSE.SSEStream`, but with a body type we own so the
+// OpenAPI 3.1 "no itemSchema" warning can be suppressed. Emitting 3.2.0
+// instead restores the per-event `itemSchema`.
+/** A Server-Sent Events stream. */
+model EventStream<Events extends Reflection.Union> is Http.Streams.HttpStream<
+  Events,
+  "text/event-stream",
+  ServerSentEvents
+>;
 
 model AgentSessionSummary {
   id: string;
@@ -1043,6 +1136,15 @@ interface KernelApi {
   @post @route("/agent/sessions/{id}/cancel") cancelAgentRun(
     @path id: string,
   ): CancelAgentRunResponse;
+
+  /**
+   * Follows a session's agent run as Server-Sent Events. OpenAPI 3.1 has no
+   * per-item stream schema, so clients decode each frame's `data:` as
+   * `components.schemas.AgentStreamEvent`.
+   */
+  @get
+  @route("/agent/sessions/{id}/stream")
+  streamAgentSession(@path id: string): EventStream<AgentStreamEvent>;
   @get @route("/agent/proposals/{id}") getAgentProposal(
     @path id: string,
   ): AgentConfigProposal;

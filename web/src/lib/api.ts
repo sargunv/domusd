@@ -38,6 +38,7 @@ export type AgentSessionDetail = Schemas["AgentSessionDetail"];
 export type AgentSessionsResponse = Schemas["AgentSessionsResponse"];
 export type AgentRunAcceptedResponse = Schemas["AgentRunAcceptedResponse"];
 export type ActiveAgentRun = Schemas["ActiveAgentRun"];
+export type AgentStreamEvent = Schemas["AgentStreamEvent"];
 export type ActiveToolCall = Schemas["ActiveToolCall"];
 export type ActiveToolStatus = Schemas["ActiveToolStatus"];
 export type AgentMessagePart = Schemas["AgentMessagePart"];

@@ -8,40 +8,33 @@ import type {
   AgentMessage,
   AgentMessagePart,
   AgentSessionDetail,
+  AgentStreamEvent,
   AgentToolCallRecord,
 } from "./api";
 import { keys } from "./queries";
 
+export type { AgentStreamEvent } from "./api";
+
 /* ---------------------------------------------------------------------------
  * Events from `GET /api/v1/agent/sessions/{id}/stream`
+ *
+ * Each SSE frame is named after its event (`event: text_delta`) and carries
+ * the same event as JSON in `data:`, typed by the generated
+ * `AgentStreamEvent` schema.
  * ------------------------------------------------------------------------- */
 
-export type AgentStreamEvent =
-  | {
-      type: "snapshot";
-      running: boolean;
-      active_run: ActiveAgentRun | null;
-      last_error: string | null;
-    }
-  | { type: "run_started"; session_id: string; started_at: string }
-  | { type: "thinking_delta"; text: string }
-  | {
-      type: "tool_call_started";
-      id: string;
-      tool: string;
-      arguments: Record<string, unknown>;
-    }
-  | {
-      type: "tool_call_finished";
-      id: string;
-      tool: string;
-      ok: boolean;
-      result: string;
-    }
-  | { type: "text_delta"; text: string }
-  | { type: "run_completed"; message: AgentMessage }
-  | { type: "run_failed"; error: string }
-  | { type: "run_cancelled" };
+/** Every SSE event name, checked against the schema in both directions. */
+const STREAM_EVENT_TYPES: Record<AgentStreamEvent["type"], true> = {
+  snapshot: true,
+  run_started: true,
+  thinking_delta: true,
+  tool_call_started: true,
+  tool_call_finished: true,
+  text_delta: true,
+  run_completed: true,
+  run_failed: true,
+  run_cancelled: true,
+};
 
 type Fields = Record<string, unknown>;
 
@@ -178,8 +171,8 @@ export function parseStreamEvent(data: string): AgentStreamEvent | null {
       return {
         type: "snapshot",
         running: parsed.running === true,
-        active_run: parseActiveRun(parsed.active_run),
-        last_error: text(parsed, "last_error"),
+        active_run: parseActiveRun(parsed.active_run) ?? undefined,
+        last_error: text(parsed, "last_error") ?? undefined,
       };
     }
     case "run_started": {
@@ -632,7 +625,7 @@ export function useAgentRunStream(
               ...session,
               running: false,
               active_run: null,
-              last_error: event.last_error,
+              last_error: event.last_error ?? null,
             }));
             stop();
             void queryClient.invalidateQueries({ queryKey: keys.agent });
@@ -641,7 +634,7 @@ export function useAgentRunStream(
           const active = event.active_run;
           const now = Date.now();
           update((current) =>
-            active === null
+            active === undefined
               ? (current ?? freshRun(now))
               : withTimings(current, runFromActive(active), now),
           );
@@ -669,7 +662,7 @@ export function useAgentRunStream(
         attempt = 0;
         update((run) => run, "open");
       });
-      next.addEventListener("message", (message: MessageEvent<unknown>) => {
+      const onEvent = (message: MessageEvent<unknown>) => {
         if (typeof message.data !== "string") {
           return;
         }
@@ -677,7 +670,10 @@ export function useAgentRunStream(
         if (event !== null) {
           handle(event);
         }
-      });
+      };
+      for (const type of Object.keys(STREAM_EVENT_TYPES)) {
+        next.addEventListener(type, onEvent);
+      }
       next.addEventListener("error", () => {
         if (done) {
           return;

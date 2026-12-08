@@ -190,15 +190,24 @@ importers:
       '@typespec/compiler':
         specifier: ^1.13.0
         version: 1.18.0
+      '@typespec/events':
+        specifier: ^0.88.0
+        version: 0.88.0(@typespec/compiler@1.18.0)
       '@typespec/http':
         specifier: ^1.13.0
-        version: 1.18.0(@typespec/compiler@1.18.0)
+        version: 1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
       '@typespec/openapi':
         specifier: ^1.13.0
-        version: 1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0))
+        version: 1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))
       '@typespec/openapi3':
         specifier: ^1.13.0
-        version: 1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0))(@typespec/openapi@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)))
+        version: 1.18.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/openapi@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))))(@typespec/sse@0.88.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
+      '@typespec/sse':
+        specifier: ^0.88.0
+        version: 0.88.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
+      '@typespec/streams':
+        specifier: ^0.88.0
+        version: 0.88.0(@typespec/compiler@1.18.0)
 
   web:
     dependencies:
@@ -1815,6 +1824,12 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
+  '@typespec/events@0.88.0':
+    resolution: {integrity: sha512-DaHp76AQBhIdqBrQjcclQMoWc8iEzL3fVo4laxIxEpybyK3JpJu8Jyu7yofM5MB/YwzUKrK9wVOpx/tUCa4fqQ==}
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      '@typespec/compiler': ^1.18.0
+
   '@typespec/http@1.18.0':
     resolution: {integrity: sha512-5RmsHcfJYIEKanRQDNYs4kRQQBtVDW46sCNdpbG1fgORzqjEP/Nkx+jFRHW99RlLwcAzX5VbrzM2TgzNCmcPfg==}
     engines: {node: '>=22.0.0'}
@@ -1859,6 +1874,21 @@ packages:
     peerDependencies:
       '@typespec/compiler': ^1.18.0
       '@typespec/http': ^1.18.0
+
+  '@typespec/sse@0.88.0':
+    resolution: {integrity: sha512-urDijWfLLMjEenUmoZ6xYnv2kWHwyWPt7dgwTuXQSIgd81yp5f3PzbsTR5GPdy2OXkQOjpS+xhWEuc/lrN0DIA==}
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      '@typespec/compiler': ^1.18.0
+      '@typespec/events': ^0.88.0
+      '@typespec/http': ^1.18.0
+      '@typespec/streams': ^0.88.0
+
+  '@typespec/streams@0.88.0':
+    resolution: {integrity: sha512-LS4xQmATeNo6A3FXsLee/2y0a/gy64vwfU2XRVp7lHomqYsBDCxgdXXi8RAFQjWhlxLcKthb0mKE8ih4AsV7vw==}
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      '@typespec/compiler': ^1.18.0
 
   '@ungap/structured-clone@1.4.0':
     resolution: {integrity: sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==}
@@ -4729,11 +4759,17 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
-  '@typespec/http@1.18.0(@typespec/compiler@1.18.0)':
+  '@typespec/events@0.88.0(@typespec/compiler@1.18.0)':
     dependencies:
       '@typespec/compiler': 1.18.0
 
-  '@typespec/openapi3@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0))(@typespec/openapi@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)))':
+  '@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))':
+    dependencies:
+      '@typespec/compiler': 1.18.0
+    optionalDependencies:
+      '@typespec/streams': 0.88.0(@typespec/compiler@1.18.0)
+
+  '@typespec/openapi3@1.18.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/openapi@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))))(@typespec/sse@0.88.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))':
     dependencies:
       '@scalar/json-magic': 0.17.0
       '@scalar/openapi-parser': 0.29.31
@@ -4741,14 +4777,29 @@ snapshots:
       '@scalar/types': 0.25.2
       '@typespec/asset-emitter': 0.79.3(@typespec/compiler@1.18.0)
       '@typespec/compiler': 1.18.0
-      '@typespec/http': 1.18.0(@typespec/compiler@1.18.0)
-      '@typespec/openapi': 1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0))
+      '@typespec/http': 1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
+      '@typespec/openapi': 1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))
       yaml: 2.9.1
+    optionalDependencies:
+      '@typespec/events': 0.88.0(@typespec/compiler@1.18.0)
+      '@typespec/sse': 0.88.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
+      '@typespec/streams': 0.88.0(@typespec/compiler@1.18.0)
 
-  '@typespec/openapi@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0))':
+  '@typespec/openapi@1.18.0(@typespec/compiler@1.18.0)(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))':
     dependencies:
       '@typespec/compiler': 1.18.0
-      '@typespec/http': 1.18.0(@typespec/compiler@1.18.0)
+      '@typespec/http': 1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
+
+  '@typespec/sse@0.88.0(@typespec/compiler@1.18.0)(@typespec/events@0.88.0(@typespec/compiler@1.18.0))(@typespec/http@1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0)))(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))':
+    dependencies:
+      '@typespec/compiler': 1.18.0
+      '@typespec/events': 0.88.0(@typespec/compiler@1.18.0)
+      '@typespec/http': 1.18.0(@typespec/compiler@1.18.0)(@typespec/streams@0.88.0(@typespec/compiler@1.18.0))
+      '@typespec/streams': 0.88.0(@typespec/compiler@1.18.0)
+
+  '@typespec/streams@0.88.0(@typespec/compiler@1.18.0)':
+    dependencies:
+      '@typespec/compiler': 1.18.0
 
   '@ungap/structured-clone@1.4.0': {}
 

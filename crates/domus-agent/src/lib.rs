@@ -1414,6 +1414,31 @@ pub enum AgentStreamEvent {
     RunCancelled,
 }
 
+impl AgentStreamEvent {
+    /// The SSE `event:` name, identical to the JSON `type` tag.
+    pub fn event_name(&self) -> &'static str {
+        match self {
+            Self::Snapshot { .. } => "snapshot",
+            Self::RunStarted { .. } => "run_started",
+            Self::ThinkingDelta { .. } => "thinking_delta",
+            Self::ToolCallStarted { .. } => "tool_call_started",
+            Self::ToolCallFinished { .. } => "tool_call_finished",
+            Self::TextDelta { .. } => "text_delta",
+            Self::RunCompleted { .. } => "run_completed",
+            Self::RunFailed { .. } => "run_failed",
+            Self::RunCancelled => "run_cancelled",
+        }
+    }
+
+    /// Whether the stream closes after this event.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::RunCompleted { .. } | Self::RunFailed { .. } | Self::RunCancelled
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentTurnOutput {
     pub reply: String,
@@ -1899,6 +1924,40 @@ pub fn validate_declarative_rel_path(rel_path: &str) -> Result<std::path::PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_event_names_match_json_type_tags() {
+        let events = [
+            AgentStreamEvent::Snapshot {
+                running: false,
+                active_run: None,
+                last_error: None,
+            },
+            AgentStreamEvent::RunStarted {
+                session_id: Uuid::nil(),
+                started_at: Utc::now(),
+            },
+            AgentStreamEvent::ThinkingDelta { text: "a".into() },
+            AgentStreamEvent::ToolCallStarted {
+                id: "1".into(),
+                tool: "t".into(),
+                arguments: Value::Null,
+            },
+            AgentStreamEvent::ToolCallFinished {
+                id: "1".into(),
+                tool: "t".into(),
+                ok: true,
+                result: String::new(),
+            },
+            AgentStreamEvent::TextDelta { text: "b".into() },
+            AgentStreamEvent::RunFailed { error: "x".into() },
+            AgentStreamEvent::RunCancelled,
+        ];
+        for ev in events {
+            let json = serde_json::to_value(&ev).unwrap();
+            assert_eq!(json["type"], ev.event_name());
+        }
+    }
 
     #[test]
     fn validates_declarative_config_paths_strictly() {
