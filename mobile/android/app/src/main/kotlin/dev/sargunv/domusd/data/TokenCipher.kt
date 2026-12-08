@@ -11,7 +11,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Encrypts secrets with an AES-256-GCM key that never leaves the Android Keystore. The output is
- * `base64(iv || ciphertext)`.
+ * `base64(iv || ciphertext)`. Keystore calls block, so call it off the main thread.
  */
 class TokenCipher(private val keyAlias: String = "domusd_credentials") {
   fun encrypt(plaintext: String): String {
@@ -34,26 +34,29 @@ class TokenCipher(private val keyAlias: String = "domusd_credentials") {
   }
     .getOrNull()
 
-  private fun key(): SecretKey {
-    val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-    (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.let {
-      return it.secretKey
+  /** Synchronized so two first uses can't each generate (and overwrite) the key. */
+  private fun key(): SecretKey =
+    synchronized(lock) {
+      val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+      (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.let {
+        return@synchronized it.secretKey
+      }
+      val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+      generator.init(
+        KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+          )
+          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+          .setKeySize(256)
+          .build(),
+      )
+      generator.generateKey()
     }
-    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-    generator.init(
-      KeyGenParameterSpec.Builder(
-          keyAlias,
-          KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-        .setKeySize(256)
-        .build(),
-    )
-    return generator.generateKey()
-  }
 
   private companion object {
+    val lock = Any()
     const val ANDROID_KEYSTORE = "AndroidKeyStore"
     const val TRANSFORMATION = "AES/GCM/NoPadding"
     const val IV_BYTES = 12

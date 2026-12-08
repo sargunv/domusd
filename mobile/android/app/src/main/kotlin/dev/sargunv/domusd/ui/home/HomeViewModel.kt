@@ -4,20 +4,23 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import dev.sargunv.domusd.R
 import dev.sargunv.domusd.api.models.EntitiesResponse
 import dev.sargunv.domusd.api.models.EntityView
 import dev.sargunv.domusd.api.models.TemperatureUnit
 import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.DomusdApi
 import dev.sargunv.domusd.data.LiveUpdate
+import dev.sargunv.domusd.ui.UiText
+import dev.sargunv.domusd.ui.toUiText
 import kotlin.math.roundToInt
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -25,6 +28,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -37,18 +42,22 @@ data class HomeUiState(
   val loading: Boolean = true,
   val refreshing: Boolean = false,
   /** Why nothing could be loaded; shown in place of the list. */
-  val error: String? = null,
+  val error: UiText? = null,
   /** A transient failure to show in a snackbar; cleared by [HomeViewModel.messageShown]. */
-  val message: String? = null,
+  val message: UiText? = null,
   /** Power the user just asked for, held until the kernel's view catches up. */
   val pendingPower: Map<String, Boolean> = emptyMap(),
+  /** Entities with commands still on their way, or not yet reflected in [rooms]. */
+  val writing: Set<String> = emptySet(),
   val live: Boolean = true,
 )
 
-@OptIn(FlowPreview::class)
 class HomeViewModel(private val api: DomusdApi) : ViewModel() {
   private val state = MutableStateFlow(HomeUiState())
-  private val refreshRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+  /** One refetch in flight and at most one waiting: sustained events can't starve it. */
+  private val refreshRequests =
+    MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
   /** Follows `/api/v1/ws` only while the screen is visible, refetching on every change. */
   private val live =
@@ -63,14 +72,24 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
     combine(state, live) { state, live -> state.copy(live = live) }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), state.value)
 
+  // Loads run one at a time, so an older snapshot never lands after a newer one.
+  private val loadLock = Mutex()
+  private var loadsRequested = 0L
+  private var loadsCovered = 0L
+
+  /** Commands waiting per entity, in order, by what they change; the newest of each kind wins. */
+  private val queued = mutableMapOf<String, LinkedHashMap<String, suspend () -> Unit>>()
+  private val writers = mutableMapOf<String, Job>()
+
   init {
     viewModelScope.launch { load() }
     viewModelScope.launch {
-      runCatching { api.health() }
-        .onSuccess { health -> state.update { it.copy(homeName = health.homeName) } }
+      try {
+        val health = api.health()
+        state.update { it.copy(homeName = health.homeName) }
+      } catch (_: ApiException) {}
     }
-    // Bursts of kernel events coalesce into one refetch.
-    viewModelScope.launch { refreshRequests.debounce(200).collect { load() } }
+    viewModelScope.launch { refreshRequests.collect { load() } }
   }
 
   fun refresh() {
@@ -111,7 +130,7 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
   }
 
   fun resumeAuto(entity: EntityView) {
-    mutate(entity) { api.resumeAuto(entity.id) }
+    enqueue(entity, "resume") { api.resumeAuto(entity.id) }
   }
 
   private fun override(entity: EntityView, desired: Map<String, JsonElement>, reason: String) {
@@ -119,22 +138,55 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
     val ttl =
       if (entity.isVirtual == true && entity.automationWants.isEmpty()) 5L
       else DomusdApi.OVERRIDE_TTL_SECONDS
-    mutate(entity) { api.override(entity.id, desired, reason, ttl) }
-  }
-
-  private fun mutate(entity: EntityView, call: suspend () -> Unit) {
-    viewModelScope.launch {
-      try {
-        call()
-      } catch (e: ApiException) {
-        state.update { it.copy(message = "Couldn't change ${entity.name}: ${e.message}") }
-      }
-      load()
-      state.update { it.copy(pendingPower = it.pendingPower - entity.id) }
+    enqueue(entity, desired.getValue("kind").toString()) {
+      api.override(entity.id, desired, reason, ttl)
     }
   }
 
+  /**
+   * Sends an entity's commands one at a time, then reloads. Once nothing is left to send, the
+   * kernel's view includes every command, so the entity's pending power can go.
+   */
+  private fun enqueue(entity: EntityView, kind: String, call: suspend () -> Unit) {
+    val queue = queued.getOrPut(entity.id) { LinkedHashMap() }
+    queue.remove(kind)
+    queue[kind] = call
+    state.update { it.copy(writing = it.writing + entity.id) }
+    if (writers[entity.id]?.isActive == true) return
+    writers[entity.id] = viewModelScope.launch {
+      while (true) {
+        val next = queue.entries.firstOrNull()
+        if (next != null) {
+          queue.remove(next.key)
+          try {
+            next.value()
+          } catch (e: ApiException) {
+            val error = UiText.Res(R.string.change_failed, listOf(entity.name, e.toUiText()))
+            state.update { it.copy(message = error) }
+          }
+          continue
+        }
+        load()
+        if (queue.isEmpty()) break
+      }
+      state.update {
+        it.copy(pendingPower = it.pendingPower - entity.id, writing = it.writing - entity.id)
+      }
+    }
+  }
+
+  /** Fetches a snapshot taken after this call; calls that overlap share one fetch. */
   private suspend fun load() {
+    val ticket = ++loadsRequested
+    loadLock.withLock {
+      if (loadsCovered >= ticket) return
+      val covers = loadsRequested
+      fetch()
+      loadsCovered = covers
+    }
+  }
+
+  private suspend fun fetch() {
     try {
       val response = api.entities()
       state.update {
@@ -148,8 +200,8 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
       }
     } catch (e: ApiException) {
       state.update {
-        if (it.rooms.isEmpty()) it.copy(loading = false, refreshing = false, error = e.message)
-        else it.copy(refreshing = false, message = e.message)
+        if (it.rooms.isEmpty()) it.copy(loading = false, refreshing = false, error = e.toUiText())
+        else it.copy(refreshing = false, message = e.toUiText())
       }
     }
   }

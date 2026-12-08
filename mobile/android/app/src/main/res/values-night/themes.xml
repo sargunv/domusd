@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Dark window background before Compose draws, so a dark-mode launch doesn't flash white. -->
+  <style
+    name="Theme.Domusd"
+    parent="android:Theme.Material.NoActionBar"
+  />
+</resources>

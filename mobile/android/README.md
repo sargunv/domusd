@@ -33,11 +33,16 @@ adb reverse tcp:8080 tcp:8080   # then sign in to http://localhost:8080 with dev
   through `AppContainer`.
   - `data/` — `DomusdApi` wraps the generated clients for one session;
     `CredentialStore` keeps the bearer token in DataStore, encrypted with an
-    Android Keystore AES-GCM key; `LiveUpdates` follows `/api/v1/ws`.
-  - `data/auth/` — PKCE and the mobile SSO exchange, kept apart from the
-    generated client until those endpoints are in the contract.
-  - `data/agent/` — Steward stream events (hand-typed until the SSE event union
-    is in the contract) and the reducer that folds them into message parts.
+    Android Keystore AES-GCM key; `LiveUpdates` follows `/api/v1/ws`;
+    `LocalNetwork` decides when Android 17's local network permission is needed.
+  - `data/auth/` — PKCE and the redirect for mobile SSO (the exchange itself
+    uses the generated client).
+  - `data/agent/` — The steward's SSE stream, which the generated client can't
+    follow, and the reducer that folds its events into message parts.
+
+On Android 17 and later the app asks for the Nearby devices (local network)
+permission before connecting to a server on the LAN. Emulator runs through
+`adb reverse` reach it over loopback and never see the prompt.
 
 ## Why Fabrikt
 

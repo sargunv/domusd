@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sargunv.domusd.R
@@ -52,61 +54,46 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     Column(
       modifier =
         Modifier.fillMaxSize()
-          .padding(padding)
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 16.dp),
+          .padding(padding)
+          .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      val health = state.health
       Section(stringResource(R.string.settings_server)) {
-        val rows =
-          listOfNotNull<@Composable (Int, Int) -> Unit>(
-            { index, count ->
-              Row(index, count, R.drawable.ic_home, homeName, state.serverUrl)
-            },
-            state.health?.let { health ->
-              { index, count ->
-                Row(index, count, null, stringResource(R.string.settings_version), health.version)
-              }
-            },
-          )
-        rows.forEachIndexed { index, row -> row(index, rows.size) }
+        val count = if (health != null) 2 else 1
+        InfoRow(0, count, R.drawable.ic_home, homeName, state.serverUrl)
+        if (health != null) {
+          InfoRow(1, count, null, stringResource(R.string.settings_version), health.version)
+        }
       }
       Section(stringResource(R.string.settings_account)) {
         val user = state.user
-        val rows =
-          buildList<@Composable (Int, Int) -> Unit> {
-            if (user != null) {
-              add { index, count ->
-                Row(index, count, R.drawable.ic_key, user.displayName, user.email ?: user.username)
-              }
-              add { index, count ->
-                Row(
-                  index,
-                  count,
-                  null,
-                  stringResource(R.string.settings_role),
-                  user.role.value.replaceFirstChar(Char::uppercase),
-                )
-              }
-            }
-            add { index, count ->
-              SegmentedListItem(
-                onClick = { confirmSignOut = true },
-                shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-                colors = ListItemDefaults.segmentedColors(),
-                leadingContent = {
-                  Icon(
-                    painterResource(R.drawable.ic_logout),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                  )
-                },
-              ) {
-                Text(stringResource(R.string.sign_out), color = MaterialTheme.colorScheme.error)
-              }
-            }
-          }
-        rows.forEachIndexed { index, row -> row(index, rows.size) }
+        val count = if (user != null) 3 else 1
+        if (user != null) {
+          InfoRow(0, count, R.drawable.ic_key, user.displayName, user.email ?: user.username)
+          InfoRow(
+            1,
+            count,
+            null,
+            stringResource(R.string.settings_role),
+            user.role.value.replaceFirstChar(Char::uppercase),
+          )
+        }
+        SegmentedListItem(
+          onClick = { confirmSignOut = true },
+          shapes = ListItemDefaults.segmentedShapes(index = count - 1, count = count),
+          colors = ListItemDefaults.segmentedColors(),
+          leadingContent = {
+            Icon(
+              painterResource(R.drawable.ic_logout),
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.error,
+            )
+          },
+        ) {
+          Text(stringResource(R.string.sign_out), color = MaterialTheme.colorScheme.error)
+        }
       }
     }
   }
@@ -143,14 +130,15 @@ private fun Section(title: String, content: @Composable () -> Unit) {
       title,
       style = MaterialTheme.typography.titleSmall,
       color = MaterialTheme.colorScheme.primary,
-      modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
+      modifier =
+        Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
     )
     content()
   }
 }
 
 @Composable
-private fun Row(index: Int, count: Int, icon: Int?, headline: String, supporting: String) {
+private fun InfoRow(index: Int, count: Int, icon: Int?, headline: String, supporting: String) {
   SegmentedListItem(
     shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
     colors = ListItemDefaults.segmentedColors(),
