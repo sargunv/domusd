@@ -1,0 +1,27 @@
+generate:
+  - types
+  - client
+accessModifier: public
+namingStrategy: idiomatic
+# The operations the app calls. Add an operation here before using it.
+filter:
+  operations:
+    - KernelApi_getAuthStatus
+    - KernelApi_getAuthMe
+    - KernelApi_getHealth
+    - KernelApi_listEntities
+    - KernelApi_acquireLease
+    - KernelApi_releaseLease
+    - KernelApi_getAgentStatus
+    - KernelApi_listAgentSessions
+    - KernelApi_createAgentSession
+    - KernelApi_getAgentSession
+    - KernelApi_deleteAgentSession
+    - KernelApi_sendAgentMessage
+    - KernelApi_cancelAgentRun
+# TypeSpec emits discriminated unions with inline variants and an empty
+# discriminator mapping, which the generator turns into an enum that cannot
+# decode anything. Decode these by hand until the variants are named models.
+typeOverrides:
+  schemas:
+    AgentMessagePart: DomusKit.AgentMessagePart
