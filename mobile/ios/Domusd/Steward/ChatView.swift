@@ -146,9 +146,10 @@ private struct MessageView: View {
         .textSelection(.enabled)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        // Tinted rather than filled with the accent, which white text
-        // can't read against.
-        .background(.tint.opacity(0.18), in: .rect(cornerRadius: 18))
+        // Filled with the accent like Messages; the system accent is tuned
+        // for white text in every appearance.
+        .foregroundStyle(.white)
+        .background(.tint, in: .rect(cornerRadius: 18))
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
     } else {
