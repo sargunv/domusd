@@ -20,6 +20,9 @@
     "Cargo.lock",
     "pnpm-lock.yaml",
     "mise.lock",
+    // Xcode owns these files' formatting.
+    "mobile/ios/**/*.xcassets/**",
+    "mobile/ios/**/Package.resolved",
   ],
   "exec": {
     "commands": [

@@ -9,6 +9,7 @@ lockfile_mode = "merge"
 "aqua:jdx/hk" = "2.15.0"
 "aqua:jdx/jactionlint" = "2.7.0"
 "aqua:pnpm/pnpm" = "12.25.1"
+"aqua:yonaskolb/XcodeGen" = { version = "2.46.0", os = ["macos"] }
 "core:node" = "26.14.0"
 "core:rust" = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy" }
 
@@ -25,7 +26,16 @@ run = "hk fix --all"
 run = "cargo test --workspace"
 
 [tasks.api-gen]
-run = "pnpm --filter @domusd/api run build && pnpm --filter @domusd/web run gen"
+run = [
+  "pnpm --filter @domusd/api run build && pnpm --filter @domusd/web run gen",
+  "pnpm --filter @domusd/api exec tsp compile . --config ../mobile/ios/DomusKit/tspconfig.yaml",
+]
+
+[tasks."test:ios"]
+description = "Run the iOS app's DomusKit tests on the host"
+depends = ["api-gen"]
+dir = "mobile/ios/DomusKit"
+run = "swift test"
 
 [hooks]
 postinstall = ["hk install --mise"]

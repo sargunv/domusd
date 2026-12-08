@@ -14,6 +14,11 @@ steps {
     check = "cd api && pnpm exec tsp format . --check"
     fix = "cd api && pnpm exec tsp format ."
   }
+  ["swift-format"] {
+    glob = List("mobile/ios/**/*.swift")
+    check = "xcrun swift-format lint --strict --recursive mobile/ios/Domusd mobile/ios/DomusKit/Sources mobile/ios/DomusKit/Tests"
+    fix = "xcrun swift-format format --in-place --recursive mobile/ios/Domusd mobile/ios/DomusKit/Sources mobile/ios/DomusKit/Tests"
+  }
   ["vp-check"] {
     glob = List("web/**/*.ts", "web/**/*.tsx", "web/**/*.js", "web/**/*.jsx")
     workspace_indicator = "vite.config.ts"

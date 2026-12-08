@@ -1,0 +1,10 @@
+# Emits api/main.tsp as OpenAPI 3.0 for swift-openapi-generator, which reads
+# 3.0 `nullable: true` but drops 3.1 `anyOf: [T, {type: "null"}]` fields.
+# `mise run api-gen` runs this; the output is gitignored.
+emit:
+  - "@typespec/openapi3"
+options:
+  "@typespec/openapi3":
+    emitter-output-dir: "{project-root}/Sources/DomusKit"
+    openapi-versions:
+      - 3.0.0
