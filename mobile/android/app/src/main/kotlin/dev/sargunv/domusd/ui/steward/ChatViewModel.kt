@@ -45,7 +45,7 @@ data class ChatUiState(
   val lastError: String? = null,
   val loading: Boolean = true,
   val sending: Boolean = false,
-  /** A failed request (loading, sending, cancelling), shown until the next send. */
+  /** A failed request (loading, sending, cancelling), shown until the next send or load. */
   val error: UiText? = null,
 )
 
@@ -79,7 +79,9 @@ class ChatViewModel(
   fun send() {
     val submitted = composer.text.toString()
     val content = submitted.trim()
-    if (content.isEmpty() || _uiState.value.running || _uiState.value.sending) return
+    val state = _uiState.value
+    // Sending while the first load is in flight would cancel it (see [restart]).
+    if (content.isEmpty() || state.loading || state.running || state.sending) return
     _uiState.update { it.copy(sending = true, error = null) }
     viewModelScope.launch {
       try {
@@ -94,7 +96,7 @@ class ChatViewModel(
             lastError = null,
           )
         }
-        api.agentSessionChanges.tryEmit(sessionId)
+        api.agentSessionChanges.tryEmit(Unit)
         if (accepted.running && visible) restart { follow() }
       } catch (e: ApiException) {
         _uiState.update { it.copy(error = e.toUiText()) }
@@ -119,17 +121,17 @@ class ChatViewModel(
     streamJob = viewModelScope.launch { block() }
   }
 
-  /** Fetches the session, then follows its run if one is going. */
+  /**
+   * Fetches the session, then follows its run if one is going. If the fetch fails mid-run, [follow]
+   * keeps retrying until the run ends.
+   */
   private suspend fun reload() {
-    val session =
-      try {
-        api.agentSession(sessionId)
-      } catch (e: ApiException) {
-        _uiState.update { it.copy(loading = false, error = e.toUiText()) }
-        return
-      }
-    apply(session)
-    if (session.running) follow()
+    try {
+      apply(api.agentSession(sessionId))
+    } catch (e: ApiException) {
+      _uiState.update { it.copy(loading = false, error = e.toUiText()) }
+    }
+    if (_uiState.value.running) follow()
   }
 
   private fun apply(session: AgentSessionDetail) {
@@ -141,6 +143,7 @@ class ChatViewModel(
         liveParts = session.activeRun?.orderedParts() ?: emptyList(),
         lastError = session.lastError,
         loading = false,
+        error = null,
       )
     }
   }
@@ -169,13 +172,8 @@ class ChatViewModel(
       // The run may have ended while we were disconnected.
       try {
         val session = api.agentSession(sessionId)
-        _uiState.update {
-          it.copy(
-            running = session.running,
-            messages = session.messages,
-            lastError = session.lastError,
-          )
-        }
+        apply(session)
+        if (!session.running) api.agentSessionChanges.tryEmit(Unit)
       } catch (e: ApiException) {
         if (e.isUnauthorized) return
       }
@@ -222,7 +220,7 @@ class ChatViewModel(
 
   /** A run ended: refresh this chat and the session list. */
   private suspend fun ended() {
-    api.agentSessionChanges.tryEmit(sessionId)
+    api.agentSessionChanges.tryEmit(Unit)
     try {
       apply(api.agentSession(sessionId))
     } catch (_: ApiException) {}

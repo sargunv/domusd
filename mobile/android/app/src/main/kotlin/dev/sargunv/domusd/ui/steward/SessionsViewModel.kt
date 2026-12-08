@@ -9,6 +9,7 @@ import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.DomusdApi
 import dev.sargunv.domusd.ui.UiText
 import dev.sargunv.domusd.ui.toUiText
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,12 +33,16 @@ class SessionsViewModel(private val api: DomusdApi) : ViewModel() {
   private val _uiState = MutableStateFlow(SessionsUiState())
   val uiState: StateFlow<SessionsUiState> = _uiState.asStateFlow()
 
+  /** The newest refresh; an older one still in flight could land after it, so it's cancelled. */
+  private var refreshJob: Job? = null
+
   init {
     viewModelScope.launch { api.agentSessionChanges.collect { refresh() } }
   }
 
   fun refresh() {
-    viewModelScope.launch {
+    refreshJob?.cancel()
+    refreshJob = viewModelScope.launch {
       val status = async {
         try {
           api.agentStatus()
@@ -45,19 +50,29 @@ class SessionsViewModel(private val api: DomusdApi) : ViewModel() {
           null
         }
       }
-      try {
-        val sessions = api.agentSessions().sortedByDescending { it.updatedAt }
-        _uiState.update {
-          it.copy(
-            sessions = sessions,
-            agentEnabled = status.await()?.enabled,
-            loading = false,
-            error = null,
-          )
+      val sessions =
+        try {
+          api.agentSessions().sortedByDescending { it.updatedAt }
+        } catch (e: ApiException) {
+          val enabled = status.await()?.enabled
+          _uiState.update {
+            it.copy(
+              loading = false,
+              error = e.toUiText(),
+              agentEnabled = enabled ?: it.agentEnabled,
+            )
+          }
+          return@launch
         }
-      } catch (e: ApiException) {
-        val enabled = status.await()?.enabled
-        _uiState.update { it.copy(loading = false, error = e.toUiText(), agentEnabled = enabled) }
+      // A failed status check keeps what the server said last.
+      val enabled = status.await()?.enabled
+      _uiState.update {
+        it.copy(
+          sessions = sessions,
+          agentEnabled = enabled ?: it.agentEnabled,
+          loading = false,
+          error = null,
+        )
       }
     }
   }

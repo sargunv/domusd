@@ -10,11 +10,13 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.withContext
 
 /** A signed-in server. [token] is null for servers that don't require sign-in. */
@@ -34,8 +36,13 @@ private val Context.credentials: DataStore<Preferences> by
 class CredentialStore(context: Context, private val cipher: TokenCipher = TokenCipher()) {
   private val dataStore = context.applicationContext.credentials
 
+  /** A failed read (malformed files are replaced instead) is retried, so sign-in stays observed. */
   private val prefs: Flow<Preferences> =
-    dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+    dataStore.data.retryWhen { cause, attempt ->
+      if (cause !is IOException) return@retryWhen false
+      delay(min(30_000L, 500L shl attempt.toInt().coerceAtMost(6)))
+      true
+    }
 
   /**
    * The current session, or null when signed out. A token that no longer decrypts (e.g. the

@@ -96,13 +96,13 @@ class SignInViewModel(
   fun connect() {
     val url = normalizeServerUrl(serverUrlField.text.toString())
     if (url.isEmpty()) return
-    run {
+    submit {
       if (localNetwork.isBlocked(url)) {
         _uiState.update { it.copy(requestLocalNetwork = true) }
-        return@run
+        return@submit
       }
       val status = auth.authStatus(url)
-      if (!status.oidcEnabled && trySignInWithoutKey(url)) return@run
+      if (!status.oidcEnabled && trySignInWithoutKey(url)) return@submit
       savedState[KEY_SERVER] = url
       savedState[KEY_OIDC] = status.oidcEnabled
       savedState[KEY_LOGIN_URL] = status.loginUrl
@@ -115,6 +115,11 @@ class SignInViewModel(
         )
       }
     }
+  }
+
+  /** The prompt is showing; cleared so a recomposition (e.g. rotation) doesn't show it again. */
+  fun onLocalNetworkRequested() {
+    _uiState.update { it.copy(requestLocalNetwork = false) }
   }
 
   /** The answer to the local network permission prompt; connects again once it's granted. */
@@ -140,12 +145,13 @@ class SignInViewModel(
   fun signInWithApiKey() {
     val key = apiKeyField.text.toString().trim()
     if (key.isEmpty()) return
-    run { auth.signIn(_uiState.value.serverUrl, key) }
+    submit { auth.signIn(_uiState.value.serverUrl, key) }
   }
 
   /** Starts SSO; the PKCE verifier survives process death while the browser is open. */
   fun signInWithSso() {
-    if (_uiState.value.busy) return
+    // A second tap would replace the verifier the open login page was started with.
+    if (_uiState.value.busy || _uiState.value.browserUrl != null) return
     val serverUrl = _uiState.value.serverUrl
     val loginUrl = _uiState.value.loginUrl
     if (loginUrl == null) {
@@ -199,7 +205,7 @@ class SignInViewModel(
       callback.code == null || serverUrl == null || verifier == null ->
         _uiState.update { it.copy(error = UiText.Res(R.string.sso_interrupted)) }
       else ->
-        run {
+        submit {
           auth.completeSso(serverUrl, callback.code, Pkce(verifier, Pkce.challengeFor(verifier)))
         }
     }
@@ -215,7 +221,7 @@ class SignInViewModel(
     }
 
   /** Runs one request at a time, showing progress and its error. */
-  private fun run(block: suspend () -> Unit) {
+  private fun submit(block: suspend () -> Unit) {
     if (_uiState.value.busy) return
     _uiState.update { it.copy(busy = true, error = null) }
     viewModelScope.launch {

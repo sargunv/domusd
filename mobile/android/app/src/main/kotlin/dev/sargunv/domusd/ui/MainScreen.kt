@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.painterResource
@@ -87,7 +88,8 @@ fun MainScreen(api: DomusdApi) {
   val currentStack = backStacks.getValue(current)
   val adaptiveInfo = currentWindowAdaptiveInfoV2()
   val directive = calculatePaneScaffoldDirective(adaptiveInfo)
-  val listBesideDetail = directive.maxHorizontalPartitions > 1
+  // Entries outlive a recomposition, so they read these at call time rather than capture them.
+  val listBesideDetail by rememberUpdatedState(directive.maxHorizontalPartitions > 1)
   val compact =
     !adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
       WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
@@ -98,8 +100,8 @@ fun MainScreen(api: DomusdApi) {
     else NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
 
   val goBack: () -> Unit = {
-    if (currentStack.size > 1) currentStack.removeAt(currentStack.lastIndex)
-    else current = TopLevelDestination.Home
+    val stack = backStacks.getValue(current)
+    if (stack.size > 1) stack.removeAt(stack.lastIndex) else current = TopLevelDestination.Home
   }
   val entryProvider =
     entryProvider<NavKey> {

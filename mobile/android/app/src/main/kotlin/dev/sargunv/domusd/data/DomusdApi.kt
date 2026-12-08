@@ -96,10 +96,10 @@ class DomusdApi(
   }
 
   /**
-   * Ids of steward sessions that changed here (a message was sent, a run ended), so the session
+   * Fires when a steward session changed here (a message was sent, a run ended), so the session
    * list can refetch.
    */
-  val agentSessionChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
+  val agentSessionChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
 
   suspend fun agentStatus(): AgentStatusResponse = call { agentStatus.getAgentStatus(config) }
 

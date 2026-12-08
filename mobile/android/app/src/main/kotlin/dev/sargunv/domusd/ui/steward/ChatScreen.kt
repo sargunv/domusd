@@ -78,7 +78,7 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: (() -> Unit)?) {
   // A keyed list stays anchored to the item in view, so new messages would land below it; follow
   // them instead, unless the user has scrolled up to read.
   val listState = rememberLazyListState()
-  LaunchedEffect(state.messages.lastOrNull()?.id, state.running) {
+  LaunchedEffect(state.messages.lastOrNull()?.id, state.running, state.error) {
     if (listState.firstVisibleItemIndex <= 2) listState.scrollToItem(0)
   }
   Scaffold(
@@ -98,7 +98,8 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: (() -> Unit)?) {
       Composer(
         draft = viewModel.composer,
         running = state.running,
-        sending = state.sending,
+        // Sending would cancel the first load; the draft stays editable meanwhile.
+        canSend = !state.loading && !state.sending,
         onSend = viewModel::send,
         onCancel = viewModel::cancel,
       )
@@ -145,7 +146,7 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: (() -> Unit)?) {
 private fun Composer(
   draft: TextFieldState,
   running: Boolean,
-  sending: Boolean,
+  canSend: Boolean,
   onSend: () -> Unit,
   onCancel: () -> Unit,
 ) {
@@ -173,7 +174,7 @@ private fun Composer(
           Icon(painterResource(R.drawable.ic_stop), stringResource(R.string.stop))
         }
       } else {
-        FilledIconButton(onClick = onSend, enabled = !sending && draft.text.isNotBlank()) {
+        FilledIconButton(onClick = onSend, enabled = canSend && draft.text.isNotBlank()) {
           Icon(painterResource(R.drawable.ic_send), stringResource(R.string.send))
         }
       }
