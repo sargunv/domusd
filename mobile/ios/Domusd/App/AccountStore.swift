@@ -78,8 +78,20 @@ final class AccountStore {
   func signIn(serverURL: URL, token: String) async throws {
     let client = KernelClient(serverURL: serverURL, token: token)
     let principal = try await client.me()
+    try keep(client: client, token: token, principal: principal)
+  }
+
+  /// Keeps the token and principal from a mobile SSO exchange, which the
+  /// server has just issued, so there's nothing to check.
+  func signIn(serverURL: URL, exchange: MobileOidcExchange) throws {
+    let client = KernelClient(serverURL: serverURL, token: exchange.token)
+    try keep(client: client, token: exchange.token, principal: exchange.user)
+  }
+
+  private func keep(client: KernelClient, token: String, principal: Principal) throws {
     // The user may have backed out while the server answered.
     try Task.checkCancellation()
+    let serverURL = client.serverURL
     try keychain.save(token, account: serverURL.absoluteString)
     defaults.set(serverURL, forKey: Self.serverURLKey)
     defaults.set(serverURL, forKey: Self.signedInURLKey)
