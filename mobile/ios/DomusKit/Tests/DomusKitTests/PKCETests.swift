@@ -46,7 +46,7 @@ struct PKCETests {
   @Test func callbackWithoutCodeIsRejected() async {
     let sso = MobileSSO(loginURL: URL(string: "https://home.example/api/v1/auth/oidc/login")!)
     let client = KernelClient(serverURL: URL(string: "https://home.example")!, token: nil)
-    await #expect(throws: MobileSSO.Failure.self) {
+    await #expect(throws: MobileSSO.Failure.missingCode) {
       try await sso.exchange(callbackURL: URL(string: "domusd://auth/callback")!, client: client)
     }
   }
@@ -54,7 +54,7 @@ struct PKCETests {
   @Test func callbackErrorIsReported() async {
     let sso = MobileSSO(loginURL: URL(string: "https://home.example/api/v1/auth/oidc/login")!)
     let client = KernelClient(serverURL: URL(string: "https://home.example")!, token: nil)
-    await #expect(throws: MobileSSO.Failure.self) {
+    await #expect(throws: MobileSSO.Failure.rejected("access_denied")) {
       try await sso.exchange(
         callbackURL: URL(string: "domusd://auth/callback?error=access_denied")!, client: client)
     }

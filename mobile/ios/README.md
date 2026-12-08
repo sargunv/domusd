@@ -35,7 +35,10 @@ the simulator with that key.
     from `Sources/DomusKit/openapi.yaml`. `openapi-generator-config.yaml` lists
     the operations the app uses; add one there before calling it.
   - `KernelClient` wraps the generated `Client` with bearer auth and the
-    kernel's error messages.
+    kernel's error messages, and unwraps the runtime's `ClientError` so the app
+    sees `CancellationError` and the system's own network errors.
+  - `ServerAddress` reads a typed server address, assuming HTTPS unless the host
+    is certainly local.
   - `LiveUpdates` follows `/api/v1/ws` and `AgentStreamEvent` decodes the
     steward's `/agent/sessions/{id}/stream` server-sent events.
   - `MobileSSO` and `PKCE` implement the mobile sign-in handshake.
@@ -44,25 +47,14 @@ the simulator with that key.
 
 `mise run api-gen` emits `api/main.tsp` a second time, as OpenAPI 3.0, into
 `DomusKit/Sources/DomusKit/openapi.yaml` (see `DomusKit/tspconfig.yaml`). The
-generator can't use the project's 3.1 document as is:
+generator drops nullable fields from the project's 3.1 document: TypeSpec writes
+`T | null` as `anyOf: [T, {type: "null"}]` in 3.1, the generator skips the
+`null` branch and the whole property with it, so fields such as
+`AgentSessionDetail.last_error` and `Lease.expires_at` would be missing. In 3.0
+TypeSpec writes `nullable: true`, which the generator reads as an optional.
 
-- **Nullable fields disappear.** TypeSpec writes `T | null` as
-  `anyOf: [T, {type: "null"}]` in 3.1. The generator skips the `null` branch
-  ("Schema "null" is not supported", 92 warnings) and drops the whole property,
-  so fields such as `AgentSessionDetail.last_error`, `active_run`, and
-  `Lease.expires_at` are missing from the Swift types. In 3.0 TypeSpec writes
-  `nullable: true`, which the generator reads as an optional.
-- **Discriminated unions decode nothing.** TypeSpec emits `AgentMessagePart` as
-  a `oneOf` of inline schemas with an empty discriminator `mapping`. The
-  generator produces an enum with no cases that throws on every value, which
-  would fail decoding any message. `typeOverrides` swaps in the hand-written
-  `AgentMessagePart`. Naming the variants as models in TypeSpec would fix this
-  at the source.
-
-Two endpoints are hand-written until the contract declares them, each in one
-file so it is easy to move onto the generated client later:
-
-- `GET /api/v1/agent/sessions/{id}/stream` (`KernelClient.agentEvents`), sent
-  through the same transport and decoded with the runtime's
-  `asDecodedServerSentEventsWithJSONData`.
-- `POST /api/v1/auth/oidc/mobile/exchange` (`MobileSSO.exchange`).
+Every call the app makes, including the mobile SSO exchange and the steward's
+event stream, goes through the generated client. The stream's frames are decoded
+as the generated `AgentStreamEvent` with the runtime's
+`asDecodedServerSentEventsWithJSONData`. Only the `/api/v1/ws` change feed is
+hand-written, on `URLSessionWebSocketTask`.

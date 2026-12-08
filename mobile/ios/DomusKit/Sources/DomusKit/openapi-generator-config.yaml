@@ -10,7 +10,6 @@ filter:
     - KernelApi_exchangeMobileOidc
     - KernelApi_logout
     - KernelApi_getAuthMe
-    - KernelApi_getHealth
     - KernelApi_listEntities
     - KernelApi_acquireLease
     - KernelApi_releaseLease

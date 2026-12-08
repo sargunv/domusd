@@ -30,7 +30,7 @@ public struct MobileSSO: Sendable {
     ])
   }
 
-  public enum Failure: LocalizedError {
+  public enum Failure: LocalizedError, Equatable {
     case missingCode
     case rejected(String)
 
