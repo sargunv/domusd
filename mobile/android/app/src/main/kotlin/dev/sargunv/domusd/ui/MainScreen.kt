@@ -6,12 +6,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -19,6 +25,7 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
@@ -66,33 +73,82 @@ private enum class TopLevelDestination(
 }
 
 /**
- * The signed-in app: a navigation bar, rail or drawer (by window size) over a single Navigation 3
- * back stack. Home always sits at the bottom of the stack, so Back from another tab returns there.
- * Steward shows its conversations and the open chat side by side on wide windows.
+ * The signed-in app: a navigation bar, rail or drawer (by window size) over one saveable Navigation
+ * 3 back stack per destination, so switching tabs keeps an open chat. Home sits under the others,
+ * so Back from another tab's root returns there. Steward shows its conversations and the open chat
+ * side by side on wide windows.
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun MainScreen(api: DomusdApi) {
-  val backStack = rememberNavBackStack(HomeRoute)
-  val selected = TopLevelDestination.entries.lastOrNull { it.route in backStack }
+  var current by rememberSaveable { mutableStateOf(TopLevelDestination.Home) }
+  val backStacks =
+    TopLevelDestination.entries.associateWith { key(it) { rememberNavBackStack(it.route) } }
+  val currentStack = backStacks.getValue(current)
   val adaptiveInfo = currentWindowAdaptiveInfoV2()
+  val directive = calculatePaneScaffoldDirective(adaptiveInfo)
+  val listBesideDetail = directive.maxHorizontalPartitions > 1
   val compact =
     !adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
       WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
     )
   // A chat needs the whole height for its composer on phones.
   val layoutType =
-    if (compact && backStack.lastOrNull() is ChatRoute) NavigationSuiteType.None
+    if (compact && currentStack.lastOrNull() is ChatRoute) NavigationSuiteType.None
     else NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
+
+  val goBack: () -> Unit = {
+    if (currentStack.size > 1) currentStack.removeAt(currentStack.lastIndex)
+    else current = TopLevelDestination.Home
+  }
+  val entryProvider =
+    entryProvider<NavKey> {
+      entry<HomeRoute> { HomeScreen(viewModel(factory = HomeViewModel.factory(api))) }
+      entry<StewardRoute>(
+        metadata =
+          ListDetailSceneStrategy.listPane(detailPlaceholder = { NoConversationSelected() }),
+      ) {
+        SessionsScreen(
+          viewModel = viewModel(factory = SessionsViewModel.factory(api)),
+          onOpen = { backStacks.getValue(TopLevelDestination.Steward).showChat(it) },
+        )
+      }
+      entry<ChatRoute>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
+        ChatScreen(
+          viewModel = viewModel(factory = ChatViewModel.factory(api, route.sessionId)),
+          onBack = if (listBesideDetail) null else goBack,
+        )
+      }
+      entry<SettingsRoute> { SettingsScreen(viewModel(factory = SettingsViewModel.factory(api))) }
+    }
+  // Every stack keeps its entries' saved state and ViewModels while another tab is showing.
+  val entries = backStacks.mapValues { (destination, stack) ->
+    key(destination) {
+      rememberDecoratedNavEntries(
+        backStack = stack,
+        entryDecorators =
+          listOf(
+            rememberSaveableStateHolderNavEntryDecorator(),
+            rememberViewModelStoreNavEntryDecorator(),
+          ),
+        entryProvider = entryProvider,
+      )
+    }
+  }
+  val home = entries.getValue(TopLevelDestination.Home)
 
   NavigationSuiteScaffold(
     layoutType = layoutType,
     navigationSuiteItems = {
       TopLevelDestination.entries.forEach { destination ->
-        val isSelected = destination == selected
+        val isSelected = destination == current
         item(
           selected = isSelected,
-          onClick = { backStack.showTopLevel(destination.route) },
+          onClick = {
+            // Choosing the open tab again goes back to its root.
+            if (isSelected) backStacks.getValue(destination).popToRoot()
+            current = destination
+          },
           icon = {
             Icon(
               painterResource(if (isSelected) destination.selectedIcon else destination.icon),
@@ -105,44 +161,15 @@ fun MainScreen(api: DomusdApi) {
     },
   ) {
     NavDisplay(
-      backStack = backStack,
-      onBack = { backStack.removeLastOrNull() },
-      sceneStrategies = listOf(rememberListDetailSceneStrategy()),
-      entryDecorators =
-        listOf(
-          rememberSaveableStateHolderNavEntryDecorator(),
-          rememberViewModelStoreNavEntryDecorator(),
-        ),
-      entryProvider =
-        entryProvider {
-          entry<HomeRoute> { HomeScreen(viewModel(factory = HomeViewModel.factory(api))) }
-          entry<StewardRoute>(
-            metadata =
-              ListDetailSceneStrategy.listPane(detailPlaceholder = { NoConversationSelected() }),
-          ) {
-            SessionsScreen(
-              viewModel = viewModel(factory = SessionsViewModel.factory(api)),
-              onOpen = { backStack.showChat(it) },
-            )
-          }
-          entry<ChatRoute>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
-            ChatScreen(
-              viewModel = viewModel(factory = ChatViewModel.factory(api, route.sessionId)),
-              onBack = { backStack.removeLastOrNull() },
-            )
-          }
-          entry<SettingsRoute> {
-            SettingsScreen(viewModel(factory = SettingsViewModel.factory(api)))
-          }
-        },
+      entries = if (current == TopLevelDestination.Home) home else home + entries.getValue(current),
+      onBack = goBack,
+      sceneStrategies = listOf(rememberListDetailSceneStrategy(directive = directive)),
     )
   }
 }
 
-private fun NavBackStack<NavKey>.showTopLevel(route: NavKey) {
-  clear()
-  add(HomeRoute)
-  if (route != HomeRoute) add(route)
+private fun NavBackStack<NavKey>.popToRoot() {
+  while (size > 1) removeAt(lastIndex)
 }
 
 /** Opens a chat, replacing whichever one is open so Back returns to the list. */
