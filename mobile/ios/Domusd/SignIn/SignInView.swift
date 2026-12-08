@@ -92,8 +92,10 @@ struct SignInMethodView: View {
   @Environment(AccountStore.self) private var account
   @Environment(\.webAuthenticationSession) private var webAuthenticationSession
   @State private var apiKey = ""
-  @State private var isSigningIn = false
+  @State private var signInTask: Task<Void, Never>?
   @State private var error: String?
+
+  private var isSigningIn: Bool { signInTask != nil }
 
   var body: some View {
     Form {
@@ -140,6 +142,8 @@ struct SignInMethodView: View {
         ProgressView()
       }
     }
+    // Backing out abandons this server, so a slow sign-in mustn't finish.
+    .onDisappear { signInTask?.cancel() }
   }
 
   private func signInWithAPIKey() {
@@ -166,40 +170,20 @@ struct SignInMethodView: View {
 
   private func signIn(token: @escaping () async throws -> String) {
     guard !isSigningIn else { return }
-    isSigningIn = true
     error = nil
-    Task {
-      defer { isSigningIn = false }
+    signInTask = Task {
+      defer { signInTask = nil }
       do {
         try await account.signIn(serverURL: server.url, token: token())
       } catch ASWebAuthenticationSessionError.canceledLogin {
         // The user closed the sign-in sheet.
+      } catch is CancellationError {
+        // The user backed out.
       } catch let error as KernelError where error.statusCode == 401 {
         self.error = String(localized: "The server didn't accept that key.")
       } catch {
         self.error = error.localizedDescription
       }
     }
-  }
-}
-
-enum ServerAddress {
-  /// Reads what the user typed as a server URL, assuming HTTPS unless the
-  /// host is clearly on the local network.
-  static func parse(_ text: String) -> URL? {
-    var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    while text.hasSuffix("/") { text.removeLast() }
-    guard !text.isEmpty else { return nil }
-    if !text.contains("://") {
-      let host = text.split(separator: "/").first.map(String.init) ?? text
-      let local =
-        host.hasPrefix("localhost") || host.contains(".local")
-        || host.first?.isNumber == true
-      text = (local ? "http://" : "https://") + text
-    }
-    guard let url = URL(string: text), let scheme = url.scheme, ["http", "https"].contains(scheme),
-      url.host() != nil
-    else { return nil }
-    return url
   }
 }
