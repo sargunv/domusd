@@ -8,7 +8,9 @@ lockfile_mode = "merge"
 "aqua:dprint/dprint" = "0.66.1"
 "aqua:jdx/hk" = "2.15.0"
 "aqua:jdx/jactionlint" = "2.7.0"
+"aqua:koalaman/shellcheck" = "0.11.0"
 "aqua:pnpm/pnpm" = "12.25.1"
+"github:jdx/fnox" = "1.51.0"
 "aqua:yonaskolb/XcodeGen" = { version = "2.46.0", os = ["macos"] }
 "core:node" = "26.14.0"
 "core:rust" = { version = "1.100.1", profile = "minimal", components = "rustfmt,clippy" }
@@ -61,6 +63,47 @@ depends = ["api-gen"]
 dir = "mobile/android"
 tools = { "core:java" = "temurin-25" }
 run = "./gradlew assembleDebug lint test"
+
+[tasks."secrets:push"]
+description = "Set the repository's Actions secrets (Android release and F-Droid signing keys) from fnox"
+run = "fnox export --format env DOMUSD_KEYSTORE_BASE64 DOMUSD_KEYSTORE_PASSWORD DOMUSD_KEY_ALIAS DOMUSD_KEY_PASSWORD FDROID_KEYSTORE_BASE64 FDROID_KEYSTORE_PASSWORD | gh secret set --repo sargunv/domusd --env-file -"
+
+[tasks."build:android:release"]
+description = "Build a signed Android release APK using the release key from fnox"
+depends = ["api-gen"]
+tools = { "core:java" = "temurin-25" }
+run = '''
+d="$(mktemp -d)"
+trap 'rm -rf "$d"' EXIT
+fnox get DOMUSD_KEYSTORE_BASE64 | base64 -d > "$d/release.keystore"
+if [ -z "${DOMUSD_VERSION_NAME:-}" ]; then
+  if tag="$(git describe --tags --exact-match --match 'android-v*' 2>/dev/null)"; then
+    DOMUSD_VERSION_NAME="${tag#android-v}"
+  else
+    DOMUSD_VERSION_NAME="nightly-$(git rev-parse --short HEAD)"
+  fi
+fi
+DOMUSD_VERSION_CODE="${DOMUSD_VERSION_CODE:-$(git rev-list --count HEAD)}"
+export DOMUSD_VERSION_NAME DOMUSD_VERSION_CODE
+DOMUSD_KEYSTORE="$d/release.keystore" fnox exec --only 'DOMUSD_*' -- bash -c 'cd mobile/android && ./gradlew --no-configuration-cache :app:assembleRelease'
+echo "$PWD/mobile/android/app/build/outputs/apk/release/app-release.apk"
+'''
+
+[tasks."release:ios"]
+description = "Archive, sign, and upload the iOS app to App Store Connect for TestFlight (macOS)"
+depends = ["api-gen"]
+usage = '''
+flag "--dry-run" help="Archive and export a signed .ipa locally without uploading"
+flag "--version <ver>" help="Override marketing version (MAJOR.MINOR.PATCH)"
+flag "--build-number <num>" help="Override numeric CFBundleVersion"
+'''
+run = '''
+args=()
+[ "${usage_dry_run:-false}" = true ] && args+=(--dry-run)
+[ -n "${usage_version:-}" ] && args+=(--version "$usage_version")
+[ -n "${usage_build_number:-}" ] && args+=(--build-number "$usage_build_number")
+python3 scripts/release-ios.py "${args[@]}"
+'''
 
 [hooks]
 postinstall = ["hk install --mise"]

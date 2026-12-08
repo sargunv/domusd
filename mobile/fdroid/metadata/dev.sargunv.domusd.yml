@@ -1,0 +1,12 @@
+Categories:
+  - Connectivity
+SourceCode: https://github.com/sargunv/domusd
+IssueTracker: https://github.com/sargunv/domusd/issues
+Changelog: https://github.com/sargunv/domusd/releases
+
+AutoName: domusd
+Summary: Control your domusd home and chat with its steward
+Description: |-
+  Native Android app for domusd, a declarative, local-first home automation
+  server: sign in with your server's SSO, control devices room by room, and
+  ask the steward to explain or change things.

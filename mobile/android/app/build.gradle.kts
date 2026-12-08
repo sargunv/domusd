@@ -7,6 +7,12 @@ plugins {
 
 ktfmt { googleStyle() }
 
+// Release builds take their version and signing key from the environment; see
+// `mise run build:android:release` and .github/workflows/android-build.yml.
+val domusdVersionName = System.getenv("DOMUSD_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+val domusdVersionCode = System.getenv("DOMUSD_VERSION_CODE")?.toIntOrNull() ?: 1
+val keystorePath = System.getenv("DOMUSD_KEYSTORE")?.takeIf { it.isNotBlank() }
+
 android {
   namespace = "dev.sargunv.domusd"
   compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -15,15 +21,27 @@ android {
     applicationId = "dev.sargunv.domusd"
     minSdk = 28
     targetSdk = 37
-    versionCode = 1
-    versionName = "0.1.0"
+    versionCode = domusdVersionCode
+    versionName = domusdVersionName
+  }
+
+  signingConfigs {
+    if (keystorePath != null) {
+      create("release") {
+        storeFile = file(keystorePath)
+        storePassword = System.getenv("DOMUSD_KEYSTORE_PASSWORD").orEmpty()
+        keyAlias = System.getenv("DOMUSD_KEY_ALIAS").orEmpty()
+        keyPassword = System.getenv("DOMUSD_KEY_PASSWORD").orEmpty()
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      if (keystorePath != null) signingConfig = signingConfigs.getByName("release")
     }
   }
 

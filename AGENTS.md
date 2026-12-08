@@ -65,6 +65,13 @@ A declarative, agent-friendly microkernel for local-first home automation.
 - `mise run test:android` — Regenerate the spec, then build, lint and unit-test
   the Android app (`ANDROID_HOME` or `mobile/android/local.properties` must
   point at an Android SDK).
+- `mise run build:android:release` — Build a signed Android release APK with the
+  release key from `fnox.toml`. `android-v*` tags publish releases and the
+  F-Droid repo through GitHub Actions; pushes to `main` refresh the nightly.
+- `mise run release:ios [--dry-run]` — Archive, sign and upload the iOS app to
+  TestFlight with the App Store Connect key from `fnox.toml` (macOS only).
+- `mise run secrets:push` — Copy the Android signing keys from `fnox.toml` to
+  the repository's Actions secrets.
 - `uv run mobile/dev/mock-oidc.py` — Local OIDC provider for the apps' SSO
   sign-in; run domusd with
   `--oidc-issuer http://localhost:9400 --oidc-client-id domusd --oidc-client-secret dev --public-url <server URL>`.

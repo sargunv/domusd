@@ -1,0 +1,58 @@
+name: Android Nightly
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/android/**"
+      - "api/**"
+      - ".github/workflows/android-*.yml"
+  workflow_dispatch: {}
+
+# A newer push waits for the release in progress, so the last one published is
+# the newest.
+concurrency:
+  group: android-nightly-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/android-build.yml
+    with:
+      version: nightly
+    secrets:
+      DOMUSD_KEYSTORE_BASE64: ${{ secrets.DOMUSD_KEYSTORE_BASE64 }}
+      DOMUSD_KEYSTORE_PASSWORD: ${{ secrets.DOMUSD_KEYSTORE_PASSWORD }}
+      DOMUSD_KEY_ALIAS: ${{ secrets.DOMUSD_KEY_ALIAS }}
+      DOMUSD_KEY_PASSWORD: ${{ secrets.DOMUSD_KEY_PASSWORD }}
+
+  # One floating prerelease, replaced by each build, so old nightlies don't pile
+  # up.
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-release
+      - name: Replace the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly domusd-nightly.apk \
+            --target "$COMMIT" \
+            --prerelease \
+            --title "Nightly" \
+            --notes "The latest Android build of \`$BRANCH\`, at $COMMIT. It replaces itself with each push."

@@ -115,6 +115,11 @@ url = "https://github.com/jdx/jactionlint/releases/download/v2.7.0/jactionlint_2
 url_api = "https://api.github.com/repos/jdx/jactionlint/releases/assets/804234375"
 provenance = "github-attestations"
 
+[[tools."aqua:koalaman/shellcheck"]]
+version = "0.11.0"
+backend = "aqua:koalaman/shellcheck"
+specifiers = ["0.11.0"]
+
 [[tools."aqua:pnpm/pnpm"]]
 version = "12.25.1"
 backend = "aqua:pnpm/pnpm"
@@ -166,6 +171,11 @@ checksum = "sha256:4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196
 checksum_source = "mise-versions"
 url = "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip"
 url_api = "https://api.github.com/repos/yonaskolb/XcodeGen/releases/assets/478866069"
+
+[[tools."github:jdx/fnox"]]
+version = "1.51.0"
+backend = "github:jdx/fnox"
+specifiers = ["1.51.0"]
 
 [[tools.node]]
 version = "26.14.0"

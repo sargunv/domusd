@@ -1,0 +1,9 @@
+# fdroidserver's config for the F-Droid repo (.github/workflows/android-fdroid.yml).
+# The workflow adds the signing settings from the repository's Actions secrets.
+repo_url: https://code.sargunv.dev/domusd/repo
+repo_name: domusd
+repo_description: >-
+  Releases of the domusd Android app, for local-first home automation. Built and
+  signed by the sargunv/domusd GitHub workflows.
+# Keeps the newest three releases in the repo, which is all the workflow downloads.
+archive_older: 3

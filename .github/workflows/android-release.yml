@@ -1,0 +1,78 @@
+name: Android Release
+
+on:
+  push:
+    # android-v1.2.3 publishes Android release 1.2.3, separately from server
+    # releases.
+    tags:
+      - "android-v[0-9]*"
+
+concurrency:
+  group: android-release-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "version=${TAG#android-v}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/android-build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      DOMUSD_KEYSTORE_BASE64: ${{ secrets.DOMUSD_KEYSTORE_BASE64 }}
+      DOMUSD_KEYSTORE_PASSWORD: ${{ secrets.DOMUSD_KEYSTORE_PASSWORD }}
+      DOMUSD_KEY_ALIAS: ${{ secrets.DOMUSD_KEY_ALIAS }}
+      DOMUSD_KEY_PASSWORD: ${{ secrets.DOMUSD_KEY_PASSWORD }}
+
+  publish:
+    name: Publish
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-release
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          # The title is the app's version name, which Obtainium compares with
+          # the installed app's.
+          VERSION_NAME: ${{ needs.build.outputs.versionName }}
+        run: |
+          gh release create "$TAG" "domusd-$VERSION.apk" \
+            --verify-tag \
+            --generate-notes \
+            --title "$VERSION_NAME"
+
+  fdroid:
+    name: F-Droid
+    needs: publish
+    uses: ./.github/workflows/android-fdroid.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    secrets:
+      FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+      FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}

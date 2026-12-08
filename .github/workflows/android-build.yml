@@ -1,0 +1,91 @@
+name: Android Build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "The release's version, such as 0.4.2, or nightly"
+        required: true
+        type: string
+    outputs:
+      versionName:
+        description: "The app's version name, such as 0.4.2 or nightly-1a2b3c4"
+        value: ${{ jobs.build.outputs.versionName }}
+    secrets:
+      DOMUSD_KEYSTORE_BASE64:
+        required: true
+      DOMUSD_KEYSTORE_PASSWORD:
+        required: true
+      DOMUSD_KEY_ALIAS:
+        required: true
+      DOMUSD_KEY_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      versionName: ${{ steps.build.outputs.versionName }}
+    steps:
+      # The whole history, for the commit count.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+      - uses: gradle/actions/setup-gradle@v6
+
+      # The Android client is generated from the OpenAPI spec, which isn't
+      # checked in.
+      - name: Generate the API spec
+        run: |
+          pnpm install --frozen-lockfile
+          mise run api-gen
+
+      # Without the key, Gradle would sign with the runner's throwaway debug
+      # key.
+      - name: Prepare release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DOMUSD_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The DOMUSD_KEYSTORE_BASE64 secret isn't set"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "DOMUSD_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      # Without the configuration cache, which would keep the passwords.
+      - name: Build
+        id: build
+        env:
+          VERSION: ${{ inputs.version }}
+          DOMUSD_KEYSTORE_PASSWORD: ${{ secrets.DOMUSD_KEYSTORE_PASSWORD }}
+          DOMUSD_KEY_ALIAS: ${{ secrets.DOMUSD_KEY_ALIAS }}
+          DOMUSD_KEY_PASSWORD: ${{ secrets.DOMUSD_KEY_PASSWORD }}
+        run: |
+          if [ "$VERSION" = nightly ]; then VERSION="nightly-$(git rev-parse --short HEAD)"; fi
+          export DOMUSD_VERSION_NAME="$VERSION"
+          DOMUSD_VERSION_CODE="$(git rev-list --count HEAD)"
+          export DOMUSD_VERSION_CODE
+          echo "Version $DOMUSD_VERSION_NAME ($DOMUSD_VERSION_CODE)"
+          echo "versionName=$DOMUSD_VERSION_NAME" >> "$GITHUB_OUTPUT"
+          cd mobile/android
+          mise exec java@temurin-25 -- ./gradlew --no-configuration-cache :app:assembleRelease
+
+      - name: Name APK
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir dist
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk "dist/domusd-$VERSION.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-release
+          path: dist/*.apk
+          if-no-files-found: error
