@@ -130,6 +130,7 @@ struct EntityRow: View {
           )
         )
         .labelsHidden()
+        .disabled(model.isReturningToAuto(entity))
       }
     }
   }

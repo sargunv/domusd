@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What the kernel's change feed reports.
 public enum LiveUpdate: Sendable, Equatable {
@@ -84,7 +85,11 @@ extension URLSessionWebSocketTask {
     defer { watchdog.cancel() }
     try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<Void, any Error>) in
+      // The handler can run more than once, as when the socket is cancelled
+      // while a pong is due; a second resume would trap.
+      let pending = Mutex(Optional(continuation))
       sendPing { error in
+        guard let continuation = pending.withLock({ $0.take() }) else { return }
         if let error { continuation.resume(throwing: error) } else { continuation.resume() }
       }
     }

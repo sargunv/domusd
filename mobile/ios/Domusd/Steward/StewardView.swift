@@ -27,7 +27,7 @@ struct StewardView: View {
             }
           }
           .onDelete { offsets in
-            let ids = offsets.map { model.sessions[$0].id }
+            let ids = Set(offsets.map { model.sessions[$0].id })
             if let selection, ids.contains(selection) { self.selection = nil }
             Task { await model.delete(ids) }
           }
@@ -41,6 +41,9 @@ struct StewardView: View {
         }
       }
       .refreshable { await model.load() }
+      // Whenever the list shows again, as on coming back from a chat, or
+      // another is picked: a run may have ended or a title arrived meanwhile.
+      .task(id: selection) { await model.load() }
       .overlay { overlay }
       .alert(
         "Something Went Wrong",
@@ -55,19 +58,14 @@ struct StewardView: View {
       }
     } detail: {
       if let selection {
-        ChatView(client: model.client, sessionID: selection) {
-          await model.load()
-        }
-        .id(selection)
+        ChatView(model: ChatModel(client: model.client, sessionID: selection))
+          .id(selection)
       } else {
         ContentUnavailableView(
           "No Conversation Selected", systemImage: "bubble.left.and.text.bubble.right",
           description: Text("Pick a conversation or start a new one.")
         )
       }
-    }
-    .task {
-      if !model.hasLoaded { await model.load() }
     }
   }
 

@@ -69,6 +69,7 @@ private struct EntityForm: View {
             }
           }
         }
+        .disabled(model.isReturningToAuto(entity))
       }
 
       Section("Status") {
@@ -100,6 +101,7 @@ private struct EntityForm: View {
             Button("Return to Auto") {
               Task { await model.returnToAuto(entity) }
             }
+            .disabled(model.isChanging(entity) || model.isReturningToAuto(entity))
           }
         } header: {
           Text("Overrides")

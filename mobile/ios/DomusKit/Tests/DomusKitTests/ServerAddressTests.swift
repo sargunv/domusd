@@ -15,6 +15,10 @@ struct ServerAddressTests {
     ("[fe80::1]", "http://[fe80::1]"),
     ("homeserver.local", "http://homeserver.local"),
     ("nas:8080", "http://nas:8080"),
+    ("0x7f000001", "http://0x7f000001"),
+    ("3232235777", "http://3232235777"),
+    ("10.1", "http://10.1"),
+    ("0300.0250.1.1", "http://0300.0250.1.1"),
   ])
   func localHostsDefaultToHTTP(typed: String, expected: String) {
     #expect(ServerAddress.parse(typed)?.absoluteString == expected)
@@ -28,6 +32,9 @@ struct ServerAddressTests {
     ("172.32.0.1", "https://172.32.0.1"),
     ("8.8.8.8", "https://8.8.8.8"),
     ("[2001:db8::1]", "https://[2001:db8::1]"),
+    ("0x08080808", "https://0x08080808"),
+    ("134744072", "https://134744072"),
+    ("99999999999", "https://99999999999"),
   ])
   func otherHostsDefaultToHTTPS(typed: String, expected: String) {
     #expect(ServerAddress.parse(typed)?.absoluteString == expected)
