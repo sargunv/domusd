@@ -18,13 +18,13 @@ import kotlinx.coroutines.withContext
 class LocalNetwork(context: Context) {
   private val context = context.applicationContext
 
+  /** Whether every server is reachable: [PERMISSION] is granted, or Android doesn't need it. */
+  fun isGranted(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+      ContextCompat.checkSelfPermission(context, PERMISSION) == PackageManager.PERMISSION_GRANTED
+
   /** Whether reaching [serverUrl] needs [PERMISSION] and it hasn't been granted. */
-  suspend fun isBlocked(serverUrl: String): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return false
-    if (ContextCompat.checkSelfPermission(context, PERMISSION) == PackageManager.PERMISSION_GRANTED)
-      return false
-    return isLocal(serverUrl)
-  }
+  suspend fun isBlocked(serverUrl: String): Boolean = !isGranted() && isLocal(serverUrl)
 
   companion object {
     const val PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
