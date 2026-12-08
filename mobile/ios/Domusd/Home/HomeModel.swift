@@ -29,15 +29,17 @@ final class HomeModel {
   private(set) var intents: [Intent: OpenAPIValueContainer] = [:]
   var actionError: String?
 
-  /// The fetch loop in flight, and whether a caller wants another pass.
-  @ObservationIgnored private var loadTask: Task<Void, Never>?
-  @ObservationIgnored private var needsLoad = false
+  /// The newest fetch, and the one waiting for it to finish, if any.
+  @ObservationIgnored private var lastFetch: Task<Void, Never>?
+  @ObservationIgnored private var queuedFetch: Task<Void, Never>?
   /// A refetch waiting out a burst of change events.
   @ObservationIgnored private var refreshTask: Task<Void, Never>?
   /// The newest value asked of each control, while a write for it is in
   /// flight, and which controls have one.
   @ObservationIgnored private var queuedWrites: [Intent: Write] = [:]
-  @ObservationIgnored private var writing: Set<Intent> = []
+  private var writing: Set<Intent> = []
+  /// Entities whose leases from this app are being released.
+  private var releasing: Set<String> = []
 
   /// Lease owner for changes made from this app, like the web console's `web`.
   static let leaseOwner = "ios"
@@ -65,19 +67,20 @@ final class HomeModel {
   }
 
   /// Fetches the entities, after any fetch already in flight, so responses
-  /// land in order. Callers that arrive mid-fetch share the next pass.
+  /// land in order, and returns once a fetch that started after the call
+  /// lands. Callers that arrive before the queued fetch starts share it.
   func load() async {
-    needsLoad = true
-    let task =
-      loadTask
-      ?? Task {
-        while needsLoad {
-          needsLoad = false
-          await fetch()
-        }
-        loadTask = nil
-      }
-    loadTask = task
+    if let queuedFetch {
+      await queuedFetch.value
+      return
+    }
+    let task = Task { [previous = lastFetch] in
+      await previous?.value
+      queuedFetch = nil
+      await fetch()
+    }
+    queuedFetch = task
+    lastFetch = task
     await task.value
   }
 
@@ -88,8 +91,6 @@ final class HomeModel {
       roomNames = response.rooms.additionalProperties
       temperatureUnit = response.temperatureUnit == .f ? .fahrenheit : .celsius
       loadError = nil
-    } catch is CancellationError {
-      return
     } catch {
       loadError = error.localizedDescription
     }
@@ -159,14 +160,28 @@ final class HomeModel {
     )
   }
 
-  /// Hands a trait back to automations by dropping this app's lease.
+  /// Whether a change to any of the entity's controls is still on its way.
+  func isChanging(_ entity: Entity) -> Bool {
+    writing.contains { $0.entityID == entity.id }
+  }
+
+  /// Whether the entity is being handed back to automations.
+  func isReturningToAuto(_ entity: Entity) -> Bool {
+    releasing.contains(entity.id)
+  }
+
+  /// Hands the entity back to automations by dropping this app's leases on
+  /// it. Not while a change is on its way, which would take a lease again;
+  /// the entity's controls wait for it in turn.
   func returnToAuto(_ entity: Entity) async {
+    guard !isChanging(entity), releasing.insert(entity.id).inserted else { return }
     do {
       try await client.releaseLease(entityID: entity.id, owner: Self.leaseOwner)
     } catch {
       actionError = String(
         localized: "Couldn't return \(entity.name) to auto. \(error.localizedDescription)")
     }
+    releasing.remove(entity.id)
     await load()
   }
 
@@ -193,6 +208,7 @@ final class HomeModel {
     intent value: OpenAPIValueContainer,
     reason: String
   ) async {
+    guard !isReturningToAuto(entity) else { return }
     let intent = Intent(entityID: entity.id, trait: trait)
     intents[intent] = value
     queuedWrites[intent] = Write(desired: desired, reason: reason)
