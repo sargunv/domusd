@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.sargunv.domusd.DomusdApplication
 import dev.sargunv.domusd.api.models.AuthPrincipal
 import dev.sargunv.domusd.api.models.HealthResponse
+import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.AuthRepository
 import dev.sargunv.domusd.data.DomusdApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,17 +30,20 @@ class SettingsViewModel(private val api: DomusdApi, private val auth: AuthReposi
 
   init {
     viewModelScope.launch {
-      runCatching { api.me() }.onSuccess { me -> _uiState.update { it.copy(user = me) } }
+      try {
+        val me = api.me()
+        _uiState.update { it.copy(user = me) }
+      } catch (_: ApiException) {}
     }
     viewModelScope.launch {
-      runCatching { api.health() }
-        .onSuccess { health -> _uiState.update { it.copy(health = health) } }
+      try {
+        val health = api.health()
+        _uiState.update { it.copy(health = health) }
+      } catch (_: ApiException) {}
     }
   }
 
-  fun signOut() {
-    viewModelScope.launch { auth.signOut() }
-  }
+  fun signOut() = auth.signOut()
 
   companion object {
     fun factory(api: DomusdApi) = viewModelFactory {

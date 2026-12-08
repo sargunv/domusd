@@ -33,8 +33,6 @@ android {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
   }
-
-  testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 dependencies {
@@ -63,6 +61,4 @@ dependencies {
   implementation(libs.ktor.serialization.kotlinx.json)
 
   testImplementation(libs.junit)
-  testImplementation(libs.kotlinx.coroutines.test)
-  testImplementation(libs.ktor.client.mock)
 }
