@@ -68,6 +68,9 @@ A declarative, agent-friendly microkernel for local-first home automation.
 - `uv run mobile/dev/mock-oidc.py` — Local OIDC provider for the apps' SSO
   sign-in; run domusd with
   `--oidc-issuer http://localhost:9400 --oidc-client-id domusd --oidc-client-secret dev --public-url <server URL>`.
+- `python3 mobile/dev/fake-llm.py` — Canned OpenAI-compatible model for demoing
+  the steward offline; run domusd with
+  `--agent-base-url http://127.0.0.1:9401/v1 --agent-api-key x --agent-model demo`.
 
 ## API evolution & v0 epoch
 

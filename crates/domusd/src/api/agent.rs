@@ -170,7 +170,7 @@ pub async fn create_agent_session(
     let title = req
         .title
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "New session".to_string());
+        .unwrap_or_else(|| "New conversation".to_string());
     let session = rt.store.create_agent_session(&title).await?;
     Ok(Json(serde_json::json!({
         "id": session.id,
