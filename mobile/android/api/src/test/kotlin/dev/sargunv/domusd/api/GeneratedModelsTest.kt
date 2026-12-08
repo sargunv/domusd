@@ -2,10 +2,10 @@ package dev.sargunv.domusd.api
 
 import dev.sargunv.domusd.api.models.ActiveToolStatus
 import dev.sargunv.domusd.api.models.AgentMessage
-import dev.sargunv.domusd.api.models.EntitiesResponse
 import dev.sargunv.domusd.api.models.AgentReasoningPart
 import dev.sargunv.domusd.api.models.AgentTextPart
 import dev.sargunv.domusd.api.models.AgentToolCallPart
+import dev.sargunv.domusd.api.models.EntitiesResponse
 import dev.sargunv.domusd.api.models.TraitKind
 import kotlin.test.Test
 import kotlin.test.assertEquals

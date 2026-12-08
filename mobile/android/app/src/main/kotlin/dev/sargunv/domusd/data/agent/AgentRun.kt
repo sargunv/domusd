@@ -58,7 +58,8 @@ fun List<AgentMessagePart>.apply(event: AgentStreamEvent): List<AgentMessagePart
         else -> this + AgentTextPart(event.text)
       }
     is AgentStreamEvent.ToolCallStarted -> {
-      val call = AgentToolCallPart(event.id, event.tool, event.arguments, ActiveToolStatus.RUNNING, null)
+      val call =
+        AgentToolCallPart(event.id, event.tool, event.arguments, ActiveToolStatus.RUNNING, null)
       replaceToolCall(event.id) { call } ?: (this + call)
     }
     is AgentStreamEvent.ToolCallFinished -> {

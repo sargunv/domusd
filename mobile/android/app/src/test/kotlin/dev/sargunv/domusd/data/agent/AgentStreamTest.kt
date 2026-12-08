@@ -112,6 +112,9 @@ class AgentStreamTest {
     val parts =
       listOf(AgentTextPart("x"))
         .apply(AgentStreamEvent.ToolCallFinished("t9", "reload", ok = true, result = "ok"))
-    assertEquals(AgentToolCallPart("t9", "reload", emptyMap(), ActiveToolStatus.OK, "ok"), parts.last())
+    assertEquals(
+      AgentToolCallPart("t9", "reload", emptyMap(), ActiveToolStatus.OK, "ok"),
+      parts.last(),
+    )
   }
 }
