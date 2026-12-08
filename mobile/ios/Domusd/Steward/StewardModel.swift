@@ -2,11 +2,18 @@ import DomusKit
 import Foundation
 import Observation
 
-/// The steward's conversations.
+/// The steward's conversations, and the one on screen.
 @Observable
 final class StewardModel {
   let client: KernelClient
   private(set) var sessions: [AgentSessionSummary] = []
+  /// The conversation on screen, or `nil` for a new one that starts with the
+  /// first message.
+  private(set) var chat: ChatModel?
+  /// The message being typed, kept across conversations.
+  var draft = ""
+  /// Whether a new conversation is being created for the first message.
+  private(set) var isStarting = false
   private(set) var status: AgentStatus?
   private(set) var hasLoaded = false
   private(set) var loadError: String?
@@ -35,21 +42,58 @@ final class StewardModel {
     hasLoaded = true
   }
 
-  /// Starts a conversation and returns its id.
-  func create() async -> String? {
-    do {
-      let session = try await client.createAgentSession()
-      await load()
-      return session.id
-    } catch {
-      actionError = String(
-        localized: "Couldn't start a conversation. \(error.localizedDescription)")
-      return nil
+  /// Whether the steward can reply: until the server says otherwise, assume so.
+  var isEnabled: Bool { status?.enabled != false }
+
+  func open(_ id: String) {
+    guard chat?.sessionID != id else { return }
+    chat = ChatModel(client: client, sessionID: id)
+  }
+
+  /// Clears the screen for a new conversation, created on the first message.
+  func startNew() {
+    chat = nil
+  }
+
+  var canSend: Bool {
+    !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canSendMessage
+  }
+
+  private var canSendMessage: Bool {
+    isEnabled && !isStarting && (chat.map { $0.canSend } ?? true)
+  }
+
+  /// Sends `prompt`, or the draft, starting a conversation if there's none.
+  func send(_ prompt: String? = nil) async {
+    let typed = draft
+    let content = (prompt ?? typed).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !content.isEmpty, canSendMessage else { return }
+    let chat: ChatModel
+    if let current = self.chat {
+      chat = current
+    } else {
+      isStarting = true
+      defer { isStarting = false }
+      do {
+        let session = try await client.createAgentSession()
+        chat = ChatModel(client: client, session: session)
+        self.chat = chat
+      } catch {
+        if !(error is CancellationError) {
+          actionError = String(
+            localized: "Couldn't start a conversation. \(error.localizedDescription)")
+        }
+        return
+      }
     }
+    // Keep anything typed while the message was on its way.
+    if await chat.send(content), prompt == nil, draft == typed { draft = "" }
+    await load()
   }
 
   /// Deletes the conversations, each leaving the list once the server confirms.
   func delete(_ ids: Set<String>) async {
+    if let chat, ids.contains(chat.sessionID) { self.chat = nil }
     for id in ids {
       do {
         try await client.deleteAgentSession(id: id)
@@ -86,7 +130,6 @@ final class ChatModel {
   /// Why the reply in progress can't be followed, after a few tries.
   private(set) var disconnect: String?
   private(set) var loadError: String?
-  var draft = ""
   /// Changes when the view should attach again: after a send, or to retry.
   private(set) var attachment = 0
 
@@ -95,11 +138,22 @@ final class ChatModel {
     self.sessionID = sessionID
   }
 
+  /// A conversation the server has just created.
+  init(client: KernelClient, session: AgentSession) {
+    self.client = client
+    self.sessionID = session.id
+    self.session = session
+  }
+
   var messages: [AgentMessage] { session?.messages ?? [] }
+
+  /// Whether the transcript has anything to show.
+  var isEmpty: Bool {
+    messages.isEmpty && run == nil && failure == nil && disconnect == nil
+  }
 
   var canSend: Bool {
     session != nil && !isRunning && !isSending
-      && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   func retry() {
@@ -108,23 +162,22 @@ final class ChatModel {
     attachment += 1
   }
 
-  /// Posts the message. The view attaches to the run it starts.
-  func send() async {
-    let typed = draft
-    let content = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard canSend else { return }
+  /// Posts the message and returns whether it went. The view attaches to the
+  /// run it starts.
+  func send(_ content: String) async -> Bool {
+    guard canSend else { return false }
     failure = nil
     isSending = true
     defer { isSending = false }
     do {
       let message = try await client.sendAgentMessage(sessionID: sessionID, content: content)
-      // Keep anything typed while the message was on its way.
-      if draft == typed { draft = "" }
       session?.messages.append(message)
       run = AgentRun()
       attachment += 1
+      return true
     } catch {
       if !(error is CancellationError) { failure = error.localizedDescription }
+      return false
     }
   }
 

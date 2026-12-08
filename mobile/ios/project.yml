@@ -14,6 +14,9 @@ settings:
 packages:
   DomusKit:
     path: DomusKit
+  Textual:
+    url: https://github.com/gonzalezreal/textual
+    from: 0.5.0
 
 targets:
   Domusd:
@@ -23,6 +26,7 @@ targets:
       - path: Domusd
     dependencies:
       - package: DomusKit
+      - package: Textual
     info:
       path: Domusd/Info.plist
       properties:
