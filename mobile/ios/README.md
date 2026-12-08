@@ -1,7 +1,7 @@
 # domusd for iOS
 
-A native SwiftUI client for domusd: sign in with SSO or an API key, control
-lights and switches by room, and chat with the steward.
+A native SwiftUI client for domusd: sign in with SSO, control lights, switches
+and settings by room, and chat with the steward.
 
 ## Build
 
@@ -18,16 +18,19 @@ To work in Xcode, run `mise run api-gen` and `xcodegen generate` in
 `OpenAPIGenerator` build plugin. `Domusd.xcodeproj` and `Domusd/Info.plist` are
 generated from `project.yml` and are not checked in.
 
-To try it against the demo home, run domusd with `--api-token`, create an API
-key with `POST /api/v1/api-keys`, and sign in to `http://localhost:<port>` from
-the simulator with that key.
+To try it against the demo home, run the mock identity provider and the canned
+steward model from `mobile/dev/`, then domusd with them (see `AGENTS.md`). The
+mock provider serves plain HTTP, so also set `DOMUSD_SECURE_COOKIES=false`, or
+WebKit drops the sign-in cookie. Sign in to `http://localhost:8080` from the
+simulator.
 
 ## Layout
 
 - `project.yml` — XcodeGen spec for the `Domusd` app target
   (`dev.sargunv.domusd`, iOS 26).
 - `Domusd/` — The SwiftUI app: `App/` (entry point, account and Keychain
-  session), `SignIn/`, `Home/`, `Steward/`, `Settings/`.
+  session), `SignIn/`, `Home/`, `Steward/`, `Settings/`. Steward replies render
+  as Markdown with [Textual](https://github.com/gonzalezreal/textual).
 - `DomusKit/` — A Swift package with everything that isn't UI, so it builds and
   tests on macOS with `swift test`:
   - The typed API client, generated at build time by
@@ -42,6 +45,8 @@ the simulator with that key.
   - `LiveUpdates` follows `/api/v1/ws` and `AgentStreamEvent` decodes the
     steward's `/agent/sessions/{id}/stream` server-sent events.
   - `MobileSSO` and `PKCE` implement the mobile sign-in handshake.
+  - `ChangeStatus` decides when a device counts as not responding, and
+    `StreamingMarkdown` closes the spans a streaming reply stopped inside.
 
 ## Where the client comes from
 
