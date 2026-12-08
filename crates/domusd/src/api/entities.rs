@@ -17,10 +17,17 @@ use crate::runtime::{ActionInvokeResult, KernelRuntime};
 
 const MAX_LSP_WS_BYTES: usize = 768 * 1024;
 
+/// Wire-contract version served under `/api/v1`. Breaking changes are allowed
+/// during the v0 epoch; this becomes additive-only at v1.0.
+pub const API_VERSION: u32 = 1;
+
 #[derive(Serialize)]
 pub struct HealthResponse {
     status: &'static str,
     version: &'static str,
+    api_version: u32,
+    /// Oldest client version this server supports; `None` while unenforced (v0).
+    min_client_version: Option<&'static str>,
     home_name: String,
     temperature_unit: TemperatureUnit,
     git_mode: domus_core::GitMode,
@@ -61,6 +68,8 @@ pub async fn get_health(State(rt): State<KernelRuntime>) -> Json<HealthResponse>
     Json(HealthResponse {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
+        api_version: API_VERSION,
+        min_client_version: None,
         home_name: st.config.name.clone(),
         temperature_unit: st.config.temperature_unit,
         git_mode: st.config.git_mode,

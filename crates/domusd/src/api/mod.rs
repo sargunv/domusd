@@ -33,6 +33,26 @@ pub fn build_media_router(runtime: KernelRuntime) -> Router {
         .with_state(runtime)
 }
 
+/// Optional header native and web clients send to identify themselves, e.g.
+/// `domusd-android/1.2.3 (Android 16)`. Scaffolding for version skew handling
+/// after v1.0; for now it is only recorded on the request span.
+pub const CLIENT_HEADER: &str = "x-domusd-client";
+
+fn request_span(request: &axum::http::Request<axum::body::Body>) -> tracing::Span {
+    let client = request
+        .headers()
+        .get(CLIENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    tracing::debug_span!(
+        "request",
+        method = %request.method(),
+        uri = %request.uri(),
+        version = ?request.version(),
+        client,
+    )
+}
+
 pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router {
     // Accessible by any authenticated role (guest, member, admin).
     let guest_routes = Router::new()
@@ -190,7 +210,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .nest("/api/v1", api)
         .merge(public_media_routes())
         .route("/metrics", get(entities::prometheus_metrics))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .with_state(runtime);
 
     if let Some(dir) = web_dir

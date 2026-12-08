@@ -4,6 +4,16 @@ import "@typespec/openapi";
 using TypeSpec.Http;
 using TypeSpec.OpenAPI;
 
+// NOTE — v0 API evolution policy:
+// During the v0 epoch, breaking changes to this schema are welcome whenever
+// they keep the API cleaner. Do NOT add backwards-compatibility shims,
+// deprecated aliases, or fallback fields yet.
+//
+// The `/api/v1` prefix, the `HealthResponse` handshake (`api_version`,
+// `min_client_version`), and the optional `X-Domusd-Client` request header
+// (e.g. `domusd-android/1.2.3 (Android 16)`, logged on the request span) are
+// lightweight scaffolding for a future v1.0, when self-hosted servers and
+// store-updated mobile apps will skew in both directions.
 @service(#{ title: "domusd Kernel API" })
 @info(#{ version: "0.1.0" })
 namespace Domusd;
@@ -59,6 +69,13 @@ enum DriverStatus {
 model HealthResponse {
   status: string;
   version: string;
+
+  /** Monotonic wire-contract version; frozen to additive-only evolution at v1.0. */
+  api_version: int32;
+
+  /** Minimum client version required by this server, or null when unenforced (v0). */
+  min_client_version: string | null;
+
   home_name: string;
   temperature_unit: TemperatureUnit;
   git_mode: GitMode;

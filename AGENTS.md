@@ -50,6 +50,21 @@ A declarative, agent-friendly microkernel for local-first home automation.
 - `mise run api-gen` — Compile `api/` TypeSpec to OpenAPI and regenerate
   `web/src/gen/api.d.ts`.
 
+## API evolution & v0 epoch
+
+**During the `v0` epoch, it is explicitly okay to make breaking API changes
+whenever they make the design cleaner.** Do **not** pile on
+backwards-compatibility shims, deprecated aliases, dual-field parsers, or legacy
+fallbacks when adding features right now. Update the server, `api/main.tsp`, and
+the web together instead.
+
+The `/api/v1` route prefix, `HealthResponse` handshake (`api_version`,
+`min_client_version`), and optional `X-Domusd-Client` request header are
+lightweight scaffolding put in place now to prepare for native mobile clients
+and a future `v1.0` (when self-hosted servers and store-distributed clients will
+skew in both directions and `/api/v1` will switch to additive-only evolution
+with automated OpenAPI breaking-change checks).
+
 ## Project invariants
 
 - `unsafe_code = "forbid"` across the Rust workspace; ban `any` in TypeScript.
