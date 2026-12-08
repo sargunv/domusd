@@ -112,9 +112,10 @@ struct Args {
     #[arg(long, env = "DOMUSD_SESSION_SECRET")]
     session_secret: Option<String>,
 
-    /// Set Secure attribute on auth cookies (disable only for local HTTP dev).
-    #[arg(long, env = "DOMUSD_SECURE_COOKIES", default_value_t = true)]
-    secure_cookies: bool,
+    /// Set the Secure attribute on auth cookies. Defaults to whether
+    /// `--public-url` is https, so a plain-HTTP dev setup works without it.
+    #[arg(long, env = "DOMUSD_SECURE_COOKIES", action = clap::ArgAction::Set)]
+    secure_cookies: Option<bool>,
 
     /// Enable embedded Rust Matter bridge (rs-matter) for local LAN voice control.
     #[arg(long, env = "DOMUSD_MATTER_ENABLED", default_value_t = false)]
@@ -197,8 +198,10 @@ async fn main() -> Result<()> {
             issuer,
             client_id,
             client_secret,
+            secure_cookies: args
+                .secure_cookies
+                .unwrap_or_else(|| public_url.starts_with("https://")),
             public_url,
-            secure_cookies: args.secure_cookies,
             session_secret: args
                 .session_secret
                 .map(String::into_bytes)
