@@ -2,11 +2,15 @@ package dev.sargunv.domusd.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -63,7 +68,13 @@ fun DomusdApp() {
           entry<SignInEntry> { SignInScreen(viewModel(factory = SignInViewModel.Factory)) }
           entry<MainEntry> {
             val api = (authState as? AuthState.SignedIn)?.api ?: return@entry
-            LocalNetworkGate(api.session.serverUrl, container.localNetwork) { MainScreen(api) }
+            LocalNetworkGate(
+              serverUrl = api.session.serverUrl,
+              localNetwork = container.localNetwork,
+              onSignOut = container.authRepository::signOut,
+            ) {
+              MainScreen(api)
+            }
           }
         },
     )
@@ -73,12 +84,13 @@ fun DomusdApp() {
 /**
  * Shows [content] once Android lets the app reach [serverUrl]. The local network permission granted
  * at sign-in may since have been revoked, or be newly required after an OS upgrade; asks for it,
- * and keeps the session (with a retry) if it's denied.
+ * and keeps the session if it's denied, offering a retry or signing out to pick another server.
  */
 @Composable
 private fun LocalNetworkGate(
   serverUrl: String,
   localNetwork: LocalNetwork,
+  onSignOut: () -> Unit,
   content: @Composable () -> Unit,
 ) {
   // Null while checking; most launches already have the permission and skip the check.
@@ -106,11 +118,17 @@ private fun LocalNetworkGate(
         title = stringResource(R.string.local_network_denied),
         modifier = Modifier.safeDrawingPadding(),
         action = {
-          Button(onClick = { permission.launch(LocalNetwork.PERMISSION) }) {
-            Text(stringResource(R.string.retry))
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Button(onClick = { permission.launch(LocalNetwork.PERMISSION) }) {
+              Text(stringResource(R.string.retry))
+            }
+            TextButton(onClick = onSignOut) { Text(stringResource(R.string.sign_out)) }
           }
         },
       )
-    null -> {}
+    null ->
+      Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+      }
   }
 }

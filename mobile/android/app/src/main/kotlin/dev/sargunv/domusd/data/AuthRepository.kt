@@ -109,12 +109,48 @@ class AuthRepository(
 }
 
 /**
- * Accepts what a user types as a server address: adds `http://` when no scheme is given (most homes
- * serve domusd on the LAN without TLS) and drops trailing slashes.
+ * Accepts what a user types as a server address and drops trailing slashes. Without a scheme it
+ * picks `https://`, except for hosts that can only be on the LAN (`localhost`, loopback, private
+ * and link-local IP literals, `.local` and single-label names), which homes usually serve over
+ * plain `http://`. An explicit scheme is kept as typed.
  */
 fun normalizeServerUrl(input: String): String {
   val trimmed = input.trim().trimEnd('/')
   if (trimmed.isEmpty()) return trimmed
-  return if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://").containsMatchIn(trimmed)) trimmed
-  else "http://$trimmed"
+  if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://").containsMatchIn(trimmed)) return trimmed
+  val scheme = if (isLanOnlyHost(hostOf(trimmed))) "http" else "https"
+  return "$scheme://$trimmed"
+}
+
+/** The host part of a scheme-less address like `host:port/path` or `[v6]:port`. */
+private fun hostOf(address: String): String {
+  val authority = address.substringBefore('/')
+  return if (authority.startsWith("[")) authority.substringBefore(']').removePrefix("[")
+  else authority.substringBefore(':')
+}
+
+private fun isLanOnlyHost(rawHost: String): Boolean {
+  val host = rawHost.lowercase()
+  if (host == "localhost" || host.endsWith(".local")) return true
+  // Single-label names (no dots) that start with a letter, so numeric spellings like
+  // `134744072` or `0x08080808` still get https.
+  if (Regex("^[a-z][a-z0-9-]*$").matches(host)) return true
+  if (host.contains(':')) {
+    return host == "::1" ||
+      host.startsWith("fe80:") ||
+      Regex("^f[cd][0-9a-f]{2}:").containsMatchIn(host)
+  }
+  val octets =
+    Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+      .find(host)
+      ?.groupValues
+      ?.drop(1)
+      ?.map { it.toInt() } ?: return false
+  if (octets.any { it > 255 }) return false
+  val (a, b) = octets
+  return a == 10 ||
+    a == 127 ||
+    (a == 172 && b in 16..31) ||
+    (a == 192 && b == 168) ||
+    (a == 169 && b == 254)
 }

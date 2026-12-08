@@ -188,8 +188,12 @@ class ChatViewModel(
           _uiState.update { it.copy(running = false, liveParts = emptyList()) }
           ended()
         } else {
-          event.activeRun?.let { run ->
-            _uiState.update { it.copy(liveParts = run.orderedParts()) }
+          // Attached to the running reply again, so a reload error no longer applies.
+          _uiState.update { state ->
+            state.copy(
+              error = null,
+              liveParts = event.activeRun?.orderedParts() ?: state.liveParts,
+            )
           }
         }
       is AgentStreamRunCompleted -> {

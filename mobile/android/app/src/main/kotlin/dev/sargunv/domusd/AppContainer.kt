@@ -11,6 +11,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.sse.SSE
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.json.json
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,9 +31,12 @@ class AppContainer(
 
   val httpClient =
     HttpClient(OkHttp) {
+      // OkHttp sends the WebSocket pings itself (the plugin's interval is ignored on this engine),
+      // so a silently dropped live connection fails and reconnects.
+      engine { config { pingInterval(20, TimeUnit.SECONDS) } }
       install(ContentNegotiation) { json(json) }
       install(HttpTimeout) { connectTimeoutMillis = 10_000 }
-      install(WebSockets) { pingIntervalMillis = 20_000 }
+      install(WebSockets)
       install(SSE)
     }
 
