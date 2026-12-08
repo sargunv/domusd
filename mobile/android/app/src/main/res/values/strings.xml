@@ -76,6 +76,11 @@
   <string name="tool_running">Running %1$s</string>
   <string name="tool_ok">Ran %1$s</string>
   <string name="tool_error">%1$s failed</string>
+  <string name="steward_running">Working</string>
+  <string name="expand">Expand</string>
+  <string name="collapse">Collapse</string>
+  <string name="expanded">Expanded</string>
+  <string name="collapsed">Collapsed</string>
 
   <!-- Settings -->
   <string name="settings_server">Server</string>

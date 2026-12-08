@@ -2,8 +2,12 @@ package dev.sargunv.domusd.ui.steward
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.SavedStateHandleSaveableApi
+import androidx.lifecycle.viewmodel.compose.saveable
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.sargunv.domusd.api.models.AgentMessage
@@ -18,6 +22,8 @@ import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.DomusdApi
 import dev.sargunv.domusd.data.agent.apply
 import dev.sargunv.domusd.data.agent.orderedParts
+import dev.sargunv.domusd.ui.UiText
+import dev.sargunv.domusd.ui.toUiText
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
 import kotlinx.coroutines.Job
@@ -40,29 +46,46 @@ data class ChatUiState(
   val loading: Boolean = true,
   val sending: Boolean = false,
   /** A failed request (loading, sending, cancelling), shown until the next send. */
-  val error: String? = null,
+  val error: UiText? = null,
 )
 
-class ChatViewModel(private val api: DomusdApi, private val sessionId: String) : ViewModel() {
-  val composer = TextFieldState()
+@OptIn(SavedStateHandleSaveableApi::class)
+class ChatViewModel(
+  private val api: DomusdApi,
+  private val sessionId: String,
+  savedState: SavedStateHandle,
+) : ViewModel() {
+  /** The draft; kept across process death. */
+  val composer by savedState.saveable(saver = TextFieldState.Saver) { TextFieldState() }
 
   private val _uiState = MutableStateFlow(ChatUiState())
   val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
+  /** The chat is on screen; only then does it load and follow the run. */
+  private var visible = false
   private var streamJob: Job? = null
 
-  init {
-    viewModelScope.launch { reload() }
+  /** Loads the session again (it may have moved on while hidden) and follows its run. */
+  fun onVisible() {
+    visible = true
+    restart { reload() }
+  }
+
+  fun onHidden() {
+    visible = false
+    streamJob?.cancel()
   }
 
   fun send() {
-    val content = composer.text.toString().trim()
+    val submitted = composer.text.toString()
+    val content = submitted.trim()
     if (content.isEmpty() || _uiState.value.running || _uiState.value.sending) return
     _uiState.update { it.copy(sending = true, error = null) }
     viewModelScope.launch {
       try {
         val accepted = api.sendAgentMessage(sessionId, content)
-        composer.clearText()
+        // Keep anything typed while the message was on its way.
+        if (composer.text.toString() == submitted) composer.clearText()
         _uiState.update {
           it.copy(
             messages = it.messages.withMessage(accepted.userMessage),
@@ -71,9 +94,10 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
             lastError = null,
           )
         }
-        if (accepted.running) follow()
+        api.agentSessionChanges.tryEmit(sessionId)
+        if (accepted.running && visible) restart { follow() }
       } catch (e: ApiException) {
-        _uiState.update { it.copy(error = e.message) }
+        _uiState.update { it.copy(error = e.toUiText()) }
       } finally {
         _uiState.update { it.copy(sending = false) }
       }
@@ -85,17 +109,27 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
       try {
         api.cancelAgentRun(sessionId)
       } catch (e: ApiException) {
-        _uiState.update { it.copy(error = e.message) }
+        _uiState.update { it.copy(error = e.toUiText()) }
       }
     }
   }
 
+  private fun restart(block: suspend () -> Unit) {
+    streamJob?.cancel()
+    streamJob = viewModelScope.launch { block() }
+  }
+
+  /** Fetches the session, then follows its run if one is going. */
   private suspend fun reload() {
-    try {
-      apply(api.agentSession(sessionId))
-    } catch (e: ApiException) {
-      _uiState.update { it.copy(loading = false, error = e.message) }
-    }
+    val session =
+      try {
+        api.agentSession(sessionId)
+      } catch (e: ApiException) {
+        _uiState.update { it.copy(loading = false, error = e.toUiText()) }
+        return
+      }
+    apply(session)
+    if (session.running) follow()
   }
 
   private fun apply(session: AgentSessionDetail) {
@@ -109,41 +143,41 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
         loading = false,
       )
     }
-    if (session.running) follow()
   }
 
   /**
    * Follows the run over SSE until it ends. Every connection opens with a snapshot, so a dropped
-   * connection resumes where it left off; failures back off up to 10 s.
+   * connection resumes where it left off; failures back off up to 10 s. A rejected key ends it (and
+   * signs out).
    */
-  private fun follow() {
-    if (streamJob?.isActive == true) return
-    streamJob = viewModelScope.launch {
-      var attempt = 0
-      while (_uiState.value.running) {
-        try {
-          api.agentStream(sessionId).collect { event ->
-            attempt = 0
-            handle(event)
-          }
-        } catch (e: CancellationException) {
-          throw e
-        } catch (_: Exception) {
-          attempt += 1
+  private suspend fun follow() {
+    var attempt = 0
+    while (_uiState.value.running) {
+      try {
+        api.agentStream(sessionId).collect { event ->
+          attempt = 0
+          handle(event)
         }
-        if (!_uiState.value.running) break
-        delay(min(10_000L, 500L shl min(attempt, 5)))
-        // The run may have ended while we were disconnected.
-        runCatching { api.agentSession(sessionId) }
-          .onSuccess { session ->
-            _uiState.update {
-              it.copy(
-                running = session.running,
-                messages = session.messages,
-                lastError = session.lastError,
-              )
-            }
-          }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        if (e is ApiException && e.isUnauthorized) return
+        attempt += 1
+      }
+      if (!_uiState.value.running) break
+      delay(min(10_000L, 500L shl min(attempt, 5)))
+      // The run may have ended while we were disconnected.
+      try {
+        val session = api.agentSession(sessionId)
+        _uiState.update {
+          it.copy(
+            running = session.running,
+            messages = session.messages,
+            lastError = session.lastError,
+          )
+        }
+      } catch (e: ApiException) {
+        if (e.isUnauthorized) return
       }
     }
   }
@@ -154,7 +188,7 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
         if (!event.running) {
           // The run ended before we attached; fetch how it finished.
           _uiState.update { it.copy(running = false, liveParts = emptyList()) }
-          reload()
+          ended()
         } else {
           event.activeRun?.let { run ->
             _uiState.update { it.copy(liveParts = run.orderedParts()) }
@@ -170,21 +204,33 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
           )
         }
         // Picks up the title the kernel writes after the first reply.
-        reload()
+        ended()
       }
-      is AgentStreamRunFailed ->
+      is AgentStreamRunFailed -> {
         _uiState.update {
           it.copy(running = false, liveParts = emptyList(), lastError = event.error)
         }
-      AgentStreamRunCancelled ->
+        ended()
+      }
+      AgentStreamRunCancelled -> {
         _uiState.update { it.copy(running = false, liveParts = emptyList()) }
+        ended()
+      }
       else -> _uiState.update { it.copy(liveParts = it.liveParts.apply(event)) }
     }
   }
 
+  /** A run ended: refresh this chat and the session list. */
+  private suspend fun ended() {
+    api.agentSessionChanges.tryEmit(sessionId)
+    try {
+      apply(api.agentSession(sessionId))
+    } catch (_: ApiException) {}
+  }
+
   companion object {
     fun factory(api: DomusdApi, sessionId: String) = viewModelFactory {
-      initializer { ChatViewModel(api, sessionId) }
+      initializer { ChatViewModel(api, sessionId, createSavedStateHandle()) }
     }
   }
 }

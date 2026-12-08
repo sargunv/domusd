@@ -31,6 +31,7 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.bearerAuth
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.serialization.json.JsonElement
 
@@ -93,6 +94,12 @@ class DomusdApi(
   suspend fun resumeAuto(entityId: String): MutationResponse = call {
     leases.releaseLease(entityId, LEASE_OWNER, config)
   }
+
+  /**
+   * Ids of steward sessions that changed here (a message was sent, a run ended), so the session
+   * list can refetch.
+   */
+  val agentSessionChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
   suspend fun agentStatus(): AgentStatusResponse = call { agentStatus.getAgentStatus(config) }
 

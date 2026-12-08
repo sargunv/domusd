@@ -7,12 +7,12 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.sargunv.domusd.api.models.AgentSessionSummary
 import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.DomusdApi
+import dev.sargunv.domusd.ui.UiText
+import dev.sargunv.domusd.ui.toUiText
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -22,24 +22,32 @@ data class SessionsUiState(
   val agentEnabled: Boolean? = null,
   val loading: Boolean = true,
   val creating: Boolean = false,
-  val error: String? = null,
+  /** The last failure; shown in place of an empty list, or once in a snackbar. */
+  val error: UiText? = null,
+  /** A conversation just created, to open; cleared by [SessionsViewModel.onCreatedOpened]. */
+  val createdSessionId: String? = null,
 )
 
 class SessionsViewModel(private val api: DomusdApi) : ViewModel() {
-  private val state = MutableStateFlow(SessionsUiState())
+  private val _uiState = MutableStateFlow(SessionsUiState())
+  val uiState: StateFlow<SessionsUiState> = _uiState.asStateFlow()
 
-  /** Refetched whenever the list comes back into view. */
-  val uiState: StateFlow<SessionsUiState> =
-    state
-      .onStart { refresh() }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), state.value)
+  init {
+    viewModelScope.launch { api.agentSessionChanges.collect { refresh() } }
+  }
 
   fun refresh() {
     viewModelScope.launch {
-      val status = async { runCatching { api.agentStatus() }.getOrNull() }
+      val status = async {
+        try {
+          api.agentStatus()
+        } catch (_: ApiException) {
+          null
+        }
+      }
       try {
         val sessions = api.agentSessions().sortedByDescending { it.updatedAt }
-        state.update {
+        _uiState.update {
           it.copy(
             sessions = sessions,
             agentEnabled = status.await()?.enabled,
@@ -48,26 +56,35 @@ class SessionsViewModel(private val api: DomusdApi) : ViewModel() {
           )
         }
       } catch (e: ApiException) {
-        state.update {
-          it.copy(loading = false, error = e.message, agentEnabled = status.await()?.enabled)
-        }
+        val enabled = status.await()?.enabled
+        _uiState.update { it.copy(loading = false, error = e.toUiText(), agentEnabled = enabled) }
       }
     }
   }
 
-  /** Starts an empty conversation and hands its id to [onCreated]. */
-  fun newConversation(onCreated: (String) -> Unit) {
-    if (state.value.creating) return
-    state.update { it.copy(creating = true) }
+  /** Starts an empty conversation; [SessionsUiState.createdSessionId] says which to open. */
+  fun newConversation() {
+    if (_uiState.value.creating) return
+    _uiState.update { it.copy(creating = true) }
     viewModelScope.launch {
       try {
-        onCreated(api.createAgentSession().id)
+        val id = api.createAgentSession().id
+        _uiState.update { it.copy(createdSessionId = id) }
+        refresh()
       } catch (e: ApiException) {
-        state.update { it.copy(error = e.message) }
+        _uiState.update { it.copy(error = e.toUiText()) }
       } finally {
-        state.update { it.copy(creating = false) }
+        _uiState.update { it.copy(creating = false) }
       }
     }
+  }
+
+  fun onCreatedOpened() {
+    _uiState.update { it.copy(createdSessionId = null) }
+  }
+
+  fun errorShown() {
+    _uiState.update { it.copy(error = null) }
   }
 
   companion object {
