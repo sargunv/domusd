@@ -47,6 +47,8 @@ data class ChatUiState(
   val sending: Boolean = false,
   /** A failed request (loading, sending, cancelling), shown until the next send or load. */
   val error: UiText? = null,
+  /** Whether [error] came from loading the session, which reattaching to the run clears. */
+  val errorFromReload: Boolean = false,
 )
 
 @OptIn(SavedStateHandleSaveableApi::class)
@@ -99,7 +101,7 @@ class ChatViewModel(
         api.agentSessionChanges.tryEmit(Unit)
         if (accepted.running && visible) restart { follow() }
       } catch (e: ApiException) {
-        _uiState.update { it.copy(error = e.toUiText()) }
+        _uiState.update { it.copy(error = e.toUiText(), errorFromReload = false) }
       } finally {
         _uiState.update { it.copy(sending = false) }
       }
@@ -111,13 +113,10 @@ class ChatViewModel(
       try {
         api.cancelAgentRun(sessionId)
       } catch (e: ApiException) {
-        _uiState.update { it.copy(error = e.toUiText()) }
+        _uiState.update { it.copy(error = e.toUiText(), errorFromReload = false) }
       }
     }
   }
-
-  /** The error shown by the last failed [reload], which reattaching to the run clears. */
-  private var reloadError: UiText? = null
 
   private fun restart(block: suspend () -> Unit) {
     streamJob?.cancel()
@@ -132,9 +131,7 @@ class ChatViewModel(
     try {
       apply(api.agentSession(sessionId))
     } catch (e: ApiException) {
-      val error = e.toUiText()
-      reloadError = error
-      _uiState.update { it.copy(loading = false, error = error) }
+      _uiState.update { it.copy(loading = false, error = e.toUiText(), errorFromReload = true) }
     }
     if (_uiState.value.running) follow()
   }
@@ -197,7 +194,7 @@ class ChatViewModel(
           // send or cancel still does).
           _uiState.update { state ->
             state.copy(
-              error = state.error.takeUnless { it === reloadError },
+              error = state.error.takeUnless { state.errorFromReload },
               liveParts = event.activeRun?.orderedParts() ?: state.liveParts,
             )
           }
