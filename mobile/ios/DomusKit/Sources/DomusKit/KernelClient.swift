@@ -2,10 +2,12 @@ import Foundation
 import OpenAPIRuntime
 import OpenAPIURLSession
 
+public typealias Health = Components.Schemas.HealthResponse
 public typealias Entity = Components.Schemas.EntityView
 public typealias EntitiesResponse = Components.Schemas.EntitiesResponse
 public typealias Lease = Components.Schemas.Lease
 public typealias TraitKind = Components.Schemas.TraitKind
+public typealias CommandFailure = Components.Schemas.CommandFailure
 public typealias AuthStatus = Components.Schemas.AuthStatusResponse
 public typealias Principal = Components.Schemas.AuthPrincipal
 public typealias AgentStatus = Components.Schemas.AgentStatusResponse
@@ -52,6 +54,16 @@ public struct KernelClient: Sendable {
         [BearerAuthMiddleware(token: $0, onUnauthorized: onUnauthorized)]
       } ?? []
     )
+  }
+
+  // MARK: Server
+
+  /// The server's version and home, which needs no sign-in.
+  public func health() async throws -> Health {
+    switch try await call({ try await client.kernelApiGetHealth() }) {
+    case .ok(let response): try response.body.json
+    case .undocumented(let status, let payload): throw await KernelError(status, payload)
+    }
   }
 
   // MARK: Auth
@@ -108,7 +120,9 @@ public struct KernelClient: Sendable {
     }
   }
 
-  /// Asks for a trait to take a value by taking a lease on it.
+  /// Asks for a trait to take a value by taking a lease on it, and returns
+  /// the commands a driver couldn't deliver. The lease stands either way.
+  @discardableResult
   public func acquireLease(
     entityID: String,
     desired: [String: OpenAPIValueContainer],
@@ -116,7 +130,7 @@ public struct KernelClient: Sendable {
     owner: String,
     priority: Components.Schemas.LeasePriority = .manual,
     ttlSeconds: Int64? = nil
-  ) async throws {
+  ) async throws -> [CommandFailure] {
     let body = Components.Schemas.AcquireLeaseRequest(
       owner: owner,
       priority: priority,
@@ -127,7 +141,7 @@ public struct KernelClient: Sendable {
     switch try await call({
       try await client.kernelApiAcquireLease(path: .init(id: entityID), body: .json(body))
     }) {
-    case .ok: return
+    case .ok(let response): return try response.body.json.commandFailures
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }

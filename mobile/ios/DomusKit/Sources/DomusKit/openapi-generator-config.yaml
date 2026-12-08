@@ -6,6 +6,7 @@ namingStrategy: idiomatic
 # The operations the app calls. Add an operation here before using it.
 filter:
   operations:
+    - KernelApi_getHealth
     - KernelApi_getAuthStatus
     - KernelApi_exchangeMobileOidc
     - KernelApi_logout
