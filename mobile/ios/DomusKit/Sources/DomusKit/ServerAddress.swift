@@ -25,10 +25,13 @@ public enum ServerAddress {
     if host.contains(":") {
       return host == "::1" || ["fe8", "fe9", "fea", "feb"].contains(where: host.hasPrefix)
     }
-    let octets = host.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
-    if octets.count == 4, octets.allSatisfy({ $0 != nil }) {
-      let a = octets[0]!
-      let b = octets[1]!
+    // The resolver reads IPv4 the way `inet_aton` does, so `0x7f000001`,
+    // `2130706433`, and `127.1` are all loopback: classify by the address.
+    var address = in_addr()
+    if inet_aton(host, &address) != 0 {
+      let ip = UInt32(bigEndian: address.s_addr)
+      let a = ip >> 24
+      let b = ip >> 16 & 0xff
       return a == 127 || a == 10 || (a == 172 && (16...31).contains(b))
         || (a == 192 && b == 168) || (a == 169 && b == 254)
     }
