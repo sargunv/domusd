@@ -133,23 +133,24 @@ final class ChatModel {
     do {
       for try await event in try await client.agentEvents(sessionID: sessionID) {
         switch event {
-        case .snapshot(let running, let activeRun, let lastError):
-          if !running {
+        case .snapshot(let snapshot):
+          if !snapshot.running {
             // The run ended before the stream opened; its outcome is in the session.
             if let session = try? await client.agentSession(id: sessionID) {
               self.session = session
             }
-            failure = lastError
+            failure = snapshot.lastError
             break
           }
-          if let activeRun { run = AgentRun(activeRun) }
-        case .runCompleted(let message):
+          if let activeRun = snapshot.activeRun { run = AgentRun(activeRun) }
+        case .runCompleted(let completed):
+          let message = completed.message
           if session?.messages.contains(where: { $0.id == message.id }) == false {
             session?.messages.append(message)
           }
           failure = nil
-        case .runFailed(let error):
-          failure = error
+        case .runFailed(let failed):
+          failure = failed.error
         case .runCancelled:
           break
         default:

@@ -22,26 +22,24 @@ extension KernelClient {
       let task = Task {
         var attempt = 0
         while !Task.isCancelled {
-          // The kernel only writes when something happens and doesn't answer
-          // pings, so the delegate's open callback is what confirms the upgrade.
-          let observer = OpenObserver { continuation.yield(.connected) }
-          let session = URLSession(configuration: .default, delegate: observer, delegateQueue: nil)
-          let socket = session.webSocketTask(with: request)
+          let socket = URLSession.shared.webSocketTask(with: request)
           socket.resume()
           do {
             try await withTaskCancellationHandler {
+              // The kernel only writes when something happens, so a pong is
+              // what confirms the upgrade.
+              try await socket.ping()
+              attempt = 0
+              continuation.yield(.connected)
               while true {
                 _ = try await socket.receive()
-                attempt = 0
                 continuation.yield(.changed)
               }
             } onCancel: {
               socket.cancel(with: .goingAway, reason: nil)
             }
-          } catch {
-            if observer.didOpen { attempt = 0 }
-          }
-          session.invalidateAndCancel()
+          } catch {}
+          socket.cancel()
           if Task.isCancelled { break }
           continuation.yield(.disconnected)
           let delay = min(30, 1 << min(attempt, 5))
@@ -55,23 +53,13 @@ extension KernelClient {
   }
 }
 
-private final class OpenObserver: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
-  private let onOpen: @Sendable () -> Void
-  private let lock = NSLock()
-  private var opened = false
-
-  init(onOpen: @escaping @Sendable () -> Void) {
-    self.onOpen = onOpen
-  }
-
-  var didOpen: Bool { lock.withLock { opened } }
-
-  func urlSession(
-    _ session: URLSession,
-    webSocketTask: URLSessionWebSocketTask,
-    didOpenWithProtocol protocol: String?
-  ) {
-    lock.withLock { opened = true }
-    onOpen()
+extension URLSessionWebSocketTask {
+  fileprivate func ping() async throws {
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, any Error>) in
+      sendPing { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
   }
 }
