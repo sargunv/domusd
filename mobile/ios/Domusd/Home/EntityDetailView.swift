@@ -37,7 +37,7 @@ private struct EntityForm: View {
               value: model.intent(entity, .dimmable) ?? entity.brightness.current ?? 0,
               range: 0...100,
               step: 1,
-              format: { "\($0.formatted(.number.precision(.fractionLength(0))))%" },
+              format: { ($0 / 100).formatted(.percent.precision(.fractionLength(0))) },
               minimumSymbol: "sun.min",
               maximumSymbol: "sun.max"
             ) { value in
@@ -46,13 +46,21 @@ private struct EntityForm: View {
           }
           if entity.has(.colorTemp) {
             let meta = entity.traitMeta?.additionalProperties[TraitKind.colorTemp.rawValue]
+            let lower = meta?.min ?? 2000
+            let upper = meta?.max ?? 6500
+            let step = meta?.step ?? 50
             LevelSlider(
               title: "Color Temperature",
               value: model.intent(entity, .colorTemp) ?? entity.colorTemperature.current ?? 2700,
-              range: (meta?.min ?? 2000)...(meta?.max ?? 6500),
-              step: meta?.step ?? 50,
+              // A device's own limits, unless they can't make a slider.
+              range: lower.isFinite && upper.isFinite && lower < upper
+                ? lower...upper : 2000...6500,
+              step: step.isFinite && step > 0 ? step : 50,
               format: {
-                "\($0.formatted(.number.precision(.fractionLength(0)).grouping(.never))) K"
+                Measurement(value: $0, unit: UnitTemperature.kelvin).formatted(
+                  .measurement(
+                    width: .abbreviated, usage: .asProvided,
+                    numberFormatStyle: .number.precision(.fractionLength(0)).grouping(.never)))
               },
               minimumSymbol: "flame",
               maximumSymbol: "snowflake"
@@ -77,7 +85,7 @@ private struct EntityForm: View {
                   .foregroundStyle(.orange)
                   .accessibilityLabel(reading.quality == .stale ? "Stale" : "Unavailable")
               }
-              Text(reading.formattedValue)
+              Text(reading.formattedValue(temperatureUnit: model.temperatureUnit))
             }
           }
         }
@@ -108,7 +116,8 @@ private struct EntityForm: View {
   }
 }
 
-/// A slider that shows its value while dragging and sends it on release.
+/// A slider that shows its value while dragging and sends it on release, or
+/// right away when it changes without a drag, as with VoiceOver.
 private struct LevelSlider: View {
   let title: LocalizedStringKey
   let value: Double
@@ -119,7 +128,9 @@ private struct LevelSlider: View {
   let maximumSymbol: String
   let onCommit: (Double) -> Void
 
+  /// The value being picked, until `value` catches up.
   @State private var draft: Double?
+  @State private var isEditing = false
 
   var body: some View {
     let shown = draft ?? value.clamped(to: range)
@@ -127,11 +138,19 @@ private struct LevelSlider: View {
       LabeledContent(title) {
         Text(format(shown)).monospacedDigit()
       }
+      // The slider reads out the same title and value.
+      .accessibilityHidden(true)
       // A continuous slider, rounded to `step` here: a stepped Slider draws
       // a tick for every step, which is noise across a hundred values.
       Slider(
         value: Binding(
-          get: { shown }, set: { draft = (($0 / step).rounded() * step).clamped(to: range) }),
+          get: { shown },
+          set: { newValue in
+            let stepped = ((newValue / step).rounded() * step).clamped(to: range)
+            guard stepped != shown else { return }
+            draft = stepped
+            if !isEditing { onCommit(stepped) }
+          }),
         in: range
       ) {
         Text(title)
@@ -140,12 +159,15 @@ private struct LevelSlider: View {
       } maximumValueLabel: {
         Image(systemName: maximumSymbol)
       } onEditingChanged: { editing in
-        if !editing, let draft {
+        isEditing = editing
+        if !editing, let draft, draft != value {
           onCommit(draft)
-          self.draft = nil
         }
       }
       .accessibilityValue(format(shown))
+    }
+    .onChange(of: value) {
+      if !isEditing { draft = nil }
     }
   }
 }

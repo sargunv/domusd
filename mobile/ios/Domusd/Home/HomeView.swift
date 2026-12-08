@@ -6,15 +6,12 @@ struct HomeView: View {
   @State private var query = ""
 
   var body: some View {
-    @Bindable var model = model
     NavigationStack {
       List {
         ForEach(filteredRooms) { room in
           Section(room.name) {
             ForEach(room.entities) { entity in
-              NavigationLink(value: entity.id) {
-                EntityRow(entity: entity)
-              }
+              EntityRow(entity: entity)
             }
           }
         }
@@ -30,6 +27,8 @@ struct HomeView: View {
         ToolbarItem(placement: .topBarTrailing) {
           LiveIndicator(isLive: model.isLive)
         }
+        // A status icon, not a button: no glass platter.
+        .sharedBackgroundVisibility(.hidden)
       }
       .alert(
         "Something Went Wrong",
@@ -94,6 +93,8 @@ private struct LiveIndicator: View {
   }
 }
 
+/// A device's row: a link to its details and, beside it rather than inside
+/// it, its power switch, so VoiceOver can reach each on its own.
 struct EntityRow: View {
   let entity: Entity
   @Environment(HomeModel.self) private var model
@@ -106,22 +107,23 @@ struct EntityRow: View {
       ? AnyLayout(VStackLayout(alignment: .leading))
       : AnyLayout(HStackLayout())
     layout {
-      Label {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(entity.name)
-          Text(status)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+      NavigationLink(value: entity.id) {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(entity.name)
+            Text(status)
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: entity.symbolName)
+            .symbolVariant(isLit ? .fill : .none)
+            .foregroundStyle(isLit ? Color(.lit) : Color.secondary)
         }
-      } icon: {
-        Image(systemName: entity.symbolName)
-          .symbolVariant(isLit ? .fill : .none)
-          .foregroundStyle(isLit ? Color.yellow : Color.secondary)
       }
       if entity.has(.switchable) {
-        if !dynamicTypeSize.isAccessibilitySize { Spacer() }
         Toggle(
-          "Power",
+          entity.name,
           isOn: Binding(
             get: { model.isOn(entity) },
             set: { on in Task { await model.setPower(entity, on: on) } }
@@ -148,13 +150,15 @@ struct EntityRow: View {
       }
       if on, let brightness = model.intent(entity, .dimmable) ?? entity.brightness.current {
         return String(
-          localized: "On · \(brightness.formatted(.number.precision(.fractionLength(0))))%")
+          localized: "On · \((brightness / 100).formatted(.percent.precision(.fractionLength(0))))")
       }
       return on ? String(localized: "On") : String(localized: "Off")
     }
     let readings = entity.readings.prefix(2)
     guard !readings.isEmpty else { return String(localized: "No Data") }
-    return readings.map { "\($0.label) \($0.formattedValue)" }.formatted(
+    return readings.map {
+      "\($0.label) \($0.formattedValue(temperatureUnit: model.temperatureUnit))"
+    }.formatted(
       .list(type: .and, width: .narrow))
   }
 }

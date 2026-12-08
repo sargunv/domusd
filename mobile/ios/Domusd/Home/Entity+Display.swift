@@ -45,15 +45,13 @@ struct Reading: Identifiable {
     Self.labels[field] ?? field.replacing("_", with: " ").localizedCapitalized
   }
 
-  var formattedValue: String {
-    let unit = Self.units[field]
+  /// The value with its unit, temperatures in the home's unit.
+  func formattedValue(temperatureUnit: UnitTemperature) -> String {
     switch value.value {
     case let number as Double:
-      let digits = number.rounded() == number ? 0 : 1
-      return number.formatted(.number.precision(.fractionLength(0...digits)))
-        + (unit.map { " \($0)" } ?? "")
+      return format(number, temperatureUnit: temperatureUnit)
     case let number as Int:
-      return number.formatted() + (unit.map { " \($0)" } ?? "")
+      return format(Double(number), temperatureUnit: temperatureUnit)
     case let flag as Bool:
       return flag ? String(localized: "Yes") : String(localized: "No")
     case let text as String:
@@ -62,6 +60,37 @@ struct Reading: Identifiable {
       return "—"
     default:
       return String(describing: value.value ?? "")
+    }
+  }
+
+  private func format(_ number: Double, temperatureUnit: UnitTemperature) -> String {
+    let numberStyle = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...1))
+    func measurement<U: Dimension>(_ unit: U, shownIn shown: U? = nil) -> String {
+      var measurement = Measurement(value: number, unit: unit)
+      if let shown { measurement.convert(to: shown) }
+      return measurement.formatted(
+        .measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: numberStyle))
+    }
+    switch field {
+    case "brightness_pct", "humidity_pct":
+      return (number / 100).formatted(.percent.precision(.fractionLength(0...1)))
+    case "temp_c", "current_temp_c", "target_temp_c":
+      return measurement(UnitTemperature.celsius, shownIn: temperatureUnit)
+    case "kelvin":
+      return measurement(UnitTemperature.kelvin)
+    case "co2_ppm":
+      return measurement(UnitDispersion.partsPerMillion)
+    case "power_w":
+      return measurement(UnitPower.watts)
+    case "energy_kwh":
+      return measurement(UnitEnergy.kilowattHours)
+    // Foundation has no units for these.
+    case "voc_ppb":
+      return "\(number.formatted(numberStyle)) ppb"
+    case "pm25_ugm3":
+      return "\(number.formatted(numberStyle)) µg/m³"
+    default:
+      return number.formatted(numberStyle)
     }
   }
 
@@ -79,20 +108,6 @@ struct Reading: Identifiable {
     "power_w": String(localized: "Power"),
     "energy_kwh": String(localized: "Energy"),
     "volume": String(localized: "Volume"),
-  ]
-
-  private static let units: [String: String] = [
-    "brightness_pct": "%",
-    "kelvin": "K",
-    "co2_ppm": "ppm",
-    "temp_c": "°C",
-    "current_temp_c": "°C",
-    "target_temp_c": "°C",
-    "humidity_pct": "%",
-    "voc_ppb": "ppb",
-    "pm25_ugm3": "µg/m³",
-    "power_w": "W",
-    "energy_kwh": "kWh",
   ]
 }
 

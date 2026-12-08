@@ -22,13 +22,22 @@ final class HomeModel {
   let client: KernelClient
   private(set) var entities: [Entity] = []
   private(set) var roomNames: [String: String] = [:]
+  private(set) var temperatureUnit = UnitTemperature.celsius
   private(set) var hasLoaded = false
   private(set) var loadError: String?
   private(set) var isLive = false
   private(set) var intents: [Intent: OpenAPIValueContainer] = [:]
   var actionError: String?
 
+  /// The fetch loop in flight, and whether a caller wants another pass.
+  @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private var needsLoad = false
+  /// A refetch waiting out a burst of change events.
   @ObservationIgnored private var refreshTask: Task<Void, Never>?
+  /// The newest value asked of each control, while a write for it is in
+  /// flight, and which controls have one.
+  @ObservationIgnored private var queuedWrites: [Intent: Write] = [:]
+  @ObservationIgnored private var writing: Set<Intent> = []
 
   /// Lease owner for changes made from this app, like the web console's `web`.
   static let leaseOwner = "ios"
@@ -55,11 +64,29 @@ final class HomeModel {
     entities.first { $0.id == id }
   }
 
+  /// Fetches the entities, after any fetch already in flight, so responses
+  /// land in order. Callers that arrive mid-fetch share the next pass.
   func load() async {
+    needsLoad = true
+    let task =
+      loadTask
+      ?? Task {
+        while needsLoad {
+          needsLoad = false
+          await fetch()
+        }
+        loadTask = nil
+      }
+    loadTask = task
+    await task.value
+  }
+
+  private func fetch() async {
     do {
       let response = try await client.entities()
       entities = response.entities
       roomNames = response.rooms.additionalProperties
+      temperatureUnit = response.temperatureUnit == .f ? .fahrenheit : .celsius
       loadError = nil
     } catch is CancellationError {
       return
@@ -83,14 +110,19 @@ final class HomeModel {
       }
     }
     isLive = false
+    refreshTask?.cancel()
+    refreshTask = nil
   }
 
+  /// Refetches shortly, so a burst of changes costs one fetch. A change that
+  /// arrives while waiting is covered by the fetch after the wait; one that
+  /// arrives later schedules another.
   private func scheduleRefresh() {
     guard refreshTask == nil else { return }
     refreshTask = Task {
-      try? await Task.sleep(for: .milliseconds(200))
-      await load()
+      do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
       refreshTask = nil
+      await load()
     }
   }
 
@@ -146,6 +178,14 @@ final class HomeModel {
     }
   }
 
+  private struct Write {
+    var desired: [String: OpenAPIValueContainer]
+    var reason: String
+  }
+
+  /// Sends one control's writes one at a time, so quick changes reach the
+  /// kernel in order. A change made while one is in flight replaces any
+  /// other waiting and goes next.
   private func change(
     _ entity: Entity,
     _ trait: TraitKind,
@@ -155,21 +195,25 @@ final class HomeModel {
   ) async {
     let intent = Intent(entityID: entity.id, trait: trait)
     intents[intent] = value
-    defer {
-      if intents[intent] == value { intents[intent] = nil }
+    queuedWrites[intent] = Write(desired: desired, reason: reason)
+    guard writing.insert(intent).inserted else { return }
+    while let write = queuedWrites.removeValue(forKey: intent) {
+      do {
+        try await client.acquireLease(
+          entityID: entity.id,
+          desired: write.desired,
+          reason: write.reason,
+          owner: Self.leaseOwner,
+          ttlSeconds: Self.leaseTTL
+        )
+      } catch {
+        actionError = String(
+          localized: "Couldn't change \(entity.name). \(error.localizedDescription)")
+      }
     }
-    do {
-      try await client.acquireLease(
-        entityID: entity.id,
-        desired: desired,
-        reason: reason,
-        owner: Self.leaseOwner,
-        ttlSeconds: Self.leaseTTL
-      )
-      await load()
-    } catch {
-      actionError = String(
-        localized: "Couldn't change \(entity.name). \(error.localizedDescription)")
-    }
+    writing.remove(intent)
+    let sent = intents[intent]
+    await load()
+    if !writing.contains(intent), intents[intent] == sent { intents[intent] = nil }
   }
 }
