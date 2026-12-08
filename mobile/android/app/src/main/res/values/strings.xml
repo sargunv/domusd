@@ -21,6 +21,17 @@
   <string name="action_sign_in">Sign in</string>
   <string name="change_server">Change server</string>
   <string name="sso_waiting">Finish signing in with your browser.</string>
+  <string name="key_rejected">That key wasn\'t accepted. Check it and try again.</string>
+  <string name="sso_no_login_url">This server didn\'t say where to sign in.</string>
+  <string name="sso_no_browser">Install a web browser to sign in with SSO.</string>
+  <string name="sso_failed">Sign-in failed: %1$s</string>
+  <string name="sso_interrupted">Sign-in was interrupted. Try again.</string>
+  <string name="local_network_denied">To reach a server on your network, allow Nearby devices for domusd (in Settings if no prompt appears), then try again.</string>
+
+  <!-- Errors -->
+  <string name="error_network">Couldn\'t reach the server</string>
+  <string name="error_unexpected_response">The server sent a response this app doesn\'t understand</string>
+  <string name="error_unknown">Something went wrong</string>
 
   <!-- Home -->
   <string name="home_empty">No devices yet</string>

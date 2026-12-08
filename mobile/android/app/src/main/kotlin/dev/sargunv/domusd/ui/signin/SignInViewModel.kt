@@ -1,21 +1,28 @@
 package dev.sargunv.domusd.ui.signin
 
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.SavedStateHandleSaveableApi
+import androidx.lifecycle.viewmodel.compose.saveable
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.sargunv.domusd.DomusdApplication
+import dev.sargunv.domusd.R
 import dev.sargunv.domusd.SsoCallback
 import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.AuthRepository
+import dev.sargunv.domusd.data.LocalNetwork
 import dev.sargunv.domusd.data.auth.MobileSso
 import dev.sargunv.domusd.data.auth.Pkce
 import dev.sargunv.domusd.data.normalizeServerUrl
+import dev.sargunv.domusd.ui.UiText
+import dev.sargunv.domusd.ui.toUiText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,9 +39,11 @@ data class SignInUiState(
   val loginUrl: String? = null,
   val busy: Boolean = false,
   val awaitingBrowser: Boolean = false,
-  val error: String? = null,
+  val error: UiText? = null,
   /** A login page to open in a Custom Tab; cleared by [SignInViewModel.onBrowserOpened]. */
   val browserUrl: String? = null,
+  /** The server is on the local network, which Android won't let us reach without permission. */
+  val requestLocalNetwork: Boolean = false,
 ) {
   enum class Step {
     Server,
@@ -42,15 +51,31 @@ data class SignInUiState(
   }
 }
 
+/**
+ * Scoped to the sign-in screen, so nothing typed here outlives it. The step and server survive
+ * process death (e.g. while the SSO browser is open); the API key never leaves memory.
+ */
+@OptIn(SavedStateHandleSaveableApi::class)
 class SignInViewModel(
   private val auth: AuthRepository,
+  private val localNetwork: LocalNetwork,
   private val ssoCallbacks: MutableStateFlow<SsoCallback?>,
   private val savedState: SavedStateHandle,
 ) : ViewModel() {
-  val serverUrlField = TextFieldState()
+  val serverUrlField by savedState.saveable(saver = TextFieldState.Saver) { TextFieldState() }
   val apiKeyField = TextFieldState()
 
-  private val _uiState = MutableStateFlow(SignInUiState())
+  private val _uiState =
+    MutableStateFlow(
+      savedState.get<String>(KEY_SERVER)?.let { server ->
+        SignInUiState(
+          step = SignInUiState.Step.Credentials,
+          serverUrl = server,
+          oidcEnabled = savedState[KEY_OIDC] ?: false,
+          loginUrl = savedState[KEY_LOGIN_URL],
+        )
+      } ?: SignInUiState(),
+    )
   val uiState: StateFlow<SignInUiState> = _uiState.asStateFlow()
 
   init {
@@ -72,8 +97,15 @@ class SignInViewModel(
     val url = normalizeServerUrl(serverUrlField.text.toString())
     if (url.isEmpty()) return
     run {
+      if (localNetwork.isBlocked(url)) {
+        _uiState.update { it.copy(requestLocalNetwork = true) }
+        return@run
+      }
       val status = auth.authStatus(url)
       if (!status.oidcEnabled && trySignInWithoutKey(url)) return@run
+      savedState[KEY_SERVER] = url
+      savedState[KEY_OIDC] = status.oidcEnabled
+      savedState[KEY_LOGIN_URL] = status.loginUrl
       _uiState.update {
         it.copy(
           step = SignInUiState.Step.Credentials,
@@ -85,8 +117,24 @@ class SignInViewModel(
     }
   }
 
+  /** The answer to the local network permission prompt; connects again once it's granted. */
+  fun onLocalNetworkResult(granted: Boolean) {
+    _uiState.update {
+      it.copy(
+        requestLocalNetwork = false,
+        error = if (granted) null else UiText.Res(R.string.local_network_denied),
+      )
+    }
+    if (granted) connect()
+  }
+
+  /** Back to the address; forgets the key and any SSO sign-in in progress. */
   fun changeServer() {
-    _uiState.update { SignInUiState(step = SignInUiState.Step.Server) }
+    listOf(KEY_SERVER, KEY_OIDC, KEY_LOGIN_URL, KEY_SSO_SERVER, KEY_SSO_VERIFIER).forEach {
+      savedState.remove<Any>(it)
+    }
+    apiKeyField.clearText()
+    _uiState.value = SignInUiState()
   }
 
   fun signInWithApiKey() {
@@ -97,10 +145,11 @@ class SignInViewModel(
 
   /** Starts SSO; the PKCE verifier survives process death while the browser is open. */
   fun signInWithSso() {
+    if (_uiState.value.busy) return
     val serverUrl = _uiState.value.serverUrl
     val loginUrl = _uiState.value.loginUrl
     if (loginUrl == null) {
-      _uiState.update { it.copy(error = "This server didn't say where to sign in.") }
+      _uiState.update { it.copy(error = UiText.Res(R.string.sso_no_login_url)) }
       return
     }
     val pkce = Pkce.generate()
@@ -119,6 +168,23 @@ class SignInViewModel(
     _uiState.update { it.copy(browserUrl = null) }
   }
 
+  fun onNoBrowser() {
+    savedState.remove<String>(KEY_SSO_SERVER)
+    savedState.remove<String>(KEY_SSO_VERIFIER)
+    _uiState.update {
+      it.copy(
+        browserUrl = null,
+        awaitingBrowser = false,
+        error = UiText.Res(R.string.sso_no_browser),
+      )
+    }
+  }
+
+  /** Back from the browser without a callback: stop waiting (a late callback still completes). */
+  fun onResume() {
+    if (_uiState.value.browserUrl == null) _uiState.update { it.copy(awaitingBrowser = false) }
+  }
+
   private fun completeSso(callback: SsoCallback) {
     val serverUrl = savedState.get<String>(KEY_SSO_SERVER)
     val verifier = savedState.get<String>(KEY_SSO_VERIFIER)
@@ -127,9 +193,11 @@ class SignInViewModel(
     _uiState.update { it.copy(awaitingBrowser = false) }
     when {
       callback.error != null ->
-        _uiState.update { it.copy(error = "Sign-in failed: ${callback.error}") }
+        _uiState.update {
+          it.copy(error = UiText.Res(R.string.sso_failed, listOf(callback.error)))
+        }
       callback.code == null || serverUrl == null || verifier == null ->
-        _uiState.update { it.copy(error = "Sign-in was interrupted. Try again.") }
+        _uiState.update { it.copy(error = UiText.Res(R.string.sso_interrupted)) }
       else ->
         run {
           auth.completeSso(serverUrl, callback.code, Pkce(verifier, Pkce.challengeFor(verifier)))
@@ -146,15 +214,16 @@ class SignInViewModel(
       if (e.status == 401 || e.status == 403) false else throw e
     }
 
+  /** Runs one request at a time, showing progress and its error. */
   private fun run(block: suspend () -> Unit) {
+    if (_uiState.value.busy) return
+    _uiState.update { it.copy(busy = true, error = null) }
     viewModelScope.launch {
-      _uiState.update { it.copy(busy = true, error = null) }
       try {
         block()
       } catch (e: ApiException) {
-        val message =
-          if (e.isUnauthorized) "That key wasn't accepted. Check it and try again." else e.message
-        _uiState.update { it.copy(error = message) }
+        val error = if (e.isUnauthorized) UiText.Res(R.string.key_rejected) else e.toUiText()
+        _uiState.update { it.copy(error = error) }
       } finally {
         _uiState.update { it.copy(busy = false) }
       }
@@ -162,13 +231,21 @@ class SignInViewModel(
   }
 
   companion object {
+    private const val KEY_SERVER = "server"
+    private const val KEY_OIDC = "oidc"
+    private const val KEY_LOGIN_URL = "login_url"
     private const val KEY_SSO_SERVER = "sso_server"
     private const val KEY_SSO_VERIFIER = "sso_verifier"
 
     val Factory = viewModelFactory {
       initializer {
         val container = (this[APPLICATION_KEY] as DomusdApplication).container
-        SignInViewModel(container.authRepository, container.ssoCallbacks, createSavedStateHandle())
+        SignInViewModel(
+          container.authRepository,
+          container.localNetwork,
+          container.ssoCallbacks,
+          createSavedStateHandle(),
+        )
       }
     }
   }
