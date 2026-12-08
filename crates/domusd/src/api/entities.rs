@@ -445,7 +445,12 @@ async fn handle_ws(mut socket: WebSocket, rt: KernelRuntime) {
             }
             // Reading lets axum answer client pings and close frames.
             msg = socket.recv() => match msg {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(Message::Close(_))) => {
+                    // Send the queued close reply before dropping the socket.
+                    let _ = futures_util::SinkExt::flush(&mut socket).await;
+                    break;
+                }
+                Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
         }
