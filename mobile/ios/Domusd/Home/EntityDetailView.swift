@@ -155,9 +155,9 @@ private struct LevelSlider: View {
       ) {
         Text(title)
       } minimumValueLabel: {
-        Image(systemName: minimumSymbol)
+        Image(systemName: minimumSymbol).accessibilityHidden(true)
       } maximumValueLabel: {
-        Image(systemName: maximumSymbol)
+        Image(systemName: maximumSymbol).accessibilityHidden(true)
       } onEditingChanged: { editing in
         isEditing = editing
         if !editing, let draft, draft != value {
