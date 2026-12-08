@@ -25,10 +25,11 @@ class PkceTest {
   }
 
   @Test
-  fun `login url carries the redirect and challenge`() {
-    val url = MobileSso.loginUrl("http://example.test:8080", Pkce("v", "abc-_"))
+  fun `login url extends the server's public login_url with the redirect and challenge`() {
+    val url =
+      MobileSso.loginUrl("https://home.example.test/api/v1/auth/oidc/login", Pkce("v", "abc-_"))
     assertEquals(
-      "http://example.test:8080/api/v1/auth/oidc/login?redirect_uri=domusd%3A%2F%2Fauth%2Fcallback&code_challenge=abc-_",
+      "https://home.example.test/api/v1/auth/oidc/login?redirect_uri=domusd%3A%2F%2Fauth%2Fcallback&code_challenge=abc-_",
       url,
     )
   }

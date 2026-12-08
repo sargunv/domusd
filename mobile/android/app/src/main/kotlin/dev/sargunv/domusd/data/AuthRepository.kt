@@ -2,9 +2,10 @@ package dev.sargunv.domusd.data
 
 import android.os.Build
 import dev.sargunv.domusd.api.client.ApiConfiguration
+import dev.sargunv.domusd.api.client.ApiV1AuthOidcMobileExchangeClient
 import dev.sargunv.domusd.api.client.ApiV1AuthStatusClient
 import dev.sargunv.domusd.api.models.AuthStatusResponse
-import dev.sargunv.domusd.data.auth.MobileSso
+import dev.sargunv.domusd.api.models.MobileOidcExchangeRequest
 import dev.sargunv.domusd.data.auth.Pkce
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Whether the app has a server to talk to. */
 sealed interface AuthState {
@@ -54,22 +56,38 @@ class AuthRepository(
     credentials.save(session)
   }
 
-  /** Completes SSO: trades the callback's one-time code for a bearer token. */
+  /** Completes SSO: trades the callback's one-time code for a bearer token owned by the user. */
   suspend fun completeSso(serverUrl: String, code: String, pkce: Pkce) {
     val response =
-      MobileSso.exchange(
-        http,
-        serverUrl,
-        MobileSso.ExchangeRequest(
-          code = code,
-          codeVerifier = pkce.verifier,
-          deviceName = Build.MODEL,
-        ),
-      )
-    signIn(serverUrl, response.token)
+      ApiV1AuthOidcMobileExchangeClient(http)
+        .exchangeMobileOidc(
+          MobileOidcExchangeRequest(
+            code = code,
+            codeVerifier = pkce.verifier,
+            deviceName = Build.MODEL,
+          ),
+          ApiConfiguration(basePath = serverUrl),
+        )
+        .getOrThrow()
+    credentials.save(Session(serverUrl, response.token))
   }
 
-  suspend fun signOut() = credentials.signOut()
+  /**
+   * Revokes the session's key on the server when it's one SSO issued to this device, then forgets
+   * it. The server call is best effort so sign-out still works offline; it rejects admin-made keys,
+   * which stay valid until revoked under API keys.
+   */
+  suspend fun signOut() {
+    val api = (state.value as? AuthState.SignedIn)?.api
+    if (api?.session?.token != null) {
+      withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { runCatching { api.logout() } }
+    }
+    credentials.signOut()
+  }
+
+  private companion object {
+    const val LOGOUT_TIMEOUT_MS = 5_000L
+  }
 }
 
 /**

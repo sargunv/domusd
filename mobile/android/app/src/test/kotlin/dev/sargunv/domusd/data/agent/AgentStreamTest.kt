@@ -1,9 +1,20 @@
 package dev.sargunv.domusd.data.agent
 
 import dev.sargunv.domusd.api.models.ActiveToolStatus
+import dev.sargunv.domusd.api.models.AgentMessagePart
 import dev.sargunv.domusd.api.models.AgentReasoningPart
+import dev.sargunv.domusd.api.models.AgentStreamRunCancelled
+import dev.sargunv.domusd.api.models.AgentStreamRunCompleted
+import dev.sargunv.domusd.api.models.AgentStreamRunFailed
+import dev.sargunv.domusd.api.models.AgentStreamRunStarted
+import dev.sargunv.domusd.api.models.AgentStreamSnapshot
+import dev.sargunv.domusd.api.models.AgentStreamTextDelta
+import dev.sargunv.domusd.api.models.AgentStreamThinkingDelta
+import dev.sargunv.domusd.api.models.AgentStreamToolCallFinished
+import dev.sargunv.domusd.api.models.AgentStreamToolCallStarted
 import dev.sargunv.domusd.api.models.AgentTextPart
 import dev.sargunv.domusd.api.models.AgentToolCallPart
+import kotlin.time.Instant
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -12,37 +23,37 @@ import org.junit.Test
 
 class AgentStreamTest {
   @Test
-  fun `parses every event the server sends`() {
+  fun `decodes events with the generated union`() {
     assertEquals(
-      AgentStreamEvent.TextDelta("Hi"),
-      AgentStreamEvent.parse("""{"type":"text_delta","text":"Hi"}"""),
+      AgentStreamTextDelta("Hi"),
+      decodeAgentStreamEvent("""{"type":"text_delta","text":"Hi"}"""),
     )
     assertEquals(
-      AgentStreamEvent.ToolCallStarted("t1", "set_entity", mapOf("on" to JsonPrimitive(true))),
-      AgentStreamEvent.parse(
+      AgentStreamToolCallStarted("t1", "set_entity", mapOf("on" to JsonPrimitive(true))),
+      decodeAgentStreamEvent(
         """{"type":"tool_call_started","id":"t1","tool":"set_entity","arguments":{"on":true}}""",
       ),
     )
     assertEquals(
-      AgentStreamEvent.ToolCallFinished("t1", "set_entity", ok = true, result = "done"),
-      AgentStreamEvent.parse(
+      AgentStreamToolCallFinished("t1", "set_entity", ok = true, result = "done"),
+      decodeAgentStreamEvent(
         """{"type":"tool_call_finished","id":"t1","tool":"set_entity","ok":true,"result":"done"}""",
       ),
     )
     assertEquals(
-      AgentStreamEvent.RunFailed("no model"),
-      AgentStreamEvent.parse("""{"type":"run_failed","error":"no model"}"""),
+      AgentStreamRunFailed("no model"),
+      decodeAgentStreamEvent("""{"type":"run_failed","error":"no model"}"""),
     )
     assertEquals(
-      AgentStreamEvent.RunCancelled,
-      AgentStreamEvent.parse("""{"type":"run_cancelled"}"""),
+      AgentStreamRunCancelled,
+      decodeAgentStreamEvent("""{"type":"run_cancelled"}"""),
     )
   }
 
   @Test
   fun `snapshot carries the run so far with typed parts`() {
     val event =
-      AgentStreamEvent.parse(
+      decodeAgentStreamEvent(
         """
         {"type":"snapshot","running":true,"last_error":null,"active_run":{
           "session_id":"s1","started_at":"2026-12-08T10:00:00Z","thinking":"","text":"",
@@ -50,7 +61,8 @@ class AgentStreamTest {
           "parts":[{"type":"reasoning","text":"Let me look"},
                    {"type":"tool_call","id":"t1","tool":"get_entity","arguments":{},"status":"running"}]}}
         """,
-      ) as AgentStreamEvent.Snapshot
+      )
+        as AgentStreamSnapshot
     assertTrue(event.running)
     assertEquals(
       listOf(
@@ -64,37 +76,38 @@ class AgentStreamTest {
   @Test
   fun `run completed decodes the finished message`() {
     val event =
-      AgentStreamEvent.parse(
+      decodeAgentStreamEvent(
         """
         {"type":"run_completed","message":{"id":"m2","role":"assistant","content":"Done.",
           "thinking":"","tool_calls":[],"parts":[{"type":"text","text":"Done."}],
           "created_at":"2026-12-08T10:00:05Z"}}
         """,
-      ) as AgentStreamEvent.RunCompleted
+      )
+        as AgentStreamRunCompleted
     assertEquals(listOf(AgentTextPart("Done.")), event.message.orderedParts())
   }
 
   @Test
   fun `ignores malformed and unknown payloads`() {
-    assertNull(AgentStreamEvent.parse("not json"))
-    assertNull(AgentStreamEvent.parse("""{"type":"something_new","x":1}"""))
-    assertNull(AgentStreamEvent.parse("""{"type":"text_delta"}"""))
+    assertNull(decodeAgentStreamEvent("not json"))
+    assertNull(decodeAgentStreamEvent("""{"type":"something_new","x":1}"""))
+    assertNull(decodeAgentStreamEvent("""{"type":"text_delta"}"""))
   }
 
   @Test
   fun `deltas and tool calls fold into ordered parts`() {
     val events =
       listOf(
-        AgentStreamEvent.RunStarted("s1"),
-        AgentStreamEvent.ThinkingDelta("Check "),
-        AgentStreamEvent.ThinkingDelta("the lamp"),
-        AgentStreamEvent.ToolCallStarted("t1", "set_entity"),
-        AgentStreamEvent.TextDelta("Turning "),
-        AgentStreamEvent.ToolCallFinished("t1", "set_entity", ok = false, result = "offline"),
-        AgentStreamEvent.TextDelta("it on."),
+        AgentStreamRunStarted("s1", Instant.parse("2026-12-08T10:00:00Z")),
+        AgentStreamThinkingDelta("Check "),
+        AgentStreamThinkingDelta("the lamp"),
+        AgentStreamToolCallStarted("t1", "set_entity", emptyMap()),
+        AgentStreamTextDelta("Turning "),
+        AgentStreamToolCallFinished("t1", "set_entity", ok = false, result = "offline"),
+        AgentStreamTextDelta("it on."),
       )
     val parts =
-      events.fold(emptyList<dev.sargunv.domusd.api.models.AgentMessagePart>()) { acc, e ->
+      events.fold(emptyList<AgentMessagePart>()) { acc, e ->
         acc.apply(e)
       }
     assertEquals(
@@ -111,7 +124,7 @@ class AgentStreamTest {
   fun `a finished call the stream never saw start is appended`() {
     val parts =
       listOf(AgentTextPart("x"))
-        .apply(AgentStreamEvent.ToolCallFinished("t9", "reload", ok = true, result = "ok"))
+        .apply(AgentStreamToolCallFinished("t9", "reload", ok = true, result = "ok"))
     assertEquals(
       AgentToolCallPart("t9", "reload", emptyMap(), ActiveToolStatus.OK, "ok"),
       parts.last(),

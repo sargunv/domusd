@@ -5,6 +5,16 @@ import dev.sargunv.domusd.api.models.ActiveToolStatus
 import dev.sargunv.domusd.api.models.AgentMessage
 import dev.sargunv.domusd.api.models.AgentMessagePart
 import dev.sargunv.domusd.api.models.AgentReasoningPart
+import dev.sargunv.domusd.api.models.AgentStreamEvent
+import dev.sargunv.domusd.api.models.AgentStreamRunCancelled
+import dev.sargunv.domusd.api.models.AgentStreamRunCompleted
+import dev.sargunv.domusd.api.models.AgentStreamRunFailed
+import dev.sargunv.domusd.api.models.AgentStreamRunStarted
+import dev.sargunv.domusd.api.models.AgentStreamSnapshot
+import dev.sargunv.domusd.api.models.AgentStreamTextDelta
+import dev.sargunv.domusd.api.models.AgentStreamThinkingDelta
+import dev.sargunv.domusd.api.models.AgentStreamToolCallFinished
+import dev.sargunv.domusd.api.models.AgentStreamToolCallStarted
 import dev.sargunv.domusd.api.models.AgentTextPart
 import dev.sargunv.domusd.api.models.AgentToolCallPart
 
@@ -46,31 +56,31 @@ fun ActiveAgentRun.orderedParts(): List<AgentMessagePart> = parts.ifEmpty {
  */
 fun List<AgentMessagePart>.apply(event: AgentStreamEvent): List<AgentMessagePart> =
   when (event) {
-    is AgentStreamEvent.RunStarted -> emptyList()
-    is AgentStreamEvent.ThinkingDelta ->
+    is AgentStreamRunStarted -> emptyList()
+    is AgentStreamThinkingDelta ->
       when (val last = lastOrNull()) {
         is AgentReasoningPart -> dropLast(1) + AgentReasoningPart(last.text + event.text)
         else -> this + AgentReasoningPart(event.text)
       }
-    is AgentStreamEvent.TextDelta ->
+    is AgentStreamTextDelta ->
       when (val last = lastOrNull()) {
         is AgentTextPart -> dropLast(1) + AgentTextPart(last.text + event.text)
         else -> this + AgentTextPart(event.text)
       }
-    is AgentStreamEvent.ToolCallStarted -> {
+    is AgentStreamToolCallStarted -> {
       val call =
         AgentToolCallPart(event.id, event.tool, event.arguments, ActiveToolStatus.RUNNING, null)
       replaceToolCall(event.id) { call } ?: (this + call)
     }
-    is AgentStreamEvent.ToolCallFinished -> {
+    is AgentStreamToolCallFinished -> {
       val status = if (event.ok) ActiveToolStatus.OK else ActiveToolStatus.ERROR
       replaceToolCall(event.id) { it.copy(status = status, result = event.result) }
         ?: (this + AgentToolCallPart(event.id, event.tool, emptyMap(), status, event.result))
     }
-    is AgentStreamEvent.Snapshot,
-    is AgentStreamEvent.RunCompleted,
-    is AgentStreamEvent.RunFailed,
-    AgentStreamEvent.RunCancelled -> this
+    is AgentStreamSnapshot,
+    is AgentStreamRunCompleted,
+    is AgentStreamRunFailed,
+    AgentStreamRunCancelled -> this
   }
 
 private fun List<AgentMessagePart>.replaceToolCall(

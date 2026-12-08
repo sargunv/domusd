@@ -9,9 +9,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.sargunv.domusd.api.models.AgentMessage
 import dev.sargunv.domusd.api.models.AgentMessagePart
 import dev.sargunv.domusd.api.models.AgentSessionDetail
+import dev.sargunv.domusd.api.models.AgentStreamEvent
+import dev.sargunv.domusd.api.models.AgentStreamRunCancelled
+import dev.sargunv.domusd.api.models.AgentStreamRunCompleted
+import dev.sargunv.domusd.api.models.AgentStreamRunFailed
+import dev.sargunv.domusd.api.models.AgentStreamSnapshot
 import dev.sargunv.domusd.data.ApiException
 import dev.sargunv.domusd.data.DomusdApi
-import dev.sargunv.domusd.data.agent.AgentStreamEvent
 import dev.sargunv.domusd.data.agent.apply
 import dev.sargunv.domusd.data.agent.orderedParts
 import kotlin.coroutines.cancellation.CancellationException
@@ -146,7 +150,7 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
 
   private suspend fun handle(event: AgentStreamEvent) {
     when (event) {
-      is AgentStreamEvent.Snapshot ->
+      is AgentStreamSnapshot ->
         if (!event.running) {
           // The run ended before we attached; fetch how it finished.
           _uiState.update { it.copy(running = false, liveParts = emptyList()) }
@@ -156,7 +160,7 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
             _uiState.update { it.copy(liveParts = run.orderedParts()) }
           }
         }
-      is AgentStreamEvent.RunCompleted -> {
+      is AgentStreamRunCompleted -> {
         _uiState.update {
           it.copy(
             messages = it.messages.withMessage(event.message),
@@ -168,11 +172,11 @@ class ChatViewModel(private val api: DomusdApi, private val sessionId: String) :
         // Picks up the title the kernel writes after the first reply.
         reload()
       }
-      is AgentStreamEvent.RunFailed ->
+      is AgentStreamRunFailed ->
         _uiState.update {
           it.copy(running = false, liveParts = emptyList(), lastError = event.error)
         }
-      AgentStreamEvent.RunCancelled ->
+      AgentStreamRunCancelled ->
         _uiState.update { it.copy(running = false, liveParts = emptyList()) }
       else -> _uiState.update { it.copy(liveParts = it.liveParts.apply(event)) }
     }

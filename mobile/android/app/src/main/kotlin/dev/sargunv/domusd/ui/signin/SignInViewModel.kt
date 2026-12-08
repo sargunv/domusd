@@ -28,6 +28,8 @@ data class SignInUiState(
   /** The server being signed in to, once [Step.Credentials] is reached. */
   val serverUrl: String = "",
   val oidcEnabled: Boolean = false,
+  /** The server's absolute `login_url` on its public origin, when SSO is configured. */
+  val loginUrl: String? = null,
   val busy: Boolean = false,
   val awaitingBrowser: Boolean = false,
   val error: String? = null,
@@ -77,6 +79,7 @@ class SignInViewModel(
           step = SignInUiState.Step.Credentials,
           serverUrl = url,
           oidcEnabled = status.oidcEnabled,
+          loginUrl = status.loginUrl,
         )
       }
     }
@@ -95,12 +98,17 @@ class SignInViewModel(
   /** Starts SSO; the PKCE verifier survives process death while the browser is open. */
   fun signInWithSso() {
     val serverUrl = _uiState.value.serverUrl
+    val loginUrl = _uiState.value.loginUrl
+    if (loginUrl == null) {
+      _uiState.update { it.copy(error = "This server didn't say where to sign in.") }
+      return
+    }
     val pkce = Pkce.generate()
     savedState[KEY_SSO_SERVER] = serverUrl
     savedState[KEY_SSO_VERIFIER] = pkce.verifier
     _uiState.update {
       it.copy(
-        browserUrl = MobileSso.loginUrl(serverUrl, pkce),
+        browserUrl = MobileSso.loginUrl(loginUrl, pkce),
         awaitingBrowser = true,
         error = null,
       )

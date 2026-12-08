@@ -5,6 +5,7 @@ import dev.sargunv.domusd.api.client.ApiV1AgentSessionsCancelClient
 import dev.sargunv.domusd.api.client.ApiV1AgentSessionsClient
 import dev.sargunv.domusd.api.client.ApiV1AgentSessionsMessagesClient
 import dev.sargunv.domusd.api.client.ApiV1AgentStatusClient
+import dev.sargunv.domusd.api.client.ApiV1AuthLogoutClient
 import dev.sargunv.domusd.api.client.ApiV1AuthMeClient
 import dev.sargunv.domusd.api.client.ApiV1EntitiesClient
 import dev.sargunv.domusd.api.client.ApiV1EntitiesLeasesClient
@@ -14,6 +15,7 @@ import dev.sargunv.domusd.api.models.AgentRunAcceptedResponse
 import dev.sargunv.domusd.api.models.AgentSessionDetail
 import dev.sargunv.domusd.api.models.AgentSessionSummary
 import dev.sargunv.domusd.api.models.AgentStatusResponse
+import dev.sargunv.domusd.api.models.AgentStreamEvent
 import dev.sargunv.domusd.api.models.AuthPrincipal
 import dev.sargunv.domusd.api.models.CreateAgentSessionRequest
 import dev.sargunv.domusd.api.models.EntitiesResponse
@@ -21,7 +23,6 @@ import dev.sargunv.domusd.api.models.HealthResponse
 import dev.sargunv.domusd.api.models.LeasePriority
 import dev.sargunv.domusd.api.models.MutationResponse
 import dev.sargunv.domusd.api.models.SendAgentMessageRequest
-import dev.sargunv.domusd.data.agent.AgentStreamEvent
 import dev.sargunv.domusd.data.agent.agentStream
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
@@ -43,6 +44,7 @@ class DomusdApi(val session: Session, private val http: HttpClient) {
 
   private val health = ApiV1HealthClient(http)
   private val me = ApiV1AuthMeClient(http)
+  private val logout = ApiV1AuthLogoutClient(http)
   private val entities = ApiV1EntitiesClient(http)
   private val leases = ApiV1EntitiesLeasesClient(http)
   private val agentStatus = ApiV1AgentStatusClient(http)
@@ -53,6 +55,9 @@ class DomusdApi(val session: Session, private val http: HttpClient) {
   suspend fun health(): HealthResponse = health.getHealth(config).getOrThrow()
 
   suspend fun me(): AuthPrincipal = me.getAuthMe(config).getOrThrow()
+
+  /** Revokes this session's key when it's user-owned (issued by SSO); 400 for admin-made keys. */
+  suspend fun logout() = logout.logout(config).getOrThrow()
 
   suspend fun entities(): EntitiesResponse = entities.listEntities(config).getOrThrow()
 
