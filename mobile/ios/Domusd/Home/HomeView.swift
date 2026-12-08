@@ -167,7 +167,7 @@ struct EntityRow: View {
         Image(systemName: entity.symbolName)
           .symbolVariant(isLit ? .fill : .none)
           .symbolRenderingMode(.hierarchical)
-          .foregroundStyle(isLit ? Color(.lit) : Color.secondary)
+          .foregroundStyle(isLit ? Color.yellow : Color.secondary)
       }
     }
   }
