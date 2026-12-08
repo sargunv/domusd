@@ -31,7 +31,7 @@ internal fun liveUpdates(
   serverUrl: String,
   authorize: HttpRequestBuilder.() -> Unit,
 ): Flow<LiveUpdate> = channelFlow {
-  val url = serverUrl.replaceFirst(Regex("^http"), "ws") + "/api/v1/ws"
+  val url = serverUrl.replaceFirst(Regex("^http", RegexOption.IGNORE_CASE), "ws") + "/api/v1/ws"
   var attempt = 0
   while (true) {
     try {

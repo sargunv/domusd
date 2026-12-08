@@ -76,7 +76,10 @@ fun SignInScreen(viewModel: SignInViewModel) {
     }
   }
   LaunchedEffect(state.requestLocalNetwork) {
-    if (state.requestLocalNetwork) localNetworkPermission.launch(LocalNetwork.PERMISSION)
+    if (state.requestLocalNetwork) {
+      localNetworkPermission.launch(LocalNetwork.PERMISSION)
+      viewModel.onLocalNetworkRequested()
+    }
   }
   LifecycleResumeEffect(viewModel) {
     viewModel.onResume()
@@ -181,6 +184,7 @@ private fun CredentialsStep(
       BusyButton(
         text = stringResource(R.string.sign_in_with_sso),
         busy = state.busy && !showApiKey,
+        enabled = !state.busy,
         icon = R.drawable.ic_login,
         onClick = onSignInWithSso,
       )
@@ -237,10 +241,16 @@ private fun CredentialsStep(
 }
 
 @Composable
-private fun BusyButton(text: String, busy: Boolean, onClick: () -> Unit, icon: Int? = null) {
+private fun BusyButton(
+  text: String,
+  busy: Boolean,
+  onClick: () -> Unit,
+  enabled: Boolean = !busy,
+  icon: Int? = null,
+) {
   Button(
     onClick = onClick,
-    enabled = !busy,
+    enabled = enabled,
     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
   ) {
     if (busy) {
