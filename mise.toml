@@ -37,5 +37,20 @@ depends = ["api-gen"]
 dir = "mobile/ios/DomusKit"
 run = "swift test"
 
+[tasks."build:ios"]
+description = "Generate the Xcode project and build the iOS app for the simulator"
+depends = ["api-gen"]
+dir = "mobile/ios"
+run = """
+xcodegen generate --quiet
+xcodebuild build \
+  -project Domusd.xcodeproj \
+  -scheme Domusd \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath build \
+  -skipPackagePluginValidation \
+  -quiet
+"""
+
 [hooks]
 postinstall = ["hk install --mise"]
