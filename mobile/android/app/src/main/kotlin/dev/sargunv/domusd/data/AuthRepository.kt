@@ -54,13 +54,19 @@ class AuthRepository(
     ApiV1AuthStatusClient(http).getAuthStatus(ApiConfiguration(basePath = serverUrl)).getOrThrow()
 
   /**
-   * Signs in with an API key, or with no key for servers that run without auth. The key is checked
-   * against `/auth/me` before it is saved.
+   * Signs in to a server that runs without auth, where `/auth/me` answers without a token. Returns
+   * false when the server wants credentials.
    */
-  suspend fun signIn(serverUrl: String, token: String?) {
-    val session = Session(serverUrl, token?.takeIf { it.isNotBlank() })
-    DomusdApi(session, http).me()
+  suspend fun trySignInWithoutAuth(serverUrl: String): Boolean {
+    val session = Session(serverUrl, token = null)
+    try {
+      DomusdApi(session, http).me()
+    } catch (e: ApiException) {
+      if (e.status == 401 || e.status == 403) return false
+      throw e
+    }
     credentials.save(session)
+    return true
   }
 
   /** Completes SSO: trades the callback's one-time code for a bearer token owned by the user. */

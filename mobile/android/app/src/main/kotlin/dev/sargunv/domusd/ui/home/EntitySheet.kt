@@ -38,6 +38,7 @@ import dev.sargunv.domusd.data.has
 import dev.sargunv.domusd.data.hasOwnOverride
 import dev.sargunv.domusd.data.isUnavailable
 import dev.sargunv.domusd.data.kelvin
+import dev.sargunv.domusd.data.numberValue
 import dev.sargunv.domusd.data.power
 import kotlin.math.roundToInt
 
@@ -48,12 +49,14 @@ fun EntitySheet(
   entity: EntityView,
   unit: TemperatureUnit,
   pendingPower: Boolean?,
+  notResponding: Boolean,
   writing: Boolean,
   writesSettled: Long,
   onDismiss: () -> Unit,
   onPowerChange: (Boolean) -> Unit,
   onBrightnessChange: (Float) -> Unit,
   onColorTemperatureChange: (Float) -> Unit,
+  onNumberChange: (Double) -> Unit,
   onResumeAuto: () -> Unit,
 ) {
   val enabled = !entity.isUnavailable
@@ -75,12 +78,16 @@ fun EntitySheet(
         )
         Column {
           Text(entity.name, style = MaterialTheme.typography.titleLarge)
-          entity.summary(unit)?.let {
-            Text(
-              it,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+          if (notResponding) {
+            NotResponding()
+          } else {
+            entity.summary(unit)?.let {
+              Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -124,6 +131,31 @@ fun EntitySheet(
           onCommit = onColorTemperatureChange,
         )
       }
+      if (entity.has(TraitKind.NUMBER)) {
+        val meta = entity.traitMeta?.get(TraitKind.NUMBER.value)
+        val min = meta?.min ?: 0.0
+        val max = (meta?.max ?: 100.0).takeIf { it > min } ?: (min + 100.0)
+        val step = meta?.step?.takeIf { it > 0 && it < max - min }
+        val numberUnit = meta?.unit
+        LevelSlider(
+          label = stringResource(R.string.value),
+          reported = entity.numberValue()?.toFloat(),
+          range = min.toFloat()..max.toFloat(),
+          // Tick marks only help when there are few of them; finer steps snap on release.
+          steps =
+            step?.let { ((max - min) / it).roundToInt() - 1 }?.takeIf { it <= MAX_TICKS } ?: 0,
+          format = { formatNumber(it.toDouble(), numberUnit) },
+          enabled = enabled,
+          writing = writing,
+          writesSettled = writesSettled,
+          onCommit = { value ->
+            // Snap to the step the entity declares, so the server takes it as is.
+            val snapped =
+              step?.let { min + ((value - min) / it).roundToInt() * it } ?: value.toDouble()
+            onNumberChange(snapped.coerceIn(min, max))
+          },
+        )
+      }
       if (entity.hasOwnOverride) {
         OutlinedButton(onClick = onResumeAuto, modifier = Modifier.align(Alignment.End)) {
           Text(stringResource(R.string.resume_auto))
@@ -143,6 +175,7 @@ private fun LevelSlider(
   label: String,
   reported: Float?,
   range: ClosedFloatingPointRange<Float>,
+  steps: Int = 0,
   format: @Composable (Float) -> String,
   enabled: Boolean,
   writing: Boolean,
@@ -176,6 +209,7 @@ private fun LevelSlider(
         drag?.let(onCommit)
       },
       valueRange = range,
+      steps = steps,
       enabled = enabled && value != null,
       modifier =
         Modifier.semantics {
@@ -185,3 +219,5 @@ private fun LevelSlider(
     )
   }
 }
+
+private const val MAX_TICKS = 10

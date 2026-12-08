@@ -9,29 +9,23 @@
   <string name="back">Back</string>
 
   <!-- Sign in -->
-  <string name="sign_in_title">Connect to your home</string>
-  <string name="sign_in_body">Enter the address of your domusd server.</string>
+  <string name="sign_in_tagline">Local-first home automation</string>
   <string name="server_url">Server address</string>
   <string name="server_url_placeholder">http://domusd.local:8080</string>
-  <string name="action_continue">Continue</string>
   <string name="sign_in_with_sso">Sign in with SSO</string>
-  <string name="use_api_key">Use an API key instead</string>
-  <string name="api_key">API key</string>
-  <string name="api_key_supporting">Create one under Settings › API keys in the web console.</string>
-  <string name="action_sign_in">Sign in</string>
-  <string name="change_server">Change server</string>
   <string name="sso_waiting">Finish signing in with your browser.</string>
-  <string name="key_rejected">That key wasn\'t accepted. Check it and try again.</string>
-  <string name="sso_no_login_url">This server didn\'t say where to sign in.</string>
   <string name="sso_no_browser">Install a web browser to sign in with SSO.</string>
   <string name="sso_failed">Sign-in failed: %1$s</string>
   <string name="sso_interrupted">Sign-in was interrupted. Try again.</string>
+  <string name="sso_not_configured">This server doesn\'t have single sign-on set up. Add an OIDC provider to domusd to sign in from the app.</string>
+  <string name="local_network_title">Allow access to your network</string>
   <string name="local_network_denied">To reach a server on your network, allow Nearby devices for domusd (in Settings if no prompt appears), then try again.</string>
 
   <!-- Errors -->
   <string name="error_network">Couldn\'t reach the server</string>
   <string name="error_unexpected_response">The server sent a response this app doesn\'t understand</string>
   <string name="error_unknown">Something went wrong</string>
+  <string name="error_title">Couldn\'t load</string>
 
   <!-- Home -->
   <string name="home_empty">No devices yet</string>
@@ -44,6 +38,9 @@
   <string name="resume_auto">Resume auto</string>
   <string name="power_of">%1$s power</string>
   <string name="change_failed">Couldn\'t change %1$s: %2$s</string>
+  <string name="device_no_response">%1$s didn\'t respond: %2$s</string>
+  <string name="not_responding">Not responding</string>
+  <string name="value">Value</string>
   <string name="summary_unavailable">Unavailable</string>
   <string name="summary_on">On</string>
   <string name="summary_off">Off</string>
@@ -61,7 +58,6 @@
 
   <!-- Steward -->
   <string name="steward_sessions_empty">No conversations yet</string>
-  <string name="steward_sessions_empty_body">Ask the steward to change a device, explain an automation, or edit your config.</string>
   <string name="new_conversation">New conversation</string>
   <string name="steward_disabled">The steward isn\'t configured on this server.</string>
   <string name="steward_disabled_body">Set an agent model on the server to chat with the steward.</string>
@@ -69,10 +65,15 @@
   <string name="send">Send</string>
   <string name="stop">Stop</string>
   <string name="steward_thinking">Thinking…</string>
-  <string name="steward_working">Working…</string>
-  <string name="steward_reasoning">Reasoning</string>
+  <string name="steward_thought">Thought</string>
+  <string name="steward_greeting">Ask the steward</string>
+  <string name="steward_greeting_body">Change a device, find out why something happened, or edit your home\'s config.</string>
+  <string name="steward_starting">Starting the conversation…</string>
+  <string name="conversations">Conversations</string>
+  <string name="delete">Delete</string>
+  <string name="delete_failed">Couldn\'t delete the conversation: %1$s</string>
+  <string name="just_now">Just now</string>
   <string name="steward_run_failed">The steward stopped: %1$s</string>
-  <string name="select_conversation">Select a conversation</string>
   <string name="tool_running">Running %1$s</string>
   <string name="tool_ok">Ran %1$s</string>
   <string name="tool_error">%1$s failed</string>
@@ -90,4 +91,11 @@
   <string name="sign_out">Sign out</string>
   <string name="sign_out_confirm">Sign out of %1$s?</string>
   <string name="cancel">Cancel</string>
+
+  <string-array name="steward_starters">
+    <item>What\'s on right now?</item>
+    <item>Why is a light on?</item>
+    <item>Turn off everything in the bedroom</item>
+    <item>What runs tonight?</item>
+  </string-array>
 </resources>

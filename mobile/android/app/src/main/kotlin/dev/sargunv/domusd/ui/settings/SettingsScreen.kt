@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -34,7 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sargunv.domusd.R
 
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel) {
+fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   var confirmSignOut by rememberSaveable { mutableStateOf(false) }
   val homeName = state.health?.homeName ?: state.serverUrl
@@ -44,6 +45,11 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     topBar = {
       TopAppBar(
         title = { Text(stringResource(R.string.nav_settings)) },
+        navigationIcon = {
+          IconButton(onClick = onBack) {
+            Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
+          }
+        },
         colors =
           TopAppBarDefaults.topAppBarColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -71,7 +77,13 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
         val user = state.user
         val count = if (user != null) 3 else 1
         if (user != null) {
-          InfoRow(0, count, R.drawable.ic_key, user.displayName, user.email ?: user.username)
+          InfoRow(
+            0,
+            count,
+            R.drawable.ic_account_circle,
+            user.displayName,
+            user.email ?: user.username,
+          )
           InfoRow(
             1,
             count,

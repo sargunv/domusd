@@ -45,7 +45,6 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
-  implementation(libs.androidx.compose.material3.adaptive.navigation3)
   debugImplementation(libs.androidx.compose.ui.tooling)
 
   implementation(libs.androidx.lifecycle.runtime.compose)
@@ -55,6 +54,7 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.browser)
+  implementation(libs.markdown.renderer.m3)
 
   implementation(libs.ktor.client.okhttp)
   implementation(libs.ktor.client.content.negotiation)

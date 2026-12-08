@@ -4,24 +4,20 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,7 +47,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sargunv.domusd.R
@@ -58,15 +54,31 @@ import dev.sargunv.domusd.api.models.EntityView
 import dev.sargunv.domusd.api.models.TraitKind
 import dev.sargunv.domusd.data.has
 import dev.sargunv.domusd.data.isUnavailable
+import dev.sargunv.domusd.data.notResponding
 import dev.sargunv.domusd.data.power
 import dev.sargunv.domusd.ui.asString
+import dev.sargunv.domusd.ui.designsystem.EmptyState
+import dev.sargunv.domusd.ui.designsystem.ErrorState
+import dev.sargunv.domusd.ui.designsystem.LoadingState
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlinx.coroutines.delay
 
 @Composable
-fun HomeScreen(viewModel: HomeViewModel) {
+fun HomeScreen(viewModel: HomeViewModel, onOpenSettings: () -> Unit) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
   var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+  // Ticks so a command that never lands turns into "Not responding" without a reload.
+  val now by
+    produceState(Clock.System.now()) {
+      while (true) {
+        delay(5.seconds)
+        value = Clock.System.now()
+      }
+    }
 
   val message = state.message?.asString()
   LaunchedEffect(message) {
@@ -82,6 +94,11 @@ fun HomeScreen(viewModel: HomeViewModel) {
     topBar = {
       LargeTopAppBar(
         title = { Text(state.homeName ?: stringResource(R.string.nav_home)) },
+        actions = {
+          IconButton(onClick = onOpenSettings) {
+            Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.nav_settings))
+          }
+        },
         scrollBehavior = scrollBehavior,
         colors =
           TopAppBarDefaults.topAppBarColors(
@@ -93,18 +110,12 @@ fun HomeScreen(viewModel: HomeViewModel) {
     snackbarHost = { SnackbarHost(snackbarHostState) },
   ) { padding ->
     when {
-      state.loading ->
-        Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
-          CircularProgressIndicator()
-        }
+      state.loading -> LoadingState(Modifier.padding(padding))
       state.error != null ->
-        EmptyState(
-          icon = R.drawable.ic_cloud_off,
-          title = state.error?.asString().orEmpty(),
+        ErrorState(
+          message = state.error?.asString().orEmpty(),
+          onRetry = viewModel::refresh,
           modifier = Modifier.padding(padding),
-          action = {
-            Button(onClick = viewModel::refresh) { Text(stringResource(R.string.retry)) }
-          },
         )
       else ->
         PullToRefreshBox(
@@ -116,13 +127,14 @@ fun HomeScreen(viewModel: HomeViewModel) {
             EmptyState(
               icon = R.drawable.ic_lightbulb,
               title = stringResource(R.string.home_empty),
-              body = stringResource(R.string.home_empty_body),
+              description = stringResource(R.string.home_empty_body),
               modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
             )
           } else {
             val layoutDirection = LocalLayoutDirection.current
             RoomList(
               state = state,
+              now = now,
               onPowerChange = viewModel::setPower,
               onOpen = { selectedId = it.id },
               // The list scrolls behind the system bars, ending clear of them.
@@ -145,12 +157,14 @@ fun HomeScreen(viewModel: HomeViewModel) {
       entity = selected,
       unit = state.temperatureUnit,
       pendingPower = state.pendingPower[selected.id],
+      notResponding = selected.notResponding(now),
       writing = selected.id in state.writing,
       writesSettled = state.writesSettled,
       onDismiss = { selectedId = null },
       onPowerChange = { viewModel.setPower(selected, it) },
       onBrightnessChange = { viewModel.setBrightness(selected, it) },
       onColorTemperatureChange = { viewModel.setColorTemperature(selected, it) },
+      onNumberChange = { viewModel.setNumber(selected, it) },
       onResumeAuto = { viewModel.resumeAuto(selected) },
     )
   }
@@ -159,6 +173,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
 @Composable
 private fun RoomList(
   state: HomeUiState,
+  now: Instant,
   onPowerChange: (EntityView, Boolean) -> Unit,
   onOpen: (EntityView) -> Unit,
   contentPadding: PaddingValues,
@@ -209,6 +224,7 @@ private fun RoomList(
         EntityRow(
           entity = entity,
           summary = entity.summary(state.temperatureUnit),
+          notResponding = entity.notResponding(now),
           isOn = state.pendingPower[entity.id] ?: entity.power().isOn,
           index = index,
           count = room.entities.size,
@@ -228,6 +244,7 @@ private fun RoomList(
 private fun EntityRow(
   entity: EntityView,
   summary: String?,
+  notResponding: Boolean,
   isOn: Boolean,
   index: Int,
   count: Int,
@@ -240,8 +257,13 @@ private fun EntityRow(
     onClick = onClick,
     shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
     modifier = modifier,
-    supportingContent = summary?.let { { Text(it) } },
-    leadingContent = { EntityIcon(entity, active = switchable && isOn) },
+    supportingContent =
+      if (notResponding) {
+        { NotResponding() }
+      } else {
+        summary?.let { { Text(it) } }
+      },
+    leadingContent = { EntityIcon(entity, active = switchable && isOn && !notResponding) },
     trailingContent =
       if (switchable) {
         {
@@ -292,39 +314,19 @@ private fun EntityView.iconRes(): Int =
     else -> R.drawable.ic_sensors
   }
 
+/** In place of an entity's state when it hasn't confirmed a change. */
 @Composable
-internal fun EmptyState(
-  @DrawableRes icon: Int,
-  title: String,
-  modifier: Modifier = Modifier,
-  body: String? = null,
-  action: (@Composable () -> Unit)? = null,
-) {
-  Column(
-    modifier = modifier.fillMaxSize().padding(32.dp),
-    verticalArrangement = Arrangement.Center,
-    horizontalAlignment = Alignment.CenterHorizontally,
+internal fun NotResponding() {
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     Icon(
-      painterResource(icon),
+      painterResource(R.drawable.ic_warning),
       contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.size(48.dp),
+      tint = MaterialTheme.colorScheme.error,
+      modifier = Modifier.size(16.dp),
     )
-    Spacer(Modifier.height(16.dp))
-    Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-    if (body != null) {
-      Spacer(Modifier.height(8.dp))
-      Text(
-        body,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-      )
-    }
-    if (action != null) {
-      Spacer(Modifier.height(24.dp))
-      action()
-    }
+    Text(stringResource(R.string.not_responding), color = MaterialTheme.colorScheme.error)
   }
 }

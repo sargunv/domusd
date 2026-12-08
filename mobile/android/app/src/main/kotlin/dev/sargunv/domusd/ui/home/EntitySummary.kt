@@ -12,6 +12,7 @@ import dev.sargunv.domusd.data.brightness
 import dev.sargunv.domusd.data.has
 import dev.sargunv.domusd.data.isUnavailable
 import dev.sargunv.domusd.data.number
+import dev.sargunv.domusd.data.numberValue
 import dev.sargunv.domusd.data.observed
 import dev.sargunv.domusd.data.power
 import dev.sargunv.domusd.data.text
@@ -62,7 +63,9 @@ private fun EntityView.summary(unit: TemperatureUnit, res: Resources): String? {
     observed(TraitKind.ENERGY_METER)?.value.number("power_w")?.let {
       add(res.getString(R.string.watts, format(it, 0)))
     }
-    observed(TraitKind.NUMBER)?.value.number("value")?.let { add(format(it, 2)) }
+    if (has(TraitKind.NUMBER)) {
+      numberValue()?.let { add(formatNumber(it, traitMeta?.get(TraitKind.NUMBER.value)?.unit)) }
+    }
     observed(TraitKind.SELECT)?.value.text("value")?.let(::add)
   }
   return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
@@ -73,6 +76,10 @@ private val CELSIUS_UNITS = setOf("°C", "C", "℃", "celsius")
 private fun Resources.temperature(celsius: Double, unit: TemperatureUnit): String =
   if (unit == TemperatureUnit.F) getString(R.string.fahrenheit, format(celsius * 9 / 5 + 32, 1))
   else getString(R.string.celsius, format(celsius, 1))
+
+/** A number with its unit, e.g. "5 h" or "7.5 h". */
+internal fun formatNumber(value: Double, unit: String?): String =
+  listOfNotNull(format(value, 2), unit?.trim()?.takeIf { it.isNotEmpty() }).joinToString(" ")
 
 private fun format(value: Double, maxDigits: Int): String =
   NumberFormat.getNumberInstance().apply { maximumFractionDigits = maxDigits }.format(value)

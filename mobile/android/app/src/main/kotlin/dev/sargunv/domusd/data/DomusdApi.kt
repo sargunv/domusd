@@ -116,6 +116,10 @@ class DomusdApi(
     sessions.getAgentSession(id, config)
   }
 
+  suspend fun deleteAgentSession(id: String) {
+    call { sessions.deleteAgentSession(id, config) }
+  }
+
   suspend fun sendAgentMessage(sessionId: String, content: String): AgentRunAcceptedResponse =
     call {
       messages.sendAgentMessage(SendAgentMessageRequest(content = content), sessionId, config)

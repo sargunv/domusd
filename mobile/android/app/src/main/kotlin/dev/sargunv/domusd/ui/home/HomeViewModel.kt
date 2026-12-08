@@ -143,6 +143,15 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
     )
   }
 
+  /** Sets a number entity, e.g. a virtual setpoint; [value] is already on the entity's step. */
+  fun setNumber(entity: EntityView, value: Double) {
+    override(
+      entity,
+      mapOf("kind" to JsonPrimitive("number"), "value" to JsonPrimitive(value)),
+      reason = "Set from the Android app",
+    )
+  }
+
   fun resumeAuto(entity: EntityView) {
     enqueue(entity, "resume") { api.resumeAuto(entity.id) }
   }
@@ -153,7 +162,21 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
       if (entity.isVirtual == true && entity.automationWants.isEmpty()) 5L
       else DomusdApi.OVERRIDE_TTL_SECONDS
     enqueue(entity, desired.getValue("kind").toString()) {
-      api.override(entity.id, desired, reason, ttl)
+      val response = api.override(entity.id, desired, reason, ttl)
+      val failure = response.commandFailures.firstOrNull { it.entityId == entity.id }
+      if (failure != null) {
+        // The device didn't get it. Drop the override rather than leave the control showing a
+        // state the device isn't in; the user can try again once it's back.
+        state.update {
+          it.copy(
+            pendingPower = it.pendingPower - entity.id,
+            message = UiText.Res(R.string.device_no_response, listOf(entity.name, failure.error)),
+          )
+        }
+        try {
+          api.resumeAuto(entity.id)
+        } catch (_: ApiException) {}
+      }
     }
   }
 

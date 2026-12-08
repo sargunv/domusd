@@ -2,12 +2,10 @@ package dev.sargunv.domusd.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,7 +30,8 @@ import dev.sargunv.domusd.DomusdApplication
 import dev.sargunv.domusd.R
 import dev.sargunv.domusd.data.AuthState
 import dev.sargunv.domusd.data.LocalNetwork
-import dev.sargunv.domusd.ui.home.EmptyState
+import dev.sargunv.domusd.ui.designsystem.EmptyState
+import dev.sargunv.domusd.ui.designsystem.LoadingState
 import dev.sargunv.domusd.ui.signin.SignInScreen
 import dev.sargunv.domusd.ui.signin.SignInViewModel
 
@@ -115,7 +114,8 @@ private fun LocalNetworkGate(
     true ->
       EmptyState(
         icon = R.drawable.ic_cloud_off,
-        title = stringResource(R.string.local_network_denied),
+        title = stringResource(R.string.local_network_title),
+        description = stringResource(R.string.local_network_denied),
         modifier = Modifier.safeDrawingPadding(),
         action = {
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -126,9 +126,6 @@ private fun LocalNetworkGate(
           }
         },
       )
-    null ->
-      Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator()
-      }
+    null -> LoadingState()
   }
 }

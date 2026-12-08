@@ -1,7 +1,6 @@
 package dev.sargunv.domusd.ui.signin
 
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -31,29 +30,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class SignInUiState(
-  val step: Step = Step.Server,
-  /** The server being signed in to, once [Step.Credentials] is reached. */
-  val serverUrl: String = "",
-  val oidcEnabled: Boolean = false,
-  /** The server's absolute `login_url` on its public origin, when SSO is configured. */
-  val loginUrl: String? = null,
+  /** Checking the server or trading the SSO code for a token. */
   val busy: Boolean = false,
+  /** The login page is open in the browser; sign-in finishes when it calls back. */
   val awaitingBrowser: Boolean = false,
   val error: UiText? = null,
   /** A login page to open in a Custom Tab; cleared by [SignInViewModel.onBrowserOpened]. */
   val browserUrl: String? = null,
   /** The server is on the local network, which Android won't let us reach without permission. */
   val requestLocalNetwork: Boolean = false,
-) {
-  enum class Step {
-    Server,
-    Credentials,
-  }
-}
+)
 
 /**
- * Scoped to the sign-in screen, so nothing typed here outlives it. The step and server survive
- * process death (e.g. while the SSO browser is open); the API key never leaves memory.
+ * Signs in with the server's SSO. Scoped to the sign-in screen, so nothing typed here outlives it;
+ * the address and the PKCE verifier survive process death while the browser is open.
  */
 @OptIn(SavedStateHandleSaveableApi::class)
 class SignInViewModel(
@@ -63,19 +53,9 @@ class SignInViewModel(
   private val savedState: SavedStateHandle,
 ) : ViewModel() {
   val serverUrlField by savedState.saveable(saver = TextFieldState.Saver) { TextFieldState() }
-  val apiKeyField = TextFieldState()
 
   private val _uiState =
-    MutableStateFlow(
-      savedState.get<String>(KEY_SERVER)?.let { server ->
-        SignInUiState(
-          step = SignInUiState.Step.Credentials,
-          serverUrl = server,
-          oidcEnabled = savedState[KEY_OIDC] ?: false,
-          loginUrl = savedState[KEY_LOGIN_URL],
-        )
-      } ?: SignInUiState(),
-    )
+    MutableStateFlow(SignInUiState(awaitingBrowser = savedState.contains(KEY_SSO_VERIFIER)))
   val uiState: StateFlow<SignInUiState> = _uiState.asStateFlow()
 
   init {
@@ -92,29 +72,35 @@ class SignInViewModel(
     }
   }
 
-  /** Checks the address and learns how this server signs people in. */
-  fun connect() {
+  /**
+   * Checks the server, then opens its SSO login page. A server running without any auth signs in
+   * straight away; one with auth but no SSO can't be used from the app.
+   */
+  fun signIn() {
     val url = normalizeServerUrl(serverUrlField.text.toString())
-    if (url.isEmpty()) return
+    val state = _uiState.value
+    // A second tap would replace the verifier the open login page was started with.
+    if (url.isEmpty() || state.busy || state.awaitingBrowser) return
     submit {
       if (localNetwork.isBlocked(url)) {
         _uiState.update { it.copy(requestLocalNetwork = true) }
         return@submit
       }
       val status = auth.authStatus(url)
-      if (!status.oidcEnabled && trySignInWithoutKey(url)) return@submit
-      savedState[KEY_SERVER] = url
-      savedState[KEY_OIDC] = status.oidcEnabled
-      savedState[KEY_LOGIN_URL] = status.loginUrl
-      _uiState.update {
-        it.copy(
-          step = SignInUiState.Step.Credentials,
-          serverUrl = url,
-          oidcEnabled = status.oidcEnabled,
-          loginUrl = status.loginUrl,
-        )
+      val loginUrl = status.loginUrl
+      when {
+        status.oidcEnabled && loginUrl != null -> openLogin(url, loginUrl)
+        auth.trySignInWithoutAuth(url) -> Unit
+        else -> _uiState.update { it.copy(error = UiText.Res(R.string.sso_not_configured)) }
       }
     }
+  }
+
+  /** Stops waiting for the browser; a callback that still arrives is ignored. */
+  fun cancelSso() {
+    savedState.remove<String>(KEY_SSO_SERVER)
+    savedState.remove<String>(KEY_SSO_VERIFIER)
+    _uiState.update { it.copy(awaitingBrowser = false, browserUrl = null) }
   }
 
   /** The prompt is showing; cleared so a recomposition (e.g. rotation) doesn't show it again. */
@@ -122,7 +108,7 @@ class SignInViewModel(
     _uiState.update { it.copy(requestLocalNetwork = false) }
   }
 
-  /** The answer to the local network permission prompt; connects again once it's granted. */
+  /** The answer to the local network permission prompt; signs in again once it's granted. */
   fun onLocalNetworkResult(granted: Boolean) {
     _uiState.update {
       it.copy(
@@ -130,44 +116,7 @@ class SignInViewModel(
         error = if (granted) null else UiText.Res(R.string.local_network_denied),
       )
     }
-    if (granted) connect()
-  }
-
-  /** Back to the address; forgets the key and any SSO sign-in in progress. */
-  fun changeServer() {
-    listOf(KEY_SERVER, KEY_OIDC, KEY_LOGIN_URL, KEY_SSO_SERVER, KEY_SSO_VERIFIER).forEach {
-      savedState.remove<Any>(it)
-    }
-    apiKeyField.clearText()
-    _uiState.value = SignInUiState()
-  }
-
-  fun signInWithApiKey() {
-    val key = apiKeyField.text.toString().trim()
-    if (key.isEmpty()) return
-    submit { auth.signIn(_uiState.value.serverUrl, key) }
-  }
-
-  /** Starts SSO; the PKCE verifier survives process death while the browser is open. */
-  fun signInWithSso() {
-    // A second tap would replace the verifier the open login page was started with.
-    if (_uiState.value.busy || _uiState.value.browserUrl != null) return
-    val serverUrl = _uiState.value.serverUrl
-    val loginUrl = _uiState.value.loginUrl
-    if (loginUrl == null) {
-      _uiState.update { it.copy(error = UiText.Res(R.string.sso_no_login_url)) }
-      return
-    }
-    val pkce = Pkce.generate()
-    savedState[KEY_SSO_SERVER] = serverUrl
-    savedState[KEY_SSO_VERIFIER] = pkce.verifier
-    _uiState.update {
-      it.copy(
-        browserUrl = MobileSso.loginUrl(loginUrl, pkce),
-        awaitingBrowser = true,
-        error = null,
-      )
-    }
+    if (granted) signIn()
   }
 
   fun onBrowserOpened() {
@@ -175,25 +124,24 @@ class SignInViewModel(
   }
 
   fun onNoBrowser() {
-    savedState.remove<String>(KEY_SSO_SERVER)
-    savedState.remove<String>(KEY_SSO_VERIFIER)
-    _uiState.update {
-      it.copy(
-        browserUrl = null,
-        awaitingBrowser = false,
-        error = UiText.Res(R.string.sso_no_browser),
-      )
-    }
+    cancelSso()
+    _uiState.update { it.copy(error = UiText.Res(R.string.sso_no_browser)) }
   }
 
-  /** Back from the browser without a callback: stop waiting (a late callback still completes). */
-  fun onResume() {
-    if (_uiState.value.browserUrl == null) _uiState.update { it.copy(awaitingBrowser = false) }
+  private fun openLogin(serverUrl: String, loginUrl: String) {
+    val pkce = Pkce.generate()
+    savedState[KEY_SSO_SERVER] = serverUrl
+    savedState[KEY_SSO_VERIFIER] = pkce.verifier
+    _uiState.update {
+      it.copy(browserUrl = MobileSso.loginUrl(loginUrl, pkce), awaitingBrowser = true)
+    }
   }
 
   private fun completeSso(callback: SsoCallback) {
     val serverUrl = savedState.get<String>(KEY_SSO_SERVER)
     val verifier = savedState.get<String>(KEY_SSO_VERIFIER)
+    // Not waiting (cancelled, or a stale link): nothing to finish.
+    if (serverUrl == null || verifier == null) return
     savedState.remove<String>(KEY_SSO_SERVER)
     savedState.remove<String>(KEY_SSO_VERIFIER)
     _uiState.update { it.copy(awaitingBrowser = false) }
@@ -202,7 +150,7 @@ class SignInViewModel(
         _uiState.update {
           it.copy(error = UiText.Res(R.string.sso_failed, listOf(callback.error)))
         }
-      callback.code == null || serverUrl == null || verifier == null ->
+      callback.code == null ->
         _uiState.update { it.copy(error = UiText.Res(R.string.sso_interrupted)) }
       else ->
         submit {
@@ -210,15 +158,6 @@ class SignInViewModel(
         }
     }
   }
-
-  /** Servers with no auth configured answer `/auth/me` without a token. */
-  private suspend fun trySignInWithoutKey(url: String): Boolean =
-    try {
-      auth.signIn(url, token = null)
-      true
-    } catch (e: ApiException) {
-      if (e.status == 401 || e.status == 403) false else throw e
-    }
 
   /** Runs one request at a time, showing progress and its error. */
   private fun submit(block: suspend () -> Unit) {
@@ -228,8 +167,7 @@ class SignInViewModel(
       try {
         block()
       } catch (e: ApiException) {
-        val error = if (e.isUnauthorized) UiText.Res(R.string.key_rejected) else e.toUiText()
-        _uiState.update { it.copy(error = error) }
+        _uiState.update { it.copy(error = e.toUiText()) }
       } finally {
         _uiState.update { it.copy(busy = false) }
       }
@@ -237,9 +175,6 @@ class SignInViewModel(
   }
 
   companion object {
-    private const val KEY_SERVER = "server"
-    private const val KEY_OIDC = "oidc"
-    private const val KEY_LOGIN_URL = "login_url"
     private const val KEY_SSO_SERVER = "sso_server"
     private const val KEY_SSO_VERIFIER = "sso_verifier"
 

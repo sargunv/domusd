@@ -6,6 +6,10 @@ import dev.sargunv.domusd.api.models.LeasePriority
 import dev.sargunv.domusd.api.models.ObservedTrait
 import dev.sargunv.domusd.api.models.TraitKind
 import dev.sargunv.domusd.api.models.ValueQuality
+import kotlin.math.abs
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -36,6 +40,31 @@ fun EntityView.inFlight(kind: TraitKind): Lease? {
   return if (seen != null && seen.lastChanged > lease.acquiredAt) null else lease
 }
 
+/** How long a device gets to confirm a command before it reads as not responding. */
+val RESPONSE_GRACE: Duration = 10.seconds
+
+/**
+ * Whether an override has been waiting longer than [RESPONSE_GRACE] for a device that still reports
+ * something else, e.g. because its driver is disconnected.
+ */
+fun EntityView.notResponding(now: Instant): Boolean =
+  activeLeases
+    .map { it.traitKind }
+    .distinct()
+    .any { kind ->
+      val lease = inFlight(kind) ?: return@any false
+      now - lease.acquiredAt > RESPONSE_GRACE && !lease.desired.matches(observed(kind)?.value)
+    }
+
+/** Whether the device reports every field the override asks for. */
+private fun Map<String, JsonElement>.matches(reported: Map<String, JsonElement>?): Boolean =
+  reported != null &&
+    all { (key, wanted) ->
+      key == "kind" ||
+        reported[key] == wanted ||
+        reported.number(key)?.let { have -> number(key)?.let { abs(have - it) < 0.01 } } == true
+    }
+
 /** Whether this app holds an override that "Resume auto" would release. */
 val EntityView.hasOwnOverride: Boolean
   get() = activeLeases.any { it.owner == DomusdApi.LEASE_OWNER }
@@ -61,6 +90,11 @@ fun EntityView.brightness(): Double? =
 fun EntityView.kelvin(): Double? =
   inFlight(TraitKind.COLOR_TEMP)?.desired.number("kelvin")
     ?: observed(TraitKind.COLOR_TEMP)?.value.number("kelvin")
+
+/** A number entity's value, counting a command still on its way. */
+fun EntityView.numberValue(): Double? =
+  inFlight(TraitKind.NUMBER)?.desired.number("value")
+    ?: observed(TraitKind.NUMBER)?.value.number("value")
 
 private val LeasePriority.rank: Int
   get() =
