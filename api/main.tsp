@@ -967,8 +967,7 @@ model IntegrationsStatusResponse {
 model AuthStatusResponse {
   /**
    * Whether OIDC sign-in is configured. Native apps offer "Sign in with SSO"
-   * (the mobile handoff on `/api/v1/auth/oidc/login`) when true, and API key
-   * entry otherwise.
+   * (the mobile handoff on `login_url`) when true, and API key entry otherwise.
    */
   oidc_enabled: boolean;
 
@@ -976,7 +975,15 @@ model AuthStatusResponse {
   authenticated: boolean;
 
   user?: AuthUser | null;
+
+  /**
+   * Absolute OIDC login URL on the configured public origin. Start login here,
+   * not on whatever host the client used to reach domusd, so the transaction
+   * cookie lands on the host the IdP calls back to. Native apps append
+   * `redirect_uri` and `code_challenge`.
+   */
   login_url?: string | null;
+
   logout_url?: string | null;
 }
 

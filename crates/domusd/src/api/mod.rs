@@ -206,7 +206,7 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         )
         .route(
             "/auth/logout",
-            get(auth::auth_logout).post(auth::auth_logout),
+            get(auth::auth_logout).post(auth::auth_logout_post),
         )
         .merge(protected_api);
 

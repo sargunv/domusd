@@ -266,7 +266,7 @@ pub async fn get_auth_status(
         "oidc_enabled": oidc_enabled,
         "authenticated": user.is_some(),
         "user": user,
-        "login_url": if oidc_enabled { Some("/api/v1/auth/oidc/login") } else { None },
+        "login_url": rt.oidc.as_ref().map(|o| o.login_url()),
         "logout_url": if oidc_enabled { Some("/api/v1/auth/logout") } else { None },
     }))
 }
@@ -418,23 +418,29 @@ pub async fn oidc_mobile_exchange(
         .take(MAX_DEVICE_NAME_CHARS)
         .collect();
     let created = rt.store.create_user_api_key(&name, &user).await?;
-    Ok(Json(MobileExchangeResponse {
-        token: created.token,
-        key: created.key,
-        user: AuthPrincipal {
-            username: user.username,
-            display_name: user.display_name,
-            email: user.email,
-            role: user.role,
-            auth_method: "api_key",
-        },
-    })
-    .into_response())
+    // The body is a long-lived credential.
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(MobileExchangeResponse {
+            token: created.token,
+            key: created.key,
+            user: AuthPrincipal {
+                username: user.username,
+                display_name: user.display_name,
+                email: user.email,
+                role: user.role,
+                auth_method: "api_key",
+            },
+        }),
+    )
+        .into_response())
 }
 
-/// Ends a browser session, or with `Authorization: Bearer` revokes that
-/// user-owned key (how native apps sign out) and answers 204.
-pub async fn auth_logout(
+/// `POST /auth/logout`: with `Authorization: Bearer` revokes that user-owned
+/// key (how native apps sign out) and answers 204; otherwise ends the browser
+/// session like `GET`. Revocation is POST-only so a prefetch or `HEAD` of the
+/// logout link can never revoke a key.
+pub async fn auth_logout_post(
     State(rt): State<KernelRuntime>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
@@ -450,6 +456,11 @@ pub async fn auth_logout(
             None => Err(ApiError::unauthorized("invalid or revoked API key")),
         };
     }
+    auth_logout(State(rt)).await
+}
+
+/// `GET /auth/logout`: ends the browser session.
+pub async fn auth_logout(State(rt): State<KernelRuntime>) -> ApiResult<Response> {
     let secure = rt.oidc.as_ref().is_none_or(|o| o.secure_cookies());
     let clear = crate::oidc::format_cookie(crate::oidc::SESSION_COOKIE, "", 0, secure);
     let mut resp = Redirect::temporary("/").into_response();

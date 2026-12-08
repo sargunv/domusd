@@ -44,10 +44,13 @@ fn generate_token() -> String {
 impl Store {
     pub async fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, key_prefix, role, created_by, user_id, created_at, expires_at, last_used_at
-             FROM api_keys
-             WHERE revoked_at IS NULL
-             ORDER BY created_at DESC",
+            // An owned key acts with its owner's current role, so report that.
+            "SELECT k.id, k.name, k.key_prefix, COALESCE(u.role, k.role) AS role, k.created_by,
+                    k.user_id, k.created_at, k.expires_at, k.last_used_at
+             FROM api_keys k
+             LEFT JOIN users u ON u.id = k.user_id
+             WHERE k.revoked_at IS NULL
+             ORDER BY k.created_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;

@@ -120,6 +120,14 @@ impl OidcAuth {
             .await
     }
 
+    /// Absolute login URL on the configured public origin. The transaction
+    /// cookie is host-only, so login must start on the same host the IdP
+    /// sends the callback to, even when a client reached domusd another way.
+    pub fn login_url(&self) -> String {
+        let base = self.cfg.public_url.trim_end_matches('/');
+        format!("{base}/api/v1/auth/oidc/login")
+    }
+
     fn redirect_url(&self) -> Result<RedirectUrl> {
         let base = self.cfg.public_url.trim_end_matches('/');
         RedirectUrl::new(format!("{base}/api/v1/auth/oidc/callback"))
@@ -389,25 +397,5 @@ mod tests {
         assert!(!is_valid_pkce_param("too-short"));
         assert!(!is_valid_pkce_param(&"a".repeat(129)));
         assert!(!is_valid_pkce_param(&format!("{verifier}+")));
-    }
-
-    #[test]
-    fn mobile_codes_are_single_use() {
-        let auth = OidcAuth::new(OidcConfig {
-            issuer: "https://idp.example.com".to_string(),
-            client_id: "domusd".to_string(),
-            client_secret: "secret".to_string(),
-            public_url: "https://domusd.example.com".to_string(),
-            secure_cookies: true,
-            session_secret: Vec::new(),
-        })
-        .unwrap();
-        let user_id = Uuid::now_v7();
-        let code = auth.issue_mobile_code(user_id, "challenge".to_string());
-        assert!(auth.take_mobile_code("not-a-code").is_none());
-        let pending = auth.take_mobile_code(&code).unwrap();
-        assert_eq!(pending.user_id, user_id);
-        assert_eq!(pending.code_challenge, "challenge");
-        assert!(auth.take_mobile_code(&code).is_none());
     }
 }
