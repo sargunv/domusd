@@ -792,6 +792,10 @@ model ApiKeyRecord {
   key_prefix: string;
   role: UserRole;
   created_by: string;
+
+  /** When set, the key acts as this user (their current identity and role) and stops working once they are disabled or deleted. */
+  user_id?: string | null;
+
   created_at: utcDateTime;
   expires_at?: utcDateTime | null;
   last_used_at?: utcDateTime | null;
@@ -961,11 +965,40 @@ model IntegrationsStatusResponse {
 }
 
 model AuthStatusResponse {
+  /**
+   * Whether OIDC sign-in is configured. Native apps offer "Sign in with SSO"
+   * (the mobile handoff on `/api/v1/auth/oidc/login`) when true, and API key
+   * entry otherwise.
+   */
   oidc_enabled: boolean;
+
+  /** Whether the request carries a browser OIDC session cookie. Bearer clients use `/api/v1/auth/me`. */
   authenticated: boolean;
+
   user?: AuthUser | null;
   login_url?: string | null;
   logout_url?: string | null;
+}
+
+model MobileOidcExchangeRequest {
+  /** The one-time `code` from the `domusd://auth/callback?code=…` redirect. */
+  code: string;
+
+  /** The PKCE verifier whose S256 challenge started the login. */
+  code_verifier: string;
+
+  /** Names the issued API key (trimmed to 64 characters; default "Mobile app"). */
+  device_name?: string | null;
+}
+
+model MobileOidcExchangeResponse {
+  /** Long-lived bearer token for `Authorization: Bearer`. Shown only once. */
+  token: string;
+
+  /** The issued key, owned by `user` (revoke with `POST /api/v1/auth/logout`). */
+  key: ApiKeyRecord;
+
+  user: AuthPrincipal;
 }
 
 model ApiError {
@@ -1160,6 +1193,84 @@ interface KernelApi {
   @route("/matter/commissioning-window")
   openMatterCommissioningWindow(): MatterBridgeStatus;
   @get @route("/auth/status") getAuthStatus(): AuthStatusResponse;
+
+  /**
+   * Starts OIDC sign-in in a browser. Without query parameters it ends in a
+   * session cookie for the web console. Native apps open it in a browser tab
+   * with `redirect_uri=domusd://auth/callback` and a PKCE S256
+   * `code_challenge`; after sign-in the server redirects to
+   * `domusd://auth/callback?code=<one-time code>` (valid for 2 minutes), which
+   * the app trades at `POST /api/v1/auth/oidc/mobile/exchange`.
+   */
+  @get @route("/auth/oidc/login") oidcLogin(
+    /** Must be exactly `domusd://auth/callback`. */
+    @query redirect_uri?: string,
+
+    /** base64url(SHA-256(code_verifier)), 43–128 characters. */
+    @query code_challenge?: string,
+
+    @query code_challenge_method?: "S256",
+  ):
+    | {
+        @statusCode statusCode: 307;
+        @header location: string;
+      }
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 404;
+        @body body: ApiError;
+      };
+
+  /**
+   * Trades a one-time mobile code and its PKCE verifier for a long-lived API
+   * key that acts as the signed-in user. Each code works once, even when the
+   * verifier is wrong.
+   */
+  @post @route("/auth/oidc/mobile/exchange") exchangeMobileOidc(
+    @body body: MobileOidcExchangeRequest,
+  ):
+    | MobileOidcExchangeResponse
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 401;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 403;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 404;
+        @body body: ApiError;
+      };
+
+  /**
+   * Signs out. With `Authorization: Bearer` and a user-owned key (as issued
+   * to native apps) it revokes that key and answers 204; otherwise it clears
+   * the browser session cookie and redirects to `/`.
+   */
+  @post @route("/auth/logout") logout():
+    | {
+        @statusCode statusCode: 204;
+      }
+    | {
+        @statusCode statusCode: 307;
+        @header location: string;
+      }
+    | {
+        @statusCode statusCode: 400;
+        @body body: ApiError;
+      }
+    | {
+        @statusCode statusCode: 401;
+        @body body: ApiError;
+      };
   @get @route("/auth/me") getAuthMe(): AuthPrincipal;
   @get @route("/users") listUsers(): UsersResponse;
   @post @route("/users") createUser(@body body: CreateUserRequest): {

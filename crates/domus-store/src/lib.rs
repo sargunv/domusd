@@ -350,6 +350,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn user_api_keys_follow_their_owner() {
+        let store = Store::open_in_memory().await.unwrap();
+        let user = store
+            .create_user("pat", None, "Pat", UserRole::Member, None)
+            .await
+            .unwrap();
+        let created = store.create_user_api_key("Phone", &user).await.unwrap();
+        assert_eq!(created.key.user_id, Some(user.id));
+        assert_eq!(created.key.role, UserRole::Member);
+        assert_eq!(created.key.expires_at, None);
+
+        let verified = store.verify_api_key(&created.token).await.unwrap().unwrap();
+        assert_eq!(verified.user_id, Some(user.id));
+        assert_eq!(store.get_user(user.id).await.unwrap().unwrap().id, user.id);
+
+        // Deleting the owner deletes their keys.
+        assert!(store.delete_user(user.id).await.unwrap());
+        assert!(store.get_user(user.id).await.unwrap().is_none());
+        assert!(
+            store
+                .verify_api_key(&created.token)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn secrets_store_crud_and_validation() {
         let store = Store::open_in_memory().await.unwrap();
         assert!(store.list_secrets().await.unwrap().is_empty());

@@ -15,6 +15,17 @@ impl Store {
         rows.iter().map(decode_user_row).collect()
     }
 
+    pub async fn get_user(&self, user_id: Uuid) -> Result<Option<UserRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, username, email, display_name, role, oidc_sub, disabled, created_at, last_seen_at
+             FROM users WHERE id = ?",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(decode_user_row).transpose()
+    }
+
     pub async fn create_user(
         &self,
         username: &str,

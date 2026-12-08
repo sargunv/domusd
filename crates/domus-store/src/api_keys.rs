@@ -6,7 +6,9 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{ApiKeyRecord, CreatedApiKey, Store, StoreError, UserRole, parse_dt, parse_uuid};
+use crate::{
+    ApiKeyRecord, CreatedApiKey, Store, StoreError, UserRecord, UserRole, parse_dt, parse_uuid,
+};
 
 pub const API_KEY_PREFIX: &str = "domus_";
 const DISPLAY_PREFIX_LEN: usize = 12;
@@ -42,7 +44,7 @@ fn generate_token() -> String {
 impl Store {
     pub async fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, key_prefix, role, created_by, created_at, expires_at, last_used_at
+            "SELECT id, name, key_prefix, role, created_by, user_id, created_at, expires_at, last_used_at
              FROM api_keys
              WHERE revoked_at IS NULL
              ORDER BY created_at DESC",
@@ -57,6 +59,28 @@ impl Store {
         name: &str,
         role: UserRole,
         created_by: &str,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<CreatedApiKey, StoreError> {
+        self.insert_api_key(name, role, created_by, None, expires_at)
+            .await
+    }
+
+    /// Mints a non-expiring key that acts as `user` (see [`ApiKeyRecord::user_id`]).
+    pub async fn create_user_api_key(
+        &self,
+        name: &str,
+        user: &UserRecord,
+    ) -> Result<CreatedApiKey, StoreError> {
+        self.insert_api_key(name, user.role, &user.username, Some(user.id), None)
+            .await
+    }
+
+    async fn insert_api_key(
+        &self,
+        name: &str,
+        role: UserRole,
+        created_by: &str,
+        user_id: Option<Uuid>,
         expires_at: Option<DateTime<Utc>>,
     ) -> Result<CreatedApiKey, StoreError> {
         let trimmed = name.trim();
@@ -82,8 +106,8 @@ impl Store {
 
         sqlx::query(
             "INSERT INTO api_keys
-             (id, name, key_prefix, key_hash, role, created_by, created_at, expires_at, last_used_at, revoked_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+             (id, name, key_prefix, key_hash, role, created_by, user_id, created_at, expires_at, last_used_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
         )
         .bind(id.to_string())
         .bind(trimmed)
@@ -91,6 +115,7 @@ impl Store {
         .bind(&key_hash)
         .bind(role.as_str())
         .bind(created_by)
+        .bind(user_id.map(|u| u.to_string()))
         .bind(&ts)
         .bind(expires_at.map(|d| d.to_rfc3339()))
         .execute(&self.pool)
@@ -103,6 +128,7 @@ impl Store {
                 key_prefix,
                 role,
                 created_by: created_by.to_string(),
+                user_id,
                 created_at: now,
                 expires_at,
                 last_used_at: None,
@@ -135,7 +161,7 @@ impl Store {
         }
         let candidate_hash = hash_token(raw_token);
         let row = sqlx::query(
-            "SELECT id, name, key_prefix, key_hash, role, created_by, created_at, expires_at, last_used_at
+            "SELECT id, name, key_prefix, key_hash, role, created_by, user_id, created_at, expires_at, last_used_at
              FROM api_keys
              WHERE key_hash = ? AND revoked_at IS NULL",
         )
@@ -180,12 +206,14 @@ fn decode_api_key_row(row: &sqlx::sqlite::SqliteRow) -> Result<ApiKeyRecord, Sto
     let created_s: String = row.get("created_at");
     let expires_s: Option<String> = row.get("expires_at");
     let last_used_s: Option<String> = row.get("last_used_at");
+    let user_id_s: Option<String> = row.get("user_id");
     Ok(ApiKeyRecord {
         id: parse_uuid(&id_s)?,
         name: row.get("name"),
         key_prefix: row.get("key_prefix"),
         role: UserRole::parse(&role_s)?,
         created_by: row.get("created_by"),
+        user_id: user_id_s.as_deref().map(parse_uuid).transpose()?,
         created_at: parse_dt(&created_s)?,
         expires_at: expires_s.as_deref().map(parse_dt).transpose()?,
         last_used_at: last_used_s.as_deref().map(parse_dt).transpose()?,

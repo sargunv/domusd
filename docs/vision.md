@@ -495,6 +495,11 @@ Following a proven self-hosted OIDC pattern (modeled on `horologia`):
   server endpoint is intentionally low-priority because the OpenAPI contract and
   the built-in agent harness's native tool schemas already cover those needs
   without duplicating surfaces.
+- **Native mobile sign-in:** apps open `/api/v1/auth/oidc/login` with
+  `redirect_uri=domusd://auth/callback` and a PKCE S256 challenge, receive a
+  one-time code on that redirect, and trade it (with the verifier) at
+  `POST /api/v1/auth/oidc/mobile/exchange` for a long-lived API key that acts as
+  the signed-in user. Servers without OIDC fall back to pasting an API key.
 
 #### Portable Observability
 

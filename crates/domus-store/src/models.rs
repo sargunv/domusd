@@ -117,6 +117,9 @@ pub struct ApiKeyRecord {
     pub key_prefix: String,
     pub role: UserRole,
     pub created_by: String,
+    /// When set, the key acts as this user (their current identity and role)
+    /// and stops working once they are disabled or deleted.
+    pub user_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub expires_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,

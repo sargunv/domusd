@@ -201,6 +201,10 @@ pub fn build_router(runtime: KernelRuntime, web_dir: Option<PathBuf>) -> Router 
         .route("/auth/oidc/login", get(auth::oidc_login))
         .route("/auth/oidc/callback", get(auth::oidc_callback))
         .route(
+            "/auth/oidc/mobile/exchange",
+            post(auth::oidc_mobile_exchange),
+        )
+        .route(
             "/auth/logout",
             get(auth::auth_logout).post(auth::auth_logout),
         )
@@ -243,6 +247,25 @@ mod tests {
     }
 
     async fn test_app_with_git_mode(git_mode: &str) -> (Router, KernelRuntime, Store, PathBuf) {
+        boot_test_app(git_mode, None).await
+    }
+
+    fn test_oidc() -> crate::oidc::OidcAuth {
+        crate::oidc::OidcAuth::new(crate::oidc::OidcConfig {
+            issuer: "https://idp.invalid".to_string(),
+            client_id: "domusd".to_string(),
+            client_secret: "secret".to_string(),
+            public_url: "https://domusd.invalid".to_string(),
+            secure_cookies: true,
+            session_secret: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    async fn boot_test_app(
+        git_mode: &str,
+        oidc: Option<crate::oidc::OidcAuth>,
+    ) -> (Router, KernelRuntime, Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("domusd-api-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -261,7 +284,7 @@ mod tests {
             HashSet::new(),
             Vec::new(),
             None,
-            None,
+            oidc,
             MatterBridgeConfig {
                 enabled: false,
                 ..MatterBridgeConfig::default()
@@ -396,6 +419,200 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn send_json(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        body: Option<serde_json::Value>,
+        token: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(t) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let body = match body {
+            Some(json) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    // RFC 7636 appendix B.
+    const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    const EXCHANGE: &str = "/api/v1/auth/oidc/mobile/exchange";
+
+    #[tokio::test]
+    async fn mobile_oidc_exchange_issues_a_one_time_user_key() {
+        let (app, rt, store, dir) = boot_test_app("readonly", Some(test_oidc())).await;
+        let oidc = rt.oidc.as_ref().unwrap();
+        let user = store
+            .create_user("pat", None, "Pat", UserRole::Member, Some("sub-pat"))
+            .await
+            .unwrap();
+
+        let code = oidc.issue_mobile_code(user.id, PKCE_CHALLENGE.to_string());
+        let body = serde_json::json!({
+            "code": code,
+            "code_verifier": PKCE_VERIFIER,
+            "device_name": "Test Phone",
+        });
+        let (st, json) = send_json(&app, Method::POST, EXCHANGE, Some(body.clone()), None).await;
+        assert_eq!(st, StatusCode::OK, "{json}");
+        let token = json["token"].as_str().unwrap().to_string();
+        assert!(token.starts_with(domus_store::API_KEY_PREFIX));
+        assert_eq!(json["key"]["name"], "Test Phone");
+        assert_eq!(json["key"]["user_id"], user.id.to_string());
+        assert_eq!(json["key"]["role"], "member");
+        assert_eq!(json["user"]["username"], "pat");
+
+        // Replaying the same code fails.
+        let (st, _) = send_json(&app, Method::POST, EXCHANGE, Some(body), None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // The key acts as the user on JSON routes and the SSE stream.
+        let (st, me) = send_json(&app, Method::GET, "/api/v1/auth/me", None, Some(&token)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(me["username"], "pat");
+        assert_eq!(me["role"], "member");
+        assert_eq!(me["auth_method"], "api_key");
+        let stream_uri = format!("/api/v1/agent/sessions/{}/stream", uuid::Uuid::now_v7());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&stream_uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
+        let frames = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let frames = String::from_utf8(frames.to_vec()).unwrap();
+        assert!(
+            frames.starts_with("event: snapshot\ndata: {\"type\":\"snapshot\""),
+            "{frames}"
+        );
+
+        // Signing out revokes it.
+        let other = store.create_user_api_key("Tablet", &user).await.unwrap();
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                "/api/v1/auth/logout",
+                Some(&other.token)
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/auth/me", Some(&other.token)).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // It follows the owner's role and stops working once they're disabled.
+        store
+            .update_user(user.id, None, None, Some(UserRole::Guest), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&app, Method::GET, &stream_uri, Some(&token)).await,
+            StatusCode::FORBIDDEN
+        );
+        store
+            .update_user(user.id, None, None, None, Some(true))
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&app, Method::GET, "/api/v1/auth/me", Some(&token)).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mobile_oidc_exchange_rejects_a_wrong_verifier_and_burns_the_code() {
+        let (app, rt, store, dir) = boot_test_app("readonly", Some(test_oidc())).await;
+        let oidc = rt.oidc.as_ref().unwrap();
+        let user = store
+            .create_user("pat", None, "Pat", UserRole::Member, None)
+            .await
+            .unwrap();
+        let code = oidc.issue_mobile_code(user.id, PKCE_CHALLENGE.to_string());
+
+        let wrong = serde_json::json!({ "code": code, "code_verifier": "x".repeat(43) });
+        let (status, _) = send_json(&app, Method::POST, EXCHANGE, Some(wrong), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let right = serde_json::json!({ "code": code, "code_verifier": PKCE_VERIFIER });
+        let (status, _) = send_json(&app, Method::POST, EXCHANGE, Some(right), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let malformed = serde_json::json!({ "code": "abc", "code_verifier": "short" });
+        let (status, _) = send_json(&app, Method::POST, EXCHANGE, Some(malformed), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(store.list_api_keys().await.unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mobile_oidc_login_accepts_only_the_app_redirect_uri() {
+        let (app, _rt, _store, dir) = boot_test_app("readonly", Some(test_oidc())).await;
+        let login = |query: String| format!("/api/v1/auth/oidc/login?{query}");
+        for query in [
+            format!("redirect_uri=https%3A%2F%2Fevil.invalid%2Fcb&code_challenge={PKCE_CHALLENGE}"),
+            format!(
+                "redirect_uri=domusd%3A%2F%2Fauth%2Fcallback%2Fx&code_challenge={PKCE_CHALLENGE}"
+            ),
+            format!(
+                "redirect_uri=domusd%3A%2F%2Fauth%2Fcallback%3Fx%3D1&code_challenge={PKCE_CHALLENGE}"
+            ),
+            "redirect_uri=domusd%3A%2F%2Fauth%2Fcallback".to_string(),
+            format!("code_challenge={PKCE_CHALLENGE}"),
+            "redirect_uri=domusd%3A%2F%2Fauth%2Fcallback&code_challenge=short".to_string(),
+            format!(
+                "redirect_uri=domusd%3A%2F%2Fauth%2Fcallback&code_challenge={PKCE_CHALLENGE}&code_challenge_method=plain"
+            ),
+        ] {
+            assert_eq!(
+                status(&app, Method::GET, &login(query.clone()), None).await,
+                StatusCode::BAD_REQUEST,
+                "{query}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mobile_oidc_exchange_needs_oidc() {
+        let (app, _store, dir) = test_app().await;
+        let body = serde_json::json!({ "code": "abc", "code_verifier": PKCE_VERIFIER });
+        let (status, _) = send_json(&app, Method::POST, EXCHANGE, Some(body), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
