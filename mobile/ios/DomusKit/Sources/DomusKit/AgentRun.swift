@@ -16,35 +16,44 @@ public struct AgentRun: Equatable, Sendable {
   /// (snapshot, completion, failure) are the caller's to handle.
   public mutating func apply(_ event: AgentStreamEvent) {
     switch event {
-    case .thinkingDelta(let text):
-      if case .reasoning(let existing) = parts.last {
-        parts[parts.count - 1] = .reasoning(existing + text)
+    case .thinkingDelta(let delta):
+      if case .reasoning(var part) = parts.last {
+        part.text += delta.text
+        parts[parts.count - 1] = .reasoning(part)
       } else {
-        parts.append(.reasoning(text))
+        parts.append(.reasoning(.init(_type: .reasoning, text: delta.text)))
       }
-    case .textDelta(let text):
-      if case .text(let existing) = parts.last {
-        parts[parts.count - 1] = .text(existing + text)
+    case .textDelta(let delta):
+      if case .text(var part) = parts.last {
+        part.text += delta.text
+        parts[parts.count - 1] = .text(part)
       } else {
-        parts.append(.text(text))
+        parts.append(.text(.init(_type: .text, text: delta.text)))
       }
-    case .toolCallStarted(let id, let tool):
-      let call = AgentMessagePart.ToolCall(id: id, tool: tool, status: .running)
-      if let index = toolCallIndex(id) {
+    case .toolCallStarted(let started):
+      let call = AgentToolCallPart(
+        _type: .toolCall, id: started.id, tool: started.tool,
+        arguments: .init(additionalProperties: started.arguments.additionalProperties),
+        status: .running)
+      if let index = toolCallIndex(started.id) {
         parts[index] = .toolCall(call)
       } else {
         parts.append(.toolCall(call))
       }
-    case .toolCallFinished(let id, let tool, let ok, let result):
-      if let index = toolCallIndex(id), case .toolCall(var call) = parts[index] {
-        call.status = ok ? .ok : .error
-        call.result = result
+    case .toolCallFinished(let finished):
+      let status: Components.Schemas.ActiveToolStatus = finished.ok ? .ok : .error
+      if let index = toolCallIndex(finished.id), case .toolCall(var call) = parts[index] {
+        call.status = status
+        call.result = finished.result
         parts[index] = .toolCall(call)
       } else {
         parts.append(
-          .toolCall(.init(id: id, tool: tool, status: ok ? .ok : .error, result: result)))
+          .toolCall(
+            .init(
+              _type: .toolCall, id: finished.id, tool: finished.tool, arguments: .init(),
+              status: status, result: finished.result)))
       }
-    case .snapshot, .runStarted, .runCompleted, .runFailed, .runCancelled, .unknown:
+    case .snapshot, .runStarted, .runCompleted, .runFailed, .runCancelled:
       break
     }
   }

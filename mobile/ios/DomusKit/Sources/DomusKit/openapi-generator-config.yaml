@@ -7,6 +7,8 @@ namingStrategy: idiomatic
 filter:
   operations:
     - KernelApi_getAuthStatus
+    - KernelApi_exchangeMobileOidc
+    - KernelApi_logout
     - KernelApi_getAuthMe
     - KernelApi_getHealth
     - KernelApi_listEntities
@@ -19,9 +21,7 @@ filter:
     - KernelApi_deleteAgentSession
     - KernelApi_sendAgentMessage
     - KernelApi_cancelAgentRun
-# TypeSpec emits discriminated unions with inline variants and an empty
-# discriminator mapping, which the generator turns into an enum that cannot
-# decode anything. Decode these by hand until the variants are named models.
-typeOverrides:
+    - KernelApi_streamAgentSession
+  # Not referenced by an operation: the stream's frames carry this as `data:`.
   schemas:
-    AgentMessagePart: DomusKit.AgentMessagePart
+    - AgentStreamEvent

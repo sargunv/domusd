@@ -52,7 +52,7 @@ final class AccountStore {
       let principal = try await client.me()
       phase = .signedIn(Session(client: client, principal: principal))
     } catch let error as KernelError where error.statusCode == 401 {
-      signOut()
+      forget()
     } catch {
       // Offline or unreachable: stay signed in and let each screen retry.
     }
@@ -68,7 +68,15 @@ final class AccountStore {
     phase = .signedIn(Session(client: client, principal: principal))
   }
 
-  func signOut() {
+  /// Revokes the key on the server, then forgets it. Revoking is best effort:
+  /// the app signs out locally even offline, or with an administrator's key
+  /// the server won't revoke this way.
+  func signOut() async {
+    try? await session?.client.logout()
+    forget()
+  }
+
+  private func forget() {
     if let serverURL = session?.client.serverURL ?? lastServerURL {
       keychain.delete(account: serverURL.absoluteString)
     }

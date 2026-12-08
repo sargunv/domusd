@@ -5,7 +5,8 @@ import SwiftUI
 /// A server the user has entered and how it lets them sign in.
 struct ServerChoice: Hashable {
   var url: URL
-  var oidcEnabled: Bool
+  /// Where SSO starts, when the server offers it.
+  var loginURL: URL?
 }
 
 /// Step one: which server.
@@ -70,7 +71,10 @@ struct SignInView: View {
       defer { isChecking = false }
       do {
         let status = try await KernelClient(serverURL: url, token: nil).authStatus()
-        server = ServerChoice(url: url, oidcEnabled: status.oidcEnabled)
+        server = ServerChoice(
+          url: url,
+          loginURL: status.oidcEnabled ? status.loginUrl.flatMap(URL.init(string:)) : nil
+        )
       } catch {
         self.error = String(
           localized:
@@ -93,9 +97,11 @@ struct SignInMethodView: View {
 
   var body: some View {
     Form {
-      if server.oidcEnabled {
+      if let loginURL = server.loginURL {
         Section {
-          Button(action: signInWithSSO) {
+          Button {
+            signInWithSSO(loginURL: loginURL)
+          } label: {
             Label("Sign In with SSO", systemImage: "person.badge.key")
               .frame(maxWidth: .infinity)
           }
@@ -142,15 +148,19 @@ struct SignInMethodView: View {
     signIn { token }
   }
 
-  private func signInWithSSO() {
+  private func signInWithSSO(loginURL: URL) {
     signIn {
-      let sso = MobileSSO(serverURL: server.url)
+      let sso = MobileSSO(loginURL: loginURL)
       let callback = try await webAuthenticationSession.authenticate(
-        using: sso.loginURL,
+        using: sso.authorizationURL,
         callback: .customScheme(MobileSSO.callbackScheme),
         additionalHeaderFields: [:]
       )
-      return try await sso.exchange(callbackURL: callback, deviceName: UIDevice.current.name).token
+      return try await sso.exchange(
+        callbackURL: callback,
+        client: KernelClient(serverURL: server.url, token: nil),
+        deviceName: UIDevice.current.name
+      ).token
     }
   }
 

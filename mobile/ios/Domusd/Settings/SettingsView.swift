@@ -38,7 +38,7 @@ struct SettingsView: View {
             isPresented: $isConfirmingSignOut,
             titleVisibility: .visible
           ) {
-            Button("Sign Out", role: .destructive) { account.signOut() }
+            Button("Sign Out", role: .destructive) { Task { await account.signOut() } }
           } message: {
             Text("You'll need to sign in again to control your home.")
           }

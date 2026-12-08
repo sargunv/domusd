@@ -106,7 +106,8 @@ private struct MessageView: View {
         .padding(.leading, 48)
     } else {
       ReplyView(
-        parts: message.parts.isEmpty ? [.text(message.content)] : message.parts,
+        parts: message.parts.isEmpty
+          ? [.text(.init(_type: .text, text: message.content))] : message.parts,
         isStreaming: false
       )
     }
@@ -122,9 +123,9 @@ private struct ReplyView: View {
     VStack(alignment: .leading, spacing: 10) {
       ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
         switch part {
-        case .reasoning(let text):
+        case .reasoning(let reasoning):
           DisclosureGroup {
-            Text(text)
+            Text(reasoning.text)
               .font(.subheadline)
               .foregroundStyle(.secondary)
               .textSelection(.enabled)
@@ -135,11 +136,9 @@ private struct ReplyView: View {
           }
         case .toolCall(let call):
           ToolCallView(call: call)
-        case .text(let text):
-          Text(markdown(text))
+        case .text(let part):
+          Text(markdown(part.text))
             .textSelection(.enabled)
-        case .unknown:
-          EmptyView()
         }
       }
       if isStreaming && parts.isEmpty {
@@ -158,7 +157,7 @@ private struct ReplyView: View {
 }
 
 private struct ToolCallView: View {
-  let call: AgentMessagePart.ToolCall
+  let call: AgentToolCallPart
 
   var body: some View {
     DisclosureGroup {

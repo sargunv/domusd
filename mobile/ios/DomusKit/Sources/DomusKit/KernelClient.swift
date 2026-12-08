@@ -1,5 +1,4 @@
 import Foundation
-import HTTPTypes
 import OpenAPIRuntime
 import OpenAPIURLSession
 
@@ -14,6 +13,10 @@ public typealias AgentSessionSummary = Components.Schemas.AgentSessionSummary
 public typealias AgentSession = Components.Schemas.AgentSessionDetail
 public typealias AgentMessage = Components.Schemas.AgentMessage
 public typealias ActiveAgentRun = Components.Schemas.ActiveAgentRun
+public typealias AgentMessagePart = Components.Schemas.AgentMessagePart
+public typealias AgentToolCallPart = Components.Schemas.AgentToolCallPart
+public typealias AgentStreamEvent = Components.Schemas.AgentStreamEvent
+public typealias MobileOidcExchange = Components.Schemas.MobileOidcExchangeResponse
 
 /// A request the kernel refused, with its reason.
 public struct KernelError: LocalizedError, Sendable {
@@ -31,17 +34,14 @@ public struct KernelClient: Sendable {
   public let serverURL: URL
   private let token: String?
   private let client: Client
-  private let transport: URLSessionTransport
 
   public init(serverURL: URL, token: String?) {
     self.serverURL = serverURL
     self.token = token
-    let transport = URLSessionTransport()
-    self.transport = transport
     self.client = Client(
       serverURL: serverURL,
       configuration: Configuration(dateTranscoder: .rfc3339),
-      transport: transport,
+      transport: URLSessionTransport(),
       middlewares: token.map { [BearerAuthMiddleware(token: $0)] } ?? []
     )
   }
@@ -51,6 +51,35 @@ public struct KernelClient: Sendable {
   public func authStatus() async throws -> AuthStatus {
     switch try await client.kernelApiGetAuthStatus() {
     case .ok(let response): try response.body.json
+    case .undocumented(let status, let payload): throw await KernelError(status, payload)
+    }
+  }
+
+  /// Trades a mobile SSO code and its PKCE verifier for a user-owned API key.
+  public func exchangeMobileOidc(
+    code: String, codeVerifier: String, deviceName: String?
+  ) async throws -> MobileOidcExchange {
+    let body = Components.Schemas.MobileOidcExchangeRequest(
+      code: code, codeVerifier: codeVerifier, deviceName: deviceName)
+    switch try await client.kernelApiExchangeMobileOidc(body: .json(body)) {
+    case .ok(let response): return try response.body.json
+    case .badRequest(let response): throw KernelError(400, try response.body.json)
+    case .unauthorized(let response): throw KernelError(401, try response.body.json)
+    case .forbidden(let response): throw KernelError(403, try response.body.json)
+    case .notFound(let response): throw KernelError(404, try response.body.json)
+    case .undocumented(let status, let payload): throw await KernelError(status, payload)
+    }
+  }
+
+  /// Revokes the signed-in user-owned API key.
+  public func logout() async throws {
+    switch try await client.kernelApiLogout() {
+    case .noContent: return
+    case .temporaryRedirect:
+      throw KernelError(
+        statusCode: 307, message: String(localized: "The server didn't recognize the key."))
+    case .badRequest(let response): throw KernelError(400, try response.body.json)
+    case .unauthorized(let response): throw KernelError(401, try response.body.json)
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
@@ -156,33 +185,13 @@ public struct KernelClient: Sendable {
   }
 
   /// Streams a session's run events from `GET /agent/sessions/{id}/stream`.
-  ///
-  /// The stream isn't in the OpenAPI document yet, so this sends the request
-  /// through the same transport and decodes it with the runtime's SSE support.
-  /// Once the spec declares the stream, swap this for the generated operation.
   public func agentEvents(sessionID: String) async throws -> some AsyncSequence<
     AgentStreamEvent, any Error
   > {
-    var request = HTTPRequest(
-      method: .get,
-      scheme: nil,
-      authority: nil,
-      path: "/api/v1/agent/sessions/\(sessionID.urlPathEncoded)/stream"
-    )
-    request.headerFields[.accept] = "text/event-stream"
-    if let token {
-      request.headerFields[.authorization] = "Bearer \(token)"
+    switch try await client.kernelApiStreamAgentSession(path: .init(id: sessionID)) {
+    case .ok(let response): return AgentStreamEvent.decode(try response.body.textEventStream)
+    case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
-    let (response, body) = try await transport.send(
-      request,
-      body: nil,
-      baseURL: serverURL,
-      operationID: "streamAgentSession"
-    )
-    guard response.status == .ok, let body else {
-      throw await KernelError(response.status.code, body)
-    }
-    return AgentStreamEvent.decode(body)
   }
 
   /// The request for `GET /api/v1/ws`, the kernel's change feed.
@@ -200,7 +209,31 @@ public struct KernelClient: Sendable {
   }
 }
 
+extension AgentStreamEvent {
+  /// Decodes a `text/event-stream` body into events, skipping keep-alives.
+  static func decode<Bytes: AsyncSequence & Sendable>(
+    _ bytes: Bytes
+  ) -> some AsyncSequence<AgentStreamEvent, any Error>
+  where Bytes.Element == ArraySlice<UInt8> {
+    bytes
+      .asDecodedServerSentEventsWithJSONData(of: AgentStreamEvent.self, decoder: .kernel)
+      .compactMap(\.data)
+  }
+
+  /// Whether the run is over and the kernel will close the stream.
+  public var isTerminal: Bool {
+    switch self {
+    case .runCompleted, .runFailed, .runCancelled: true
+    default: false
+    }
+  }
+}
+
 extension KernelError {
+  init(_ statusCode: Int, _ error: Components.Schemas.ApiError) {
+    self.init(statusCode: statusCode, message: error.error)
+  }
+
   init(_ statusCode: Int, _ payload: UndocumentedPayload) async {
     await self.init(statusCode, payload.body)
   }
@@ -215,11 +248,5 @@ extension KernelError {
       statusCode: statusCode,
       message: reason ?? String(localized: "The server responded with HTTP \(statusCode).")
     )
-  }
-}
-
-extension String {
-  var urlPathEncoded: String {
-    addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? self
   }
 }
