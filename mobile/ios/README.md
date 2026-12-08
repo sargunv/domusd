@@ -19,10 +19,8 @@ To work in Xcode, run `mise run api-gen` and `xcodegen generate` in
 generated from `project.yml` and are not checked in.
 
 To try it against the demo home, run the mock identity provider and the canned
-steward model from `mobile/dev/`, then domusd with them (see `AGENTS.md`). The
-mock provider serves plain HTTP, so also set `DOMUSD_SECURE_COOKIES=false`, or
-WebKit drops the sign-in cookie. Sign in to `http://localhost:8080` from the
-simulator.
+steward model from `mobile/dev/`, then domusd with them (see `AGENTS.md`), and
+sign in to `http://localhost:8080` from the simulator.
 
 ## Layout
 
