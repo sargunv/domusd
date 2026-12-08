@@ -12,8 +12,10 @@ struct RootView: View {
       case .signedOut:
         SignInView()
       case .signedIn(let session):
-        MainView(client: session.client)
-          .id(session.client.serverURL)
+        // Guests can't use the steward; until the server says who this is,
+        // offer it and let the steward's own errors explain.
+        MainView(client: session.client, showsSteward: session.principal?.role != .guest)
+          .id(session.id)
       }
     }
     .task { await account.restore() }
@@ -21,11 +23,13 @@ struct RootView: View {
 }
 
 struct MainView: View {
+  let showsSteward: Bool
   @State private var home: HomeModel
   @State private var steward: StewardModel
   @Environment(\.scenePhase) private var scenePhase
 
-  init(client: KernelClient) {
+  init(client: KernelClient, showsSteward: Bool) {
+    self.showsSteward = showsSteward
     _home = State(initialValue: HomeModel(client: client))
     _steward = State(initialValue: StewardModel(client: client))
   }
@@ -35,8 +39,10 @@ struct MainView: View {
       Tab("Home", systemImage: "house") {
         HomeView()
       }
-      Tab("Steward", systemImage: "sparkles") {
-        StewardView()
+      if showsSteward {
+        Tab("Steward", systemImage: "sparkles") {
+          StewardView()
+        }
       }
       Tab("Settings", systemImage: "gear") {
         SettingsView()
@@ -45,9 +51,10 @@ struct MainView: View {
     .tabViewStyle(.sidebarAdaptable)
     .environment(home)
     .environment(steward)
-    // Follow the kernel's change feed only while the app is in the foreground.
-    .task(id: scenePhase == .active) {
-      if scenePhase == .active {
+    // Follow the kernel's change feed until the app goes to the background.
+    // `.inactive` comes and goes with Control Center and the app switcher.
+    .task(id: scenePhase == .background) {
+      if scenePhase != .background {
         await home.followLiveUpdates()
       }
     }

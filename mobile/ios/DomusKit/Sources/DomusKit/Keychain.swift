@@ -9,15 +9,26 @@ public struct Keychain: Sendable {
     self.service = service
   }
 
-  public func read(account: String) -> String? {
+  /// A Keychain call that failed for a reason other than a missing item.
+  public struct Failure: LocalizedError {
+    public var status: OSStatus
+
+    public var errorDescription: String? {
+      SecCopyErrorMessageString(status, nil) as String?
+        ?? String(localized: "Keychain error \(status).")
+    }
+  }
+
+  /// The saved secret, or `nil` when there is none.
+  public func read(account: String) throws -> String? {
     var query = baseQuery(account: account)
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-      let data = result as? Data
-    else { return nil }
-    return String(data: data, encoding: .utf8)
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    try check(status)
+    return (result as? Data).flatMap { String(data: $0, encoding: .utf8) }
   }
 
   public func save(_ value: String, account: String) throws {
@@ -36,8 +47,11 @@ public struct Keychain: Sendable {
     }
   }
 
-  public func delete(account: String) {
-    SecItemDelete(baseQuery(account: account) as CFDictionary)
+  /// Deletes the secret. Succeeds when there was none.
+  public func delete(account: String) throws {
+    let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+    if status == errSecItemNotFound { return }
+    try check(status)
   }
 
   private func baseQuery(account: String) -> [String: Any] {
@@ -49,8 +63,6 @@ public struct Keychain: Sendable {
   }
 
   private func check(_ status: OSStatus) throws {
-    guard status == errSecSuccess else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-    }
+    guard status == errSecSuccess else { throw Failure(status: status) }
   }
 }

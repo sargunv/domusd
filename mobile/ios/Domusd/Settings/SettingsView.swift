@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
   @Environment(AccountStore.self) private var account
   @State private var isConfirmingSignOut = false
+  @State private var signOutError: String?
 
   var body: some View {
     NavigationStack {
@@ -38,19 +39,42 @@ struct SettingsView: View {
             isPresented: $isConfirmingSignOut,
             titleVisibility: .visible
           ) {
-            Button("Sign Out", role: .destructive) { Task { await account.signOut() } }
+            Button("Sign Out", role: .destructive, action: signOut)
           } message: {
             Text("You'll need to sign in again to control your home.")
           }
-        }
-
-        Section {
         } footer: {
           Text("domusd \(Bundle.main.shortVersion)")
             .frame(maxWidth: .infinity)
+            .padding(.top)
         }
       }
       .navigationTitle("Settings")
+      .alert(
+        "Couldn't Sign Out",
+        isPresented: Binding(
+          get: { signOutError != nil },
+          set: { if !$0 { signOutError = nil } }
+        )
+      ) {
+        Button("Try Again", action: signOut)
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text(signOutError ?? "")
+      }
+    }
+    // Signed back in while offline: ask again who this is.
+    .task { await account.loadPrincipal() }
+  }
+
+  private func signOut() {
+    do {
+      try account.signOut()
+    } catch {
+      signOutError = String(
+        localized:
+          "The saved key couldn't be removed from this device. \(error.localizedDescription)"
+      )
     }
   }
 

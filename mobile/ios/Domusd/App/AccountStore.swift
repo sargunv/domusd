@@ -15,6 +15,8 @@ final class AccountStore {
   }
 
   struct Session {
+    /// Tells this sign-in apart from a later one to the same server.
+    let id = UUID()
     let client: KernelClient
     /// Who the token signs in as, once the server has said.
     var principal: Principal?
@@ -28,6 +30,9 @@ final class AccountStore {
   @ObservationIgnored private let keychain = Keychain(service: "dev.sargunv.domusd")
   @ObservationIgnored private let defaults = UserDefaults.standard
   private static let serverURLKey = "serverURL"
+  /// Set while signed in, so a launch signs back in. Kept apart from
+  /// `serverURLKey`, which outlives signing out.
+  private static let signedInURLKey = "signedInServerURL"
 
   init() {
     lastServerURL = defaults.url(forKey: Self.serverURLKey)
@@ -40,46 +45,58 @@ final class AccountStore {
   /// Signs back in with the saved token, if there is one.
   func restore() async {
     guard case .restoring = phase else { return }
-    guard let serverURL = lastServerURL,
-      let token = keychain.read(account: serverURL.absoluteString)
+    guard let serverURL = defaults.url(forKey: Self.signedInURLKey),
+      let token = try? keychain.read(account: serverURL.absoluteString)
     else {
       phase = .signedOut
       return
     }
-    let client = KernelClient(serverURL: serverURL, token: token)
-    phase = .signedIn(Session(client: client))
+    phase = .signedIn(Session(client: KernelClient(serverURL: serverURL, token: token)))
+    await loadPrincipal()
+  }
+
+  /// Asks the server who the token signs in as, if it hasn't said yet, and
+  /// signs out if it no longer accepts the token. Offline, it stays signed
+  /// in and a later call retries.
+  func loadPrincipal() async {
+    guard let session, session.principal == nil else { return }
     do {
-      let principal = try await client.me()
-      phase = .signedIn(Session(client: client, principal: principal))
+      let principal = try await session.client.me()
+      guard self.session?.id == session.id else { return }
+      var updated = session
+      updated.principal = principal
+      phase = .signedIn(updated)
     } catch let error as KernelError where error.statusCode == 401 {
-      forget()
-    } catch {
-      // Offline or unreachable: stay signed in and let each screen retry.
-    }
+      guard self.session?.id == session.id else { return }
+      defaults.removeObject(forKey: Self.signedInURLKey)
+      try? keychain.delete(account: session.client.serverURL.absoluteString)
+      phase = .signedOut
+    } catch {}
   }
 
   /// Checks the token against the server, then keeps it.
   func signIn(serverURL: URL, token: String) async throws {
     let client = KernelClient(serverURL: serverURL, token: token)
     let principal = try await client.me()
+    // The user may have backed out while the server answered.
+    try Task.checkCancellation()
     try keychain.save(token, account: serverURL.absoluteString)
     defaults.set(serverURL, forKey: Self.serverURLKey)
+    defaults.set(serverURL, forKey: Self.signedInURLKey)
     lastServerURL = serverURL
     phase = .signedIn(Session(client: client, principal: principal))
   }
 
-  /// Revokes the key on the server, then forgets it. Revoking is best effort:
-  /// the app signs out locally even offline, or with an administrator's key
-  /// the server won't revoke this way.
-  func signOut() async {
-    try? await session?.client.logout()
-    forget()
-  }
-
-  private func forget() {
-    if let serverURL = session?.client.serverURL ?? lastServerURL {
-      keychain.delete(account: serverURL.absoluteString)
-    }
+  /// Forgets the token, then revokes it on the server in the background.
+  /// Revoking is best effort: the app signs out even offline, or with an
+  /// administrator's key the server won't revoke this way. Throws, and stays
+  /// signed in, if the token couldn't be removed from the Keychain.
+  func signOut() throws {
+    guard let session else { return }
+    let client = session.client
+    try keychain.delete(account: client.serverURL.absoluteString)
+    defaults.removeObject(forKey: Self.signedInURLKey)
     phase = .signedOut
+    Task { try? await client.logout() }
   }
 }
