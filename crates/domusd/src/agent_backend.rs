@@ -567,7 +567,7 @@ impl KernelBackend for KernelRuntime {
             if autonomy != AgentAutonomy::Direct {
                 anyhow::bail!("acquire_lease is disabled in propose autonomy mode");
             }
-            let (events, cmds, trace_id) = self
+            let outcome = self
                 .acquire_lease_api(
                     &entity_id,
                     "agent:steward".to_string(),
@@ -577,9 +577,17 @@ impl KernelBackend for KernelRuntime {
                     ttl_seconds,
                 )
                 .await?;
-            Ok(format!(
-                "acquired agent lease on {entity_id} (events={events}, commands={cmds}, trace_id={trace_id})"
-            ))
+            let mut summary = format!(
+                "acquired agent lease on {entity_id} (events={}, commands={}, trace_id={})",
+                outcome.events_recorded, outcome.commands_emitted, outcome.trace_id
+            );
+            for failure in &outcome.command_failures {
+                summary.push_str(&format!(
+                    "\nthe {} driver couldn't deliver the command to {}: {}",
+                    failure.driver, failure.entity_id, failure.error
+                ));
+            }
+            Ok(summary)
         })
     }
 

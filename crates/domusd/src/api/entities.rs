@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::auth::AuthPrincipal;
 use super::error::{ApiError, ApiResult};
-use crate::runtime::{ActionInvokeResult, KernelRuntime};
+use crate::runtime::{ActionInvokeResult, CommandFailure, KernelRuntime, MutationOutcome};
 
 const MAX_LSP_WS_BYTES: usize = 768 * 1024;
 
@@ -51,6 +51,18 @@ pub struct MutationResponse {
     events_recorded: usize,
     commands_emitted: usize,
     trace_id: String,
+    command_failures: Vec<CommandFailure>,
+}
+
+impl From<MutationOutcome> for MutationResponse {
+    fn from(outcome: MutationOutcome) -> Self {
+        Self {
+            events_recorded: outcome.events_recorded,
+            commands_emitted: outcome.commands_emitted,
+            trace_id: outcome.trace_id.to_string(),
+            command_failures: outcome.command_failures,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -141,7 +153,7 @@ pub async fn acquire_lease(
     Path(id): Path<String>,
     Json(req): Json<AcquireLeaseRequest>,
 ) -> ApiResult<Json<MutationResponse>> {
-    let (events_recorded, commands_emitted, trace_id) = rt
+    let outcome = rt
         .acquire_lease_api(
             &id,
             req.owner,
@@ -152,26 +164,18 @@ pub async fn acquire_lease(
         )
         .await
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
-    Ok(Json(MutationResponse {
-        events_recorded,
-        commands_emitted,
-        trace_id: trace_id.to_string(),
-    }))
+    Ok(Json(outcome.into()))
 }
 
 pub async fn release_lease(
     State(rt): State<KernelRuntime>,
     Path((id, owner)): Path<(String, String)>,
 ) -> ApiResult<Json<MutationResponse>> {
-    let (events_recorded, commands_emitted, trace_id) = rt
+    let outcome = rt
         .release_lease_api(&id, &owner)
         .await
         .map_err(|err| ApiError::internal(err.to_string()))?;
-    Ok(Json(MutationResponse {
-        events_recorded,
-        commands_emitted,
-        trace_id: trace_id.to_string(),
-    }))
+    Ok(Json(outcome.into()))
 }
 
 #[derive(Deserialize, Default)]
@@ -184,15 +188,11 @@ pub async fn activate_scene(
     State(rt): State<KernelRuntime>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<MutationResponse>> {
-    let (events_recorded, commands_emitted, trace_id) = rt
+    let outcome = rt
         .activate_scene_api(&id)
         .await
         .map_err(|err| ApiError::not_found(err.to_string()))?;
-    Ok(Json(MutationResponse {
-        events_recorded,
-        commands_emitted,
-        trace_id: trace_id.to_string(),
-    }))
+    Ok(Json(outcome.into()))
 }
 
 pub async fn invoke_action(

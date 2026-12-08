@@ -93,6 +93,9 @@ pub enum EventPayload {
         entity_id: String,
         driver: String,
         desired: TraitValue,
+        /// Why the driver couldn't deliver the command, e.g. its device is offline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     AutomationToggled {
         name: String,
@@ -184,6 +187,10 @@ impl<'de> Deserialize<'de> for EventPayload {
                 entity_id: req_str("entity_id")?,
                 driver: req_str("driver")?,
                 desired: serde_json::from_value(field("desired")?).map_err(D::Error::custom)?,
+                error: obj
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string),
             }),
             "automation_toggled" => Ok(Self::AutomationToggled {
                 name: req_str("name")?,

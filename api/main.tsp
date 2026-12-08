@@ -209,10 +209,24 @@ model AcquireLeaseRequest {
   ttl_seconds?: int64 | null;
 }
 
+model CommandFailure {
+  entity_id: string;
+  driver: string;
+
+  /** Why the driver couldn't deliver the command, e.g. its device is offline. */
+  error: string;
+}
+
 model MutationResponse {
   events_recorded: int32;
   commands_emitted: int32;
   trace_id: string;
+
+  /**
+   * Commands a driver couldn't deliver. The lease still stands, so the entity
+   * changes once the device is back; clients say so rather than wait for it.
+   */
+  command_failures: CommandFailure[];
 }
 
 model InvokeActionRequest {
@@ -978,8 +992,8 @@ model IntegrationsStatusResponse {
 
 model AuthStatusResponse {
   /**
-   * Whether OIDC sign-in is configured. Native apps offer "Sign in with SSO"
-   * (the mobile handoff on `login_url`) when true, and API key entry otherwise.
+   * Whether OIDC sign-in is configured. The native apps sign in only through
+   * SSO (the mobile handoff on `login_url`), so they need this to be true.
    */
   oidc_enabled: boolean;
 

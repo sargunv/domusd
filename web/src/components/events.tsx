@@ -79,13 +79,15 @@ function describeEvent(
         tone: "off",
         category: "override",
       };
-    case "command_emitted":
+    case "command_emitted": {
+      const error = str(payload, "error");
       return {
-        title: "Command sent",
-        detail: `${desired} via ${str(payload, "driver") ?? "driver"}`,
-        tone: "ok",
+        title: error ? "Command failed" : "Command sent",
+        detail: `${desired} via ${str(payload, "driver") ?? "driver"}${error ? `: ${error}` : ""}`,
+        tone: error ? "fault" : "ok",
         category: "command",
       };
+    }
     case "automation_toggled":
       return {
         title: bool(payload, "enabled")

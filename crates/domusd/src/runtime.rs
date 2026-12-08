@@ -39,6 +39,42 @@ use crate::config_git::{
 };
 use crate::oidc::OidcAuth;
 
+/// What a lease, lease release, or scene activation did.
+pub struct MutationOutcome {
+    pub events_recorded: usize,
+    pub commands_emitted: usize,
+    pub trace_id: Uuid,
+    /// Commands a driver couldn't deliver, so clients can say so instead of
+    /// waiting for a change that won't come.
+    pub command_failures: Vec<CommandFailure>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CommandFailure {
+    pub entity_id: String,
+    pub driver: String,
+    pub error: String,
+}
+
+fn command_failures(events: &[KernelEvent]) -> Vec<CommandFailure> {
+    events
+        .iter()
+        .filter_map(|ev| match &ev.payload {
+            EventPayload::CommandEmitted {
+                entity_id,
+                driver,
+                error: Some(error),
+                ..
+            } => Some(CommandFailure {
+                entity_id: entity_id.clone(),
+                driver: driver.clone(),
+                error: error.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolve `[spotify]` against the state dir; the API key only ever comes from the environment.
 fn spotify_settings(cfg: &SpotifyConfig, state_dir: &Path) -> SpotifySettings {
     let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
@@ -1631,7 +1667,7 @@ impl KernelRuntime {
         desired: TraitValue,
         reason: String,
         ttl_seconds: Option<i64>,
-    ) -> Result<(usize, usize, Uuid)> {
+    ) -> Result<MutationOutcome> {
         let ttl = match ttl_seconds {
             None => None,
             Some(secs) if secs <= 0 => {
@@ -1685,6 +1721,7 @@ impl KernelRuntime {
                 .await,
         );
         let events_count = all_events.len();
+        let command_failures = command_failures(&all_events);
         let mut observed_entities = Vec::new();
         for ev in all_events {
             if let EventPayload::TraitObserved {
@@ -1710,14 +1747,15 @@ impl KernelRuntime {
             attributes: json!({ "owner": owner, "reason": reason }),
         })
         .await;
-        Ok((events_count, cmds_count, trace_id))
+        Ok(MutationOutcome {
+            events_recorded: events_count,
+            commands_emitted: cmds_count,
+            trace_id,
+            command_failures,
+        })
     }
 
-    pub async fn release_lease_api(
-        &self,
-        entity_id: &str,
-        owner: &str,
-    ) -> Result<(usize, usize, Uuid)> {
+    pub async fn release_lease_api(&self, entity_id: &str, owner: &str) -> Result<MutationOutcome> {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
         let _persist_guard = self.lease_persist_lock.lock().await;
@@ -1734,6 +1772,7 @@ impl KernelRuntime {
                 .await,
         );
         let events_count = all_events.len();
+        let command_failures = command_failures(&all_events);
         let mut observed_entities = Vec::new();
         for ev in all_events {
             if let EventPayload::TraitObserved {
@@ -1747,10 +1786,15 @@ impl KernelRuntime {
         for eid in observed_entities {
             self.react_to_entity_change(&eid, now, trace_id).await;
         }
-        Ok((events_count, cmds_count, trace_id))
+        Ok(MutationOutcome {
+            events_recorded: events_count,
+            commands_emitted: cmds_count,
+            trace_id,
+            command_failures,
+        })
     }
 
-    pub async fn activate_scene_api(&self, scene_id: &str) -> Result<(usize, usize, Uuid)> {
+    pub async fn activate_scene_api(&self, scene_id: &str) -> Result<MutationOutcome> {
         let now = Utc::now();
         let trace_id = Uuid::now_v7();
         let mut total_cmds = 0;
@@ -1793,6 +1837,7 @@ impl KernelRuntime {
                 .await,
         );
         let total_events = collected.len();
+        let command_failures = command_failures(&collected);
         let mut observed_entities = Vec::new();
         for ev in collected {
             if let EventPayload::TraitObserved {
@@ -1806,7 +1851,12 @@ impl KernelRuntime {
         for eid in observed_entities {
             self.react_to_entity_change(&eid, now, trace_id).await;
         }
-        Ok((total_events, total_cmds, trace_id))
+        Ok(MutationOutcome {
+            events_recorded: total_events,
+            commands_emitted: total_cmds,
+            trace_id,
+            command_failures,
+        })
     }
 
     pub async fn evaluate_dashboards(&self) -> Vec<DashboardPage> {
@@ -2003,6 +2053,7 @@ impl KernelRuntime {
                         entity_id: eid,
                         driver: drv,
                         desired: val,
+                        error: None,
                     },
                 });
                 continue;
@@ -2021,13 +2072,18 @@ impl KernelRuntime {
                     })
                     .and_then(|b| b.resolve_device(&val))
             };
-            if let Some(dev) = ext_device {
-                if let Err(err) = self.dispatcher.dispatch(&drv, &dev, &val).await {
-                    warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
+            let error = if let Some(dev) = ext_device {
+                match self.dispatcher.dispatch(&drv, &dev, &val).await {
+                    Ok(()) => None,
+                    Err(err) => {
+                        warn!(entity_id = %eid, driver = %drv, error = %err, "native driver command failed");
+                        Some(err.to_string())
+                    }
                 }
             } else {
                 warn!(entity_id = %eid, driver = %drv, kind = ?val.kind(), "no external device binding for command");
-            }
+                Some(format!("no {drv} device is bound for this command"))
+            };
             out.push(KernelEvent {
                 id: Uuid::now_v7(),
                 trace_id,
@@ -2036,6 +2092,7 @@ impl KernelRuntime {
                     entity_id: eid,
                     driver: drv,
                     desired: val,
+                    error,
                 },
             });
         }
@@ -2069,5 +2126,35 @@ impl KernelRuntime {
         if let Err(err) = self.store.record_span(&span).await {
             warn!(error = %err, "failed to persist trace span");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(entity_id: &str, error: Option<&str>) -> KernelEvent {
+        KernelEvent {
+            id: Uuid::now_v7(),
+            trace_id: Uuid::now_v7(),
+            timestamp: Utc::now(),
+            payload: EventPayload::CommandEmitted {
+                entity_id: entity_id.to_string(),
+                driver: "tuya".to_string(),
+                desired: TraitValue::Switchable { on: true },
+                error: error.map(ToString::to_string),
+            },
+        }
+    }
+
+    #[test]
+    fn command_failures_lists_only_undelivered_commands() {
+        let failures = command_failures(&[
+            command("kitchen.kettle", None),
+            command("bathroom.towel_warmer", Some("device offline")),
+        ]);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].entity_id, "bathroom.towel_warmer");
+        assert_eq!(failures[0].error, "device offline");
     }
 }
