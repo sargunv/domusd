@@ -33,16 +33,24 @@ public struct KernelError: LocalizedError, Sendable {
 public struct KernelClient: Sendable {
   public let serverURL: URL
   private let token: String?
+  let onUnauthorized: (@Sendable () -> Void)?
   private let client: Client
 
-  public init(serverURL: URL, token: String?) {
+  /// `onUnauthorized` runs whenever the server answers a request made with
+  /// `token` with 401, such as after the key is revoked.
+  public init(
+    serverURL: URL, token: String?, onUnauthorized: (@Sendable () -> Void)? = nil
+  ) {
     self.serverURL = serverURL
     self.token = token
+    self.onUnauthorized = onUnauthorized
     self.client = Client(
       serverURL: serverURL,
       configuration: Configuration(dateTranscoder: .rfc3339),
       transport: URLSessionTransport(),
-      middlewares: token.map { [BearerAuthMiddleware(token: $0)] } ?? []
+      middlewares: token.map {
+        [BearerAuthMiddleware(token: $0, onUnauthorized: onUnauthorized)]
+      } ?? []
     )
   }
 

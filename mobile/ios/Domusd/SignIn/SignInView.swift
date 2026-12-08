@@ -149,7 +149,7 @@ struct SignInMethodView: View {
   private func signInWithAPIKey() {
     let token = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !token.isEmpty else { return }
-    signIn { token }
+    signIn { try await account.signIn(serverURL: server.url, token: token) }
   }
 
   private func signInWithSSO(loginURL: URL) {
@@ -160,21 +160,22 @@ struct SignInMethodView: View {
         callback: .customScheme(MobileSSO.callbackScheme),
         additionalHeaderFields: [:]
       )
-      return try await sso.exchange(
+      let exchange = try await sso.exchange(
         callbackURL: callback,
         client: KernelClient(serverURL: server.url, token: nil),
         deviceName: UIDevice.current.name
-      ).token
+      )
+      try account.signIn(serverURL: server.url, exchange: exchange)
     }
   }
 
-  private func signIn(token: @escaping () async throws -> String) {
+  private func signIn(_ signIn: @escaping () async throws -> Void) {
     guard !isSigningIn else { return }
     error = nil
     signInTask = Task {
       defer { signInTask = nil }
       do {
-        try await account.signIn(serverURL: server.url, token: token())
+        try await signIn()
       } catch ASWebAuthenticationSessionError.canceledLogin {
         // The user closed the sign-in sheet.
       } catch is CancellationError {

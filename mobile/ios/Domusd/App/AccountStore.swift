@@ -16,7 +16,7 @@ final class AccountStore {
 
   struct Session {
     /// Tells this sign-in apart from a later one to the same server.
-    let id = UUID()
+    let id: UUID
     let client: KernelClient
     /// Who the token signs in as, once the server has said.
     var principal: Principal?
@@ -51,40 +51,65 @@ final class AccountStore {
       phase = .signedOut
       return
     }
-    phase = .signedIn(Session(client: KernelClient(serverURL: serverURL, token: token)))
+    let id = UUID()
+    phase = .signedIn(Session(id: id, client: client(serverURL, token, sessionID: id)))
     await loadPrincipal()
   }
 
-  /// Asks the server who the token signs in as, if it hasn't said yet, and
-  /// signs out if it no longer accepts the token. Offline, it stays signed
-  /// in and a later call retries.
+  /// Asks the server who the token signs in as, if it hasn't said yet.
+  /// Offline, it stays signed in and a later call retries.
   func loadPrincipal() async {
-    guard let session, session.principal == nil else { return }
-    do {
-      let principal = try await session.client.me()
-      guard self.session?.id == session.id else { return }
-      var updated = session
-      updated.principal = principal
-      phase = .signedIn(updated)
-    } catch let error as KernelError where error.statusCode == 401 {
-      guard self.session?.id == session.id else { return }
-      defaults.removeObject(forKey: Self.signedInURLKey)
-      try? keychain.delete(account: session.client.serverURL.absoluteString)
-      phase = .signedOut
-    } catch {}
+    guard let session, session.principal == nil,
+      let principal = try? await session.client.me(),
+      self.session?.id == session.id
+    else { return }
+    var updated = session
+    updated.principal = principal
+    phase = .signedIn(updated)
   }
 
   /// Checks the token against the server, then keeps it.
   func signIn(serverURL: URL, token: String) async throws {
-    let client = KernelClient(serverURL: serverURL, token: token)
+    let id = UUID()
+    let client = client(serverURL, token, sessionID: id)
     let principal = try await client.me()
+    try keep(Session(id: id, client: client, principal: principal), token: token)
+  }
+
+  /// Keeps the token and principal from a mobile SSO exchange, which the
+  /// server has just issued, so there's nothing to check.
+  func signIn(serverURL: URL, exchange: MobileOidcExchange) throws {
+    let id = UUID()
+    let client = client(serverURL, exchange.token, sessionID: id)
+    try keep(Session(id: id, client: client, principal: exchange.user), token: exchange.token)
+  }
+
+  private func keep(_ session: Session, token: String) throws {
     // The user may have backed out while the server answered.
     try Task.checkCancellation()
+    let serverURL = session.client.serverURL
     try keychain.save(token, account: serverURL.absoluteString)
     defaults.set(serverURL, forKey: Self.serverURLKey)
     defaults.set(serverURL, forKey: Self.signedInURLKey)
     lastServerURL = serverURL
-    phase = .signedIn(Session(client: client, principal: principal))
+    phase = .signedIn(session)
+  }
+
+  /// A client for session `sessionID` that signs it out once the server
+  /// stops accepting its token.
+  private func client(_ serverURL: URL, _ token: String, sessionID: UUID) -> KernelClient {
+    KernelClient(serverURL: serverURL, token: token) { [weak self] in
+      Task { @MainActor in self?.forget(sessionID: sessionID) }
+    }
+  }
+
+  /// Signs out locally, without revoking the token, if `sessionID` is still
+  /// the current session; a late 401 mustn't sign out a newer one.
+  private func forget(sessionID: UUID) {
+    guard let session, session.id == sessionID else { return }
+    defaults.removeObject(forKey: Self.signedInURLKey)
+    try? keychain.delete(account: session.client.serverURL.absoluteString)
+    phase = .signedOut
   }
 
   /// Forgets the token, then revokes it on the server in the background.

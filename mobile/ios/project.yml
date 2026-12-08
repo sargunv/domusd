@@ -10,7 +10,6 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
-    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 
 packages:
   DomusKit:
