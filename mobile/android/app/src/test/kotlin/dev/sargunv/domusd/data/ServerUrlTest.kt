@@ -29,6 +29,8 @@ class ServerUrlTest {
         "[::1]:8080",
         "[fe80::1]",
         "[fd12:3456::1]:8080",
+        "domusd.local.:8080",
+        "[0:0:0:0:0:0:0:1]",
       )) {
       assertEquals(host, "http://", normalizeServerUrl(host).substringBefore("//") + "//")
     }
@@ -44,6 +46,7 @@ class ServerUrlTest {
         "134744072",
         "0x08080808",
         "[2001:db8::1]",
+        "admin:secret@home.example.com",
       )) {
       assertEquals(host, "https://", normalizeServerUrl(host).substringBefore("//") + "//")
     }

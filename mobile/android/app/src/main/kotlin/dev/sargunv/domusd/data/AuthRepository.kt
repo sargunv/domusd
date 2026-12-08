@@ -8,6 +8,8 @@ import dev.sargunv.domusd.api.models.AuthStatusResponse
 import dev.sargunv.domusd.api.models.MobileOidcExchangeRequest
 import dev.sargunv.domusd.data.auth.Pkce
 import io.ktor.client.HttpClient
+import io.ktor.http.Url
+import java.net.InetAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -122,12 +124,13 @@ fun normalizeServerUrl(input: String): String {
   return "$scheme://$trimmed"
 }
 
-/** The host part of a scheme-less address like `host:port/path` or `[v6]:port`. */
-private fun hostOf(address: String): String {
-  val authority = address.substringBefore('/')
-  return if (authority.startsWith("[")) authority.substringBefore(']').removePrefix("[")
-  else authority.substringBefore(':')
+/** The host of a scheme-less address, parsed the way the client will connect to it. */
+private fun hostOf(address: String): String = runCatching {
+  Url("http://$address").host
 }
+  .getOrDefault("")
+  .trim('[', ']')
+  .trimEnd('.')
 
 private fun isLanOnlyHost(rawHost: String): Boolean {
   val host = rawHost.lowercase()
@@ -136,9 +139,10 @@ private fun isLanOnlyHost(rawHost: String): Boolean {
   // `134744072` or `0x08080808` still get https.
   if (Regex("^[a-z][a-z0-9-]*$").matches(host)) return true
   if (host.contains(':')) {
-    return host == "::1" ||
-      host.startsWith("fe80:") ||
-      Regex("^f[cd][0-9a-f]{2}:").containsMatchIn(host)
+    // An IPv6 literal, which parses without a DNS lookup.
+    val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+    val first = address.address[0].toInt() and 0xff
+    return address.isLoopbackAddress || address.isLinkLocalAddress || first and 0xfe == 0xfc
   }
   val octets =
     Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
