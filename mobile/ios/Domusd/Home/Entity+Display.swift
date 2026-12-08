@@ -28,7 +28,11 @@ extension Entity {
       return observed.value.additionalProperties
         .filter { $0.key != "kind" }
         .sorted { $0.key < $1.key }
-        .map { Reading(trait: trait, field: $0.key, value: $0.value, quality: observed.quality) }
+        .map {
+          Reading(
+            trait: trait, field: $0.key, value: $0.value, quality: observed.quality,
+            unit: trait == .number ? numberSettings.unit : nil)
+        }
     }
   }
 }
@@ -38,11 +42,14 @@ struct Reading: Identifiable {
   var field: String
   var value: OpenAPIValueContainer
   var quality: Components.Schemas.ValueQuality
+  /// The unit an entity declares for its value, as for a `number`.
+  var unit: String?
 
   var id: String { "\(trait.rawValue).\(field)" }
 
   var label: String {
-    Self.labels[field] ?? field.replacing("_", with: " ").localizedCapitalized
+    if trait == .number, field == "value" { return trait.label }
+    return Self.labels[field] ?? field.replacing("_", with: " ").localizedCapitalized
   }
 
   /// The value with its unit, temperatures in the home's unit.
@@ -90,7 +97,7 @@ struct Reading: Identifiable {
     case "pm25_ugm3":
       return "\(number.formatted(numberStyle)) µg/m³"
     default:
-      return number.formatted(numberStyle)
+      return number.formatted(withUnit: unit)
     }
   }
 
@@ -109,6 +116,15 @@ struct Reading: Identifiable {
     "energy_kwh": String(localized: "Energy"),
     "volume": String(localized: "Volume"),
   ]
+}
+
+extension Double {
+  /// The number with an entity's declared unit, such as "5 h".
+  func formatted(withUnit unit: String?) -> String {
+    let number = formatted(.number.precision(.fractionLength(0...2)))
+    guard let unit else { return number }
+    return "\(number) \(unit)"
+  }
 }
 
 extension TraitKind {

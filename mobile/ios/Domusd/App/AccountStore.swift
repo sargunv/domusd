@@ -2,7 +2,7 @@ import DomusKit
 import Foundation
 import Observation
 
-/// The server the app talks to and the credential it signs in with.
+/// The server the app talks to and the token its SSO sign-in issued.
 ///
 /// The server address lives in user defaults and the bearer token in the
 /// Keychain, keyed by the address.
@@ -68,14 +68,6 @@ final class AccountStore {
     phase = .signedIn(updated)
   }
 
-  /// Checks the token against the server, then keeps it.
-  func signIn(serverURL: URL, token: String) async throws {
-    let id = UUID()
-    let client = client(serverURL, token, sessionID: id)
-    let principal = try await client.me()
-    try keep(Session(id: id, client: client, principal: principal), token: token)
-  }
-
   /// Keeps the token and principal from a mobile SSO exchange, which the
   /// server has just issued, so there's nothing to check.
   func signIn(serverURL: URL, exchange: MobileOidcExchange) throws {
@@ -113,9 +105,8 @@ final class AccountStore {
   }
 
   /// Forgets the token, then revokes it on the server in the background.
-  /// Revoking is best effort: the app signs out even offline, or with an
-  /// administrator's key the server won't revoke this way. Throws, and stays
-  /// signed in, if the token couldn't be removed from the Keychain.
+  /// Revoking is best effort: the app signs out even offline. Throws, and
+  /// stays signed in, if the token couldn't be removed from the Keychain.
   func signOut() throws {
     guard let session else { return }
     let client = session.client

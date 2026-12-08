@@ -6,6 +6,14 @@ import OpenAPIRuntime
 public struct TraitState<Value: Equatable & Sendable>: Equatable, Sendable {
   public var reported: Value?
   public var pending: Value?
+  /// When the command in ``pending`` was issued, by the server's clock.
+  public var commandedAt: Date?
+
+  public init(reported: Value? = nil, pending: Value? = nil, commandedAt: Date? = nil) {
+    self.reported = reported
+    self.pending = pending
+    self.commandedAt = commandedAt
+  }
 
   /// What to show: the command on its way, else the device's report.
   public var current: Value? { pending ?? reported }
@@ -47,8 +55,9 @@ extension Entity {
     as type: Value.Type = Value.self
   ) -> TraitState<Value> {
     let reported = observed(trait)?.value.additionalProperties[field]?.value as? Value
-    let commanded = inFlightLease(trait)?.desired.additionalProperties[field]?.value as? Value
-    return TraitState(reported: reported, pending: commanded == reported ? nil : commanded)
+    let lease = inFlightLease(trait)
+    let commanded = lease?.desired.additionalProperties[field]?.value as? Value
+    return TraitState(reported: reported, commanded: commanded, lease: lease)
   }
 
   public var power: TraitState<Bool> { state(.switchable, "on") }
@@ -68,13 +77,62 @@ extension Entity {
       }
     }
     let reported = number(observed(trait)?.value.additionalProperties[field])
-    let commanded = number(inFlightLease(trait)?.desired.additionalProperties[field])
-    return TraitState(reported: reported, pending: commanded == reported ? nil : commanded)
+    let lease = inFlightLease(trait)
+    let commanded = number(lease?.desired.additionalProperties[field])
+    return TraitState(reported: reported, commanded: commanded, lease: lease)
+  }
+
+  /// The value of a `number` entity, such as a setting automations read.
+  public var number: TraitState<Double> { numericState(.number, "value") }
+
+  /// The limits and unit of a `number` entity, from its declared metadata.
+  public var numberSettings: NumberSettings {
+    NumberSettings(traitMeta?.additionalProperties[TraitKind.number.rawValue])
   }
 
   /// Whether the app has a control for this entity.
   public var isControllable: Bool {
-    has(.switchable) || has(.dimmable) || has(.colorTemp)
+    has(.switchable) || has(.dimmable) || has(.colorTemp) || has(.number)
+  }
+}
+
+extension TraitState {
+  fileprivate init(reported: Value?, commanded: Value?, lease: Lease?) {
+    let pending = commanded == reported ? nil : commanded
+    self.init(
+      reported: reported, pending: pending, commandedAt: pending == nil ? nil : lease?.acquiredAt)
+  }
+}
+
+/// The range, step, and unit for a `number` entity's control.
+public struct NumberSettings: Equatable, Sendable {
+  public var range: ClosedRange<Double>
+  public var step: Double
+  /// A unit symbol such as `h`, when the entity declares one.
+  public var unit: String?
+
+  /// Settings from a trait's metadata, falling back to 0–100 in steps of 1
+  /// for limits that can't make a control.
+  public init(_ meta: Components.Schemas.TraitMeta?) {
+    let lower = meta?.min ?? 0
+    let upper = meta?.max ?? 100
+    range = lower.isFinite && upper.isFinite && lower < upper ? lower...upper : 0...100
+    let step = meta?.step ?? 1
+    self.step = step.isFinite && step > 0 && step <= range.upperBound - range.lowerBound ? step : 1
+    let unit = meta?.unit?.trimmingCharacters(in: .whitespaces)
+    self.unit = unit?.isEmpty == false ? unit : nil
+  }
+
+  public init(range: ClosedRange<Double>, step: Double, unit: String? = nil) {
+    self.range = range
+    self.step = step
+    self.unit = unit
+  }
+
+  /// `value` rounded to a step from the bottom of the range, and kept in it.
+  public func snap(_ value: Double) -> Double {
+    let steps = ((value - range.lowerBound) / step).rounded()
+    return min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
   }
 }
 

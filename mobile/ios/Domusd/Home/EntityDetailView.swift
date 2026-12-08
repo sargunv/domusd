@@ -22,6 +22,9 @@ private struct EntityForm: View {
     Form {
       if entity.isControllable {
         Section("Controls") {
+          if entity.has(.number) {
+            NumberControl(entity: entity)
+          }
           if entity.has(.switchable) {
             Toggle(
               "Power",
@@ -169,6 +172,82 @@ private struct LevelSlider: View {
       .accessibilityValue(format(shown))
     }
     .onChange(of: value) {
+      if !isEditing { draft = nil }
+    }
+  }
+}
+
+/// A `number` entity's value: a stepper for exact steps, and a slider that
+/// sends its value on release.
+private struct NumberControl: View {
+  let entity: Entity
+  @Environment(HomeModel.self) private var model
+  /// The value being dragged to, until the model catches up.
+  @State private var draft: Double?
+  @State private var isEditing = false
+
+  var body: some View {
+    let settings = entity.numberSettings
+    let value = settings.snap(
+      model.intent(entity, .number) ?? entity.number.current ?? settings.range.lowerBound)
+    let shown = draft ?? value
+    let format = { (number: Double) in number.formatted(withUnit: settings.unit) }
+    Stepper(
+      value: Binding(
+        get: { shown },
+        set: { commit(settings.snap($0)) }
+      ),
+      in: settings.range,
+      step: settings.step
+    ) {
+      LabeledContent(TraitKind.number.label) {
+        Text(format(shown))
+          .monospacedDigit()
+          .contentTransition(.numericText(value: shown))
+      }
+    }
+    .accessibilityValue(format(shown))
+    // A continuous slider, snapped to steps here: a stepped Slider draws a
+    // tick for every step.
+    Slider(
+      value: Binding(
+        get: { shown },
+        set: { newValue in
+          let stepped = settings.snap(newValue)
+          guard stepped != shown else { return }
+          draft = stepped
+          // Without a drag, as with VoiceOver, send right away.
+          if !isEditing { commit(stepped) }
+        }),
+      in: settings.range
+    ) {
+      Text(TraitKind.number.label)
+    } minimumValueLabel: {
+      Text(format(settings.range.lowerBound))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+    } maximumValueLabel: {
+      Text(format(settings.range.upperBound))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+    } onEditingChanged: { editing in
+      isEditing = editing
+      if !editing, let draft, draft != value {
+        commit(draft)
+      }
+    }
+    .accessibilityValue(format(shown))
+    .onChange(of: value) {
+      if !isEditing { draft = nil }
+    }
+  }
+
+  private func commit(_ value: Double) {
+    draft = value
+    Task {
+      await model.setNumber(entity, value: value)
       if !isEditing { draft = nil }
     }
   }

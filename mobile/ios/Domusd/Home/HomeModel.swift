@@ -19,7 +19,16 @@ final class HomeModel {
     var trait: TraitKind
   }
 
+  /// A command a device's driver couldn't deliver, to tell the user about.
+  struct CommandFailureNotice: Identifiable {
+    let id = UUID()
+    var entityName: String
+    var error: String
+  }
+
   let client: KernelClient
+  /// The server's version and home, once loaded.
+  private(set) var health: Health?
   private(set) var entities: [Entity] = []
   private(set) var roomNames: [String: String] = [:]
   private(set) var temperatureUnit = UnitTemperature.celsius
@@ -28,6 +37,10 @@ final class HomeModel {
   private(set) var isLive = false
   private(set) var intents: [Intent: OpenAPIValueContainer] = [:]
   var actionError: String?
+  var commandFailure: CommandFailureNotice?
+  /// Moves forward when an unconfirmed change's grace period ends, so
+  /// statuses that depend on the time update.
+  private(set) var now = Date.now
 
   /// The newest fetch, and the one waiting for it to finish, if any.
   @ObservationIgnored private var lastFetch: Task<Void, Never>?
@@ -38,6 +51,11 @@ final class HomeModel {
   /// flight, and which controls have one.
   @ObservationIgnored private var queuedWrites: [Intent: Write] = [:]
   private var writing: Set<Intent> = []
+  /// When this app last finished sending each control's change.
+  private var sentAt: [Intent: Date] = [:]
+  /// The value of each control's latest change that a driver couldn't deliver.
+  private var failures: [Intent: OpenAPIValueContainer] = [:]
+  @ObservationIgnored private var clockTask: Task<Void, Never>?
   /// Entities whose leases from this app are being released.
   private var releasing: Set<String> = []
 
@@ -45,6 +63,9 @@ final class HomeModel {
   static let leaseOwner = "ios"
   /// How long a manual change holds before automations take over again.
   static let leaseTTL: Int64 = 3600
+  /// How long a change to a virtual entity holds, like the web console: the
+  /// kernel keeps its value, so the lease only needs to land it.
+  static let virtualLeaseTTL: Int64 = 5
 
   init(client: KernelClient) {
     self.client = client
@@ -66,6 +87,10 @@ final class HomeModel {
     entities.first { $0.id == id }
   }
 
+  var homeName: String {
+    health?.homeName ?? String(localized: "Home")
+  }
+
   /// Fetches the entities, after any fetch already in flight, so responses
   /// land in order, and returns once a fetch that started after the call
   /// lands. Callers that arrive before the queued fetch starts share it.
@@ -85,6 +110,8 @@ final class HomeModel {
   }
 
   private func fetch() async {
+    // The home's name and version rarely change; once is enough.
+    if health == nil { health = try? await client.health() }
     do {
       let response = try await client.entities()
       entities = response.entities
@@ -95,6 +122,22 @@ final class HomeModel {
       loadError = error.localizedDescription
     }
     hasLoaded = true
+    scheduleClock()
+  }
+
+  /// Wakes ``now`` when the next unconfirmed change runs out of time.
+  private func scheduleClock() {
+    clockTask?.cancel()
+    let current = Date.now
+    now = current
+    let next = entities.compactMap { entity -> Date? in
+      entity.power.changeDeadline(sentAt: sentAt[Intent(entityID: entity.id, trait: .switchable)])
+    }.filter { $0 > current }.min()
+    guard let next else { return }
+    clockTask = Task {
+      do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow)) } catch { return }
+      scheduleClock()
+    }
   }
 
   /// Refetches whenever the kernel reports a change, coalescing bursts.
@@ -129,9 +172,26 @@ final class HomeModel {
 
   // MARK: Controls
 
+  /// The switch's position: the change on its way, else what the device
+  /// reports once a change stops counting as on its way.
   func isOn(_ entity: Entity) -> Bool {
-    intents[Intent(entityID: entity.id, trait: .switchable)]?.value as? Bool
-      ?? entity.power.current ?? false
+    if let intent = intents[Intent(entityID: entity.id, trait: .switchable)]?.value as? Bool {
+      return intent
+    }
+    let power = entity.power
+    if case .notResponding = powerStatus(entity) { return power.reported ?? false }
+    return power.current ?? false
+  }
+
+  /// How the latest change to the entity's power is going.
+  func powerStatus(_ entity: Entity) -> ChangeStatus<Bool> {
+    let key = Intent(entityID: entity.id, trait: .switchable)
+    return entity.power.changeStatus(
+      sending: writing.contains(key) ? intents[key]?.value as? Bool : nil,
+      sentAt: sentAt[key],
+      failed: failures[key]?.value as? Bool,
+      now: now
+    )
   }
 
   func setPower(_ entity: Entity, on: Bool) async {
@@ -157,6 +217,17 @@ final class HomeModel {
       entity, .colorTemp, ["kind": "color_temp", "kelvin": .init(floatLiteral: value)],
       intent: .init(floatLiteral: value),
       reason: "Color temperature set from the iOS app"
+    )
+  }
+
+  func setNumber(_ entity: Entity, value: Double) async {
+    let value = entity.numberSettings.snap(value)
+    await change(
+      entity, .number, ["kind": "number", "value": .init(floatLiteral: value)],
+      intent: .init(floatLiteral: value),
+      reason: "Set from the iOS app",
+      ttlSeconds: entity.isVirtual == true && entity.automationWants.additionalProperties.isEmpty
+        ? Self.virtualLeaseTTL : Self.leaseTTL
     )
   }
 
@@ -196,6 +267,7 @@ final class HomeModel {
   private struct Write {
     var desired: [String: OpenAPIValueContainer]
     var reason: String
+    var value: OpenAPIValueContainer
   }
 
   /// Sends one control's writes one at a time, so quick changes reach the
@@ -206,28 +278,38 @@ final class HomeModel {
     _ trait: TraitKind,
     _ desired: [String: OpenAPIValueContainer],
     intent value: OpenAPIValueContainer,
-    reason: String
+    reason: String,
+    ttlSeconds: Int64 = leaseTTL
   ) async {
     guard !isReturningToAuto(entity) else { return }
     let intent = Intent(entityID: entity.id, trait: trait)
     intents[intent] = value
-    queuedWrites[intent] = Write(desired: desired, reason: reason)
+    failures[intent] = nil
+    queuedWrites[intent] = Write(desired: desired, reason: reason, value: value)
     guard writing.insert(intent).inserted else { return }
     while let write = queuedWrites.removeValue(forKey: intent) {
       do {
-        try await client.acquireLease(
+        let failed = try await client.acquireLease(
           entityID: entity.id,
           desired: write.desired,
           reason: write.reason,
           owner: Self.leaseOwner,
-          ttlSeconds: Self.leaseTTL
+          ttlSeconds: ttlSeconds
         )
+        if let error = failed.error(for: entity.id) {
+          // Show what the device reports, not what it didn't get, unless
+          // a newer change is already waiting.
+          failures[intent] = write.value
+          if queuedWrites[intent] == nil { intents[intent] = nil }
+          commandFailure = CommandFailureNotice(entityName: entity.name, error: error)
+        }
       } catch {
         actionError = String(
           localized: "Couldn't change \(entity.name). \(error.localizedDescription)")
       }
     }
     writing.remove(intent)
+    sentAt[intent] = .now
     let sent = intents[intent]
     await load()
     if !writing.contains(intent), intents[intent] == sent { intents[intent] = nil }

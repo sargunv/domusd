@@ -1,8 +1,11 @@
 import DomusKit
 import SwiftUI
 
+/// The server and account, in a sheet from Home.
 struct SettingsView: View {
   @Environment(AccountStore.self) private var account
+  @Environment(HomeModel.self) private var home
+  @Environment(\.dismiss) private var dismiss
   @State private var isConfirmingSignOut = false
   @State private var signOutError: String?
 
@@ -10,19 +13,22 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         if let session = account.session {
-          Section("Server") {
-            LabeledContent("Address", value: session.client.serverURL.absoluteString)
+          Section("Home") {
+            LabeledContent("Name", value: home.homeName)
+            LabeledContent("Server", value: session.client.serverURL.absoluteString)
+            if let version = home.health?.version {
+              LabeledContent("Server Version", value: version)
+            }
+            LabeledContent("App Version", value: Bundle.main.shortVersion)
           }
 
           Section("Account") {
             if let principal = session.principal {
-              LabeledContent("Name", value: principal.displayName)
-              LabeledContent("Username", value: principal.username)
+              LabeledContent("Signed In As", value: principal.displayName)
               if let email = principal.email {
                 LabeledContent("Email", value: email)
               }
               LabeledContent("Role", value: principal.role.rawValue.localizedCapitalized)
-              LabeledContent("Signed In With", value: authMethodLabel(principal.authMethod))
             } else {
               Text("Couldn't load your account details.")
                 .foregroundStyle(.secondary)
@@ -43,13 +49,15 @@ struct SettingsView: View {
           } message: {
             Text("You'll need to sign in again to control your home.")
           }
-        } footer: {
-          Text("domusd \(Bundle.main.shortVersion)")
-            .frame(maxWidth: .infinity)
-            .padding(.top)
         }
       }
       .navigationTitle("Settings")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") { dismiss() }
+        }
+      }
       .alert(
         "Couldn't Sign Out",
         isPresented: Binding(
@@ -73,17 +81,8 @@ struct SettingsView: View {
     } catch {
       signOutError = String(
         localized:
-          "The saved key couldn't be removed from this device. \(error.localizedDescription)"
+          "The saved sign-in couldn't be removed from this device. \(error.localizedDescription)"
       )
-    }
-  }
-
-  private func authMethodLabel(_ method: String) -> String {
-    switch method {
-    case "api_key": String(localized: "API Key")
-    case "oidc", "session": String(localized: "Single Sign-On")
-    case "bearer": String(localized: "Server Token")
-    default: method
     }
   }
 }
