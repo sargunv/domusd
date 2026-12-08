@@ -16,8 +16,9 @@ steps {
   }
   ["swift-format"] {
     glob = List("mobile/ios/**/*.swift")
-    check = "xcrun swift-format lint --strict --recursive mobile/ios/Domusd mobile/ios/DomusKit/Sources mobile/ios/DomusKit/Tests"
-    fix = "xcrun swift-format format --in-place --recursive mobile/ios/Domusd mobile/ios/DomusKit/Sources mobile/ios/DomusKit/Tests"
+    // Needs Xcode; skipped elsewhere so Linux contributors can still run checks.
+    check = "command -v xcrun >/dev/null || { echo 'swift-format: skipped (needs Xcode)'; exit 0; }; xcrun swift-format lint --strict --recursive mobile/ios/Domusd mobile/ios/DomusKit/Sources mobile/ios/DomusKit/Tests"
+    fix = "command -v xcrun >/dev/null || { echo 'swift-format: skipped (needs Xcode)'; exit 0; }; xcrun swift-format format --in-place --recursive mobile/ios/Domusd mobile/ios/DomusKit/Sources mobile/ios/DomusKit/Tests"
   }
   ["vp-check"] {
     glob = List("web/**/*.ts", "web/**/*.tsx", "web/**/*.js", "web/**/*.jsx")

@@ -433,11 +433,21 @@ pub async fn lsp_ws_handler(
 
 async fn handle_ws(mut socket: WebSocket, rt: KernelRuntime) {
     let mut rx = rt.events_tx.subscribe();
-    while let Ok(event) = rx.recv().await {
-        if let Ok(text) = serde_json::to_string(&event)
-            && socket.send(Message::Text(text.into())).await.is_err()
-        {
-            break;
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                let Ok(event) = event else { break };
+                if let Ok(text) = serde_json::to_string(&event)
+                    && socket.send(Message::Text(text.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            // Reading lets axum answer client pings and close frames.
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
         }
     }
 }

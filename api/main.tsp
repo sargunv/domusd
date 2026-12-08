@@ -139,21 +139,27 @@ model TraitMeta {
   options?: string[];
 }
 
+model ButtonTrigger {
+  kind: "button";
+  entity_id: string;
+}
+
+model LeaseExpiredTrigger {
+  kind: "lease_expired";
+  entity_id: string;
+  owner?: string | null;
+}
+
+model ActionTrigger {
+  kind: "action";
+  name: string;
+}
+
 @discriminated(#{ envelope: "none", discriminatorPropertyName: "kind" })
 union AutomationTrigger {
-  button: {
-    kind: "button",
-    entity_id: string,
-  },
-  lease_expired: {
-    kind: "lease_expired",
-    entity_id: string,
-    owner?: string | null,
-  },
-  action: {
-    kind: "action",
-    name: string,
-  },
+  button: ButtonTrigger,
+  lease_expired: LeaseExpiredTrigger,
+  action: ActionTrigger,
 }
 
 model EntityView {
@@ -456,24 +462,30 @@ model AgentToolCallRecord {
   ok: boolean;
 }
 
+model AgentReasoningPart {
+  type: "reasoning";
+  text: string;
+}
+
+model AgentToolCallPart {
+  type: "tool_call";
+  id: string;
+  tool: string;
+  arguments: Record<unknown>;
+  status: ActiveToolStatus;
+  result?: string | null;
+}
+
+model AgentTextPart {
+  type: "text";
+  text: string;
+}
+
 @discriminated(#{ envelope: "none", discriminatorPropertyName: "type" })
 union AgentMessagePart {
-  reasoning: {
-    type: "reasoning",
-    text: string,
-  },
-  tool_call: {
-    type: "tool_call",
-    id: string,
-    tool: string,
-    arguments: Record<unknown>,
-    status: ActiveToolStatus,
-    result?: string | null,
-  },
-  text: {
-    type: "text",
-    text: string,
-  },
+  reasoning: AgentReasoningPart,
+  tool_call: AgentToolCallPart,
+  text: AgentTextPart,
 }
 
 model AgentAttachment {
