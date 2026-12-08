@@ -44,11 +44,8 @@ struct MainView: View {
           StewardView()
         }
       }
-      Tab("Settings", systemImage: "gear") {
-        SettingsView()
-      }
     }
-    .tabViewStyle(.sidebarAdaptable)
+    .tabBarMinimizeBehavior(.onScrollDown)
     .environment(home)
     .environment(steward)
     // Follow the kernel's change feed until the app goes to the background.
