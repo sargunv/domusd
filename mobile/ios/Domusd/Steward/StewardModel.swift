@@ -57,6 +57,10 @@ final class StewardModel {
 }
 
 /// One conversation: its transcript and the reply streaming in.
+///
+/// The view keeps the conversation attached with ``attach()`` in a task keyed
+/// on ``attachment``, so leaving the conversation or the app stops listening.
+/// The run itself carries on on the server, and attaching again picks it up.
 @Observable
 final class ChatModel {
   let client: KernelClient
@@ -64,14 +68,19 @@ final class ChatModel {
   private(set) var session: AgentSession?
   /// The reply in progress, while a run is going.
   private(set) var run: AgentRun?
-  private(set) var isRunning = false
-  /// Why the last run or send failed, shown under the transcript.
+  /// Whether the server is running a reply, so it can be stopped.
+  var isRunning: Bool { run != nil }
+  private(set) var isSending = false
+  /// Why the last run, send, or stop failed, shown under the transcript.
   private(set) var failure: String?
   private(set) var loadError: String?
   var draft = ""
+  /// Changes when the view should attach again: after a send, or to retry.
+  private(set) var attachment = 0
 
   /// Called when a run finishes, so the conversation list can refresh.
   @ObservationIgnored var onRunFinished: () async -> Void = {}
+  @ObservationIgnored private var attached: Task<Void, Never>?
 
   init(client: KernelClient, sessionID: String) {
     self.client = client
@@ -81,88 +90,140 @@ final class ChatModel {
   var messages: [AgentMessage] { session?.messages ?? [] }
 
   var canSend: Bool {
-    !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning
+    session != nil && !isRunning && !isSending
+      && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  func load() async {
-    do {
-      let session = try await client.agentSession(id: sessionID)
-      self.session = session
-      failure = session.lastError
-      loadError = nil
-      if session.running {
-        run = session.activeRun.map { AgentRun($0.value1) } ?? AgentRun()
-        isRunning = true
-        await follow()
-      }
-    } catch is CancellationError {
-      return
-    } catch {
-      loadError = error.localizedDescription
+  func retry() {
+    attachment += 1
+  }
+
+  /// Loads the conversation and follows its run, if there is one, until the
+  /// run ends or the calling task is cancelled. Waits for an earlier call to
+  /// wind down first, so two streams never apply at once.
+  func attach() async {
+    attached?.cancel()
+    let task = Task { [previous = attached] in
+      await previous?.value
+      await follow()
+    }
+    attached = task
+    await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
     }
   }
 
+  /// Posts the message. The view attaches to the run it starts.
   func send() async {
     let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !content.isEmpty, !isRunning else { return }
+    guard canSend else { return }
     draft = ""
     failure = nil
-    isRunning = true
+    isSending = true
+    defer { isSending = false }
     do {
       let message = try await client.sendAgentMessage(sessionID: sessionID, content: content)
       session?.messages.append(message)
       run = AgentRun()
-      await follow()
+      attachment += 1
     } catch {
-      isRunning = false
       draft = content
-      failure = error.localizedDescription
+      if !(error is CancellationError) { failure = error.localizedDescription }
     }
   }
 
   func cancel() async {
-    try? await client.cancelAgentRun(sessionID: sessionID)
+    do {
+      try await client.cancelAgentRun(sessionID: sessionID)
+    } catch is CancellationError {
+    } catch {
+      failure = String(localized: "Couldn't stop the reply. \(error.localizedDescription)")
+    }
   }
 
-  /// Streams the run until it ends, then settles the transcript.
+  /// Reloads the session and streams its run until it ends. A stream that
+  /// drops early, as when the network changes, reloads and reattaches.
   private func follow() async {
-    defer {
-      isRunning = false
-      run = nil
-    }
-    do {
-      for try await event in try await client.agentEvents(sessionID: sessionID) {
-        switch event {
-        case .snapshot(let snapshot):
-          if !snapshot.running {
-            // The run ended before the stream opened; its outcome is in the session.
-            if let session = try? await client.agentSession(id: sessionID) {
-              self.session = session
-            }
-            failure = snapshot.lastError
-            break
-          }
-          if let activeRun = snapshot.activeRun { run = AgentRun(activeRun) }
-        case .runCompleted(let completed):
-          let message = completed.message
-          if session?.messages.contains(where: { $0.id == message.id }) == false {
-            session?.messages.append(message)
-          }
-          failure = nil
-        case .runFailed(let failed):
-          failure = failed.error
-        case .runCancelled:
-          break
-        default:
-          run?.apply(event)
+    var ended = false
+    var failures = 0
+    while !Task.isCancelled {
+      do {
+        let session = try await client.agentSession(id: sessionID)
+        try Task.checkCancellation()
+        show(session)
+        guard session.running else { break }
+        if try await stream() {
+          // Reload once more for the final transcript and title.
+          ended = true
+          failures = 0
+          continue
         }
-        if event.isTerminal { break }
+        failures += 1
+      } catch {
+        guard !Task.isCancelled, !(error is CancellationError) else { return }
+        failures += 1
+        // Give a reconnecting network a few tries before saying so.
+        if session == nil {
+          loadError = error.localizedDescription
+          return
+        }
+        if failures > 3 {
+          failure = error.localizedDescription
+          run = nil
+          return
+        }
       }
-    } catch is CancellationError {
-      return
-    } catch {
-      failure = error.localizedDescription
+      do {
+        try await Task.sleep(for: .seconds(min(1 << failures, 30)))
+      } catch { return }
     }
-    await onRunFinished()
+    if ended { await onRunFinished() }
+  }
+
+  private func show(_ session: AgentSession) {
+    self.session = session
+    failure = session.lastError
+    loadError = nil
+    if !session.running {
+      run = nil
+    } else if let active = session.activeRun {
+      run = AgentRun(active.value1)
+    } else if run == nil {
+      run = AgentRun()
+    }
+  }
+
+  /// Applies the run's events until it ends. Returns whether it did.
+  private func stream() async throws -> Bool {
+    for try await event in try await client.agentEvents(sessionID: sessionID) {
+      try Task.checkCancellation()
+      switch event {
+      case .snapshot(let snapshot):
+        // A run that ended before the stream opened left its outcome in the session.
+        guard snapshot.running else {
+          run = nil
+          return true
+        }
+        if let activeRun = snapshot.activeRun { run = AgentRun(activeRun) }
+      case .runCompleted(let completed):
+        let message = completed.message
+        if session?.messages.contains(where: { $0.id == message.id }) == false {
+          session?.messages.append(message)
+        }
+        run = nil
+        failure = nil
+      case .runFailed(let failed):
+        run = nil
+        failure = failed.error
+      case .runCancelled:
+        run = nil
+      default:
+        run?.apply(event)
+      }
+      if event.isTerminal { return true }
+    }
+    return false
   }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ChatView: View {
   @State private var model: ChatModel
-  @FocusState private var isComposerFocused: Bool
+  @Environment(\.scenePhase) private var scenePhase
 
   init(client: KernelClient, sessionID: String, onRunFinished: @escaping () async -> Void) {
     let model = ChatModel(client: client, sessionID: sessionID)
@@ -41,7 +41,7 @@ struct ChatView: View {
           } description: {
             Text(error)
           } actions: {
-            Button("Try Again") { Task { await model.load() } }
+            Button("Try Again", action: model.retry)
           }
         } else {
           ProgressView()
@@ -56,14 +56,27 @@ struct ChatView: View {
     .safeAreaInset(edge: .bottom) { composer }
     .navigationTitle(model.session?.title ?? "")
     .navigationBarTitleDisplayMode(.inline)
-    .task { await model.load() }
+    // Attached while shown and the app isn't in the background, again after
+    // each send. Leaving stops listening; the reply carries on on the server.
+    .task(
+      id: AttachKey(
+        sessionID: model.sessionID, attachment: model.attachment,
+        isActive: scenePhase != .background)
+    ) {
+      if scenePhase != .background { await model.attach() }
+    }
+  }
+
+  private struct AttachKey: Equatable {
+    var sessionID: String
+    var attachment: Int
+    var isActive: Bool
   }
 
   private var composer: some View {
     HStack(alignment: .bottom, spacing: 8) {
       TextField("Message", text: $model.draft, axis: .vertical)
         .lineLimit(1...6)
-        .focused($isComposerFocused)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
@@ -100,8 +113,9 @@ private struct MessageView: View {
         .textSelection(.enabled)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .foregroundStyle(.white)
-        .background(.tint, in: .rect(cornerRadius: 18))
+        // Tinted rather than filled with the accent, which white text
+        // can't read against.
+        .background(.tint.opacity(0.18), in: .rect(cornerRadius: 18))
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
     } else {
@@ -176,6 +190,7 @@ private struct ToolCallView: View {
         switch call.status {
         case .running:
           ProgressView().controlSize(.small)
+            .accessibilityLabel("Running")
         case .ok:
           Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             .accessibilityLabel("Succeeded")

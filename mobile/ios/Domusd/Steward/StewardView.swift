@@ -7,7 +7,6 @@ struct StewardView: View {
   @State private var isCreating = false
 
   var body: some View {
-    @Bindable var model = model
     NavigationSplitView {
       List(selection: $selection) {
         if let status = model.status, !status.enabled {
@@ -83,7 +82,7 @@ struct StewardView: View {
       } actions: {
         Button("Try Again") { Task { await model.load() } }
       }
-    } else if model.sessions.isEmpty {
+    } else if model.sessions.isEmpty, model.status?.enabled != false {
       ContentUnavailableView {
         Label("No Conversations", systemImage: "sparkles")
       } description: {
