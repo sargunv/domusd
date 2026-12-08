@@ -50,7 +50,6 @@ final class StewardModel {
 
   /// Deletes the conversations, each leaving the list once the server confirms.
   func delete(_ ids: Set<String>) async {
-    var failed = false
     for id in ids {
       deleted.insert(id)
       do {
@@ -58,13 +57,12 @@ final class StewardModel {
         sessions.removeAll { $0.id == id }
       } catch {
         deleted.remove(id)
-        failed = true
         actionError = String(
           localized: "Couldn't delete the conversation. \(error.localizedDescription)")
       }
     }
-    // Brings back any that a load left out while their delete was going.
-    if failed { await load() }
+    // Brings back any a load left out while their delete was going.
+    await load()
   }
 }
 

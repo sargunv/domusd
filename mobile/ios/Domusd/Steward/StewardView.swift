@@ -43,7 +43,14 @@ struct StewardView: View {
       .refreshable { await model.load() }
       // Whenever the list shows again, as on coming back from a chat, or
       // another is picked: a run may have ended or a title arrived meanwhile.
-      .task(id: selection) { await model.load() }
+      // While a reply runs, keep checking, so it clears when the run ends.
+      .task(id: selection) {
+        await model.load()
+        while model.sessions.contains(where: \.running) {
+          do { try await Task.sleep(for: .seconds(3)) } catch { return }
+          await model.load()
+        }
+      }
       .overlay { overlay }
       .alert(
         "Something Went Wrong",
@@ -58,7 +65,7 @@ struct StewardView: View {
       }
     } detail: {
       if let selection {
-        ChatView(model: ChatModel(client: model.client, sessionID: selection))
+        ChatView(client: model.client, sessionID: selection)
           .id(selection)
       } else {
         ContentUnavailableView(
