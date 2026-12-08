@@ -11,7 +11,7 @@ final class StewardModel {
   private(set) var hasLoaded = false
   private(set) var loadError: String?
   var actionError: String?
-  /// Conversations deleted or being deleted, which loads leave out, so one
+  /// Conversations the server confirmed deleted, which loads leave out, so one
   /// that started before a delete and lands after it can't bring one back.
   private var deleted: Set<String> = []
 
@@ -51,17 +51,17 @@ final class StewardModel {
   /// Deletes the conversations, each leaving the list once the server confirms.
   func delete(_ ids: Set<String>) async {
     for id in ids {
-      deleted.insert(id)
       do {
         try await client.deleteAgentSession(id: id)
+        // Only once confirmed, so a failed delete never hides the row; from
+        // here a load that started before the delete can't bring it back.
+        deleted.insert(id)
         sessions.removeAll { $0.id == id }
       } catch {
-        deleted.remove(id)
         actionError = String(
           localized: "Couldn't delete the conversation. \(error.localizedDescription)")
       }
     }
-    // Brings back any a load left out while their delete was going.
     await load()
   }
 }
