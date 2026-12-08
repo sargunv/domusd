@@ -19,6 +19,7 @@ extension KernelClient {
   /// treats them as a signal to refetch.
   public func liveUpdates() -> AsyncStream<LiveUpdate> {
     let request = liveRequest()
+    let onUnauthorized = onUnauthorized
     return AsyncStream { continuation in
       let task = Task {
         var attempt = 0
@@ -59,7 +60,9 @@ extension KernelClient {
             } onCancel: {
               socket.cancel(with: .goingAway, reason: nil)
             }
-          } catch {}
+          } catch {
+            if (socket.response as? HTTPURLResponse)?.statusCode == 401 { onUnauthorized?() }
+          }
           socket.cancel()
           if Task.isCancelled { break }
           continuation.yield(.disconnected)
