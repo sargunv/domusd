@@ -7,6 +7,8 @@ on:
       - "mobile/android/**"
       - "api/**"
       - ".github/workflows/android-*.yml"
+      - "mise.toml"
+      - "mise.lock"
   workflow_dispatch: {}
 
 # A newer push waits for the release in progress, so the last one published is

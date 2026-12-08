@@ -96,10 +96,12 @@ usage = '''
 flag "--dry-run" help="Archive and export a signed .ipa locally without uploading"
 flag "--version <ver>" help="Override marketing version (MAJOR.MINOR.PATCH)"
 flag "--build-number <num>" help="Override numeric CFBundleVersion"
+flag "--output-dir <dir>" help="Directory for the .xcarchive and exported .ipa (defaults to a temp dir)"
 '''
 run = '''
 args=()
 [ "${usage_dry_run:-false}" = true ] && args+=(--dry-run)
+[ -n "${usage_output_dir:-}" ] && args+=(--output-dir "$usage_output_dir")
 [ -n "${usage_version:-}" ] && args+=(--version "$usage_version")
 [ -n "${usage_build_number:-}" ] && args+=(--build-number "$usage_build_number")
 python3 scripts/release-ios.py "${args[@]}"
