@@ -26,14 +26,34 @@ extension KernelClient {
           socket.resume()
           do {
             try await withTaskCancellationHandler {
+              try Task.checkCancellation()
               // The kernel only writes when something happens, so a pong is
               // what confirms the upgrade.
               try await socket.ping()
               attempt = 0
               continuation.yield(.connected)
-              while true {
-                _ = try await socket.receive()
-                continuation.yield(.changed)
+              try await withThrowingTaskGroup { group in
+                group.addTask {
+                  while true {
+                    _ = try await socket.receive()
+                    continuation.yield(.changed)
+                  }
+                }
+                // Keep pinging, so a connection that died without closing
+                // fails here and reconnects instead of waiting forever.
+                group.addTask {
+                  while true {
+                    try await Task.sleep(for: .seconds(30))
+                    try await socket.ping()
+                  }
+                }
+                do {
+                  try await group.next()
+                } catch {
+                  // Unblock the other child before the group waits for it.
+                  socket.cancel(with: .goingAway, reason: nil)
+                  throw error
+                }
               }
             } onCancel: {
               socket.cancel(with: .goingAway, reason: nil)
@@ -54,7 +74,14 @@ extension KernelClient {
 }
 
 extension URLSessionWebSocketTask {
-  fileprivate func ping() async throws {
+  /// Sends a ping and waits for the pong, closing the socket if none arrives
+  /// within `timeout`.
+  fileprivate func ping(timeout: Duration = .seconds(10)) async throws {
+    let watchdog = Task { [self] in
+      try await Task.sleep(for: timeout)
+      cancel(with: .goingAway, reason: nil)
+    }
+    defer { watchdog.cancel() }
     try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<Void, any Error>) in
       sendPing { error in

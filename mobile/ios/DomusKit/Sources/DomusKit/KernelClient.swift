@@ -49,7 +49,7 @@ public struct KernelClient: Sendable {
   // MARK: Auth
 
   public func authStatus() async throws -> AuthStatus {
-    switch try await client.kernelApiGetAuthStatus() {
+    switch try await call({ try await client.kernelApiGetAuthStatus() }) {
     case .ok(let response): try response.body.json
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
@@ -61,7 +61,7 @@ public struct KernelClient: Sendable {
   ) async throws -> MobileOidcExchange {
     let body = Components.Schemas.MobileOidcExchangeRequest(
       code: code, codeVerifier: codeVerifier, deviceName: deviceName)
-    switch try await client.kernelApiExchangeMobileOidc(body: .json(body)) {
+    switch try await call({ try await client.kernelApiExchangeMobileOidc(body: .json(body)) }) {
     case .ok(let response): return try response.body.json
     case .badRequest(let response): throw KernelError(400, try response.body.json)
     case .unauthorized(let response): throw KernelError(401, try response.body.json)
@@ -73,7 +73,7 @@ public struct KernelClient: Sendable {
 
   /// Revokes the signed-in user-owned API key.
   public func logout() async throws {
-    switch try await client.kernelApiLogout() {
+    switch try await call({ try await client.kernelApiLogout() }) {
     case .noContent: return
     case .temporaryRedirect:
       throw KernelError(
@@ -85,7 +85,7 @@ public struct KernelClient: Sendable {
   }
 
   public func me() async throws -> Principal {
-    switch try await client.kernelApiGetAuthMe() {
+    switch try await call({ try await client.kernelApiGetAuthMe() }) {
     case .ok(let response): try response.body.json
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
@@ -94,7 +94,7 @@ public struct KernelClient: Sendable {
   // MARK: Entities
 
   public func entities() async throws -> EntitiesResponse {
-    switch try await client.kernelApiListEntities() {
+    switch try await call({ try await client.kernelApiListEntities() }) {
     case .ok(let response): try response.body.json
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
@@ -116,14 +116,18 @@ public struct KernelClient: Sendable {
       reason: reason,
       ttlSeconds: ttlSeconds
     )
-    switch try await client.kernelApiAcquireLease(path: .init(id: entityID), body: .json(body)) {
+    switch try await call({
+      try await client.kernelApiAcquireLease(path: .init(id: entityID), body: .json(body))
+    }) {
     case .ok: return
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
 
   public func releaseLease(entityID: String, owner: String) async throws {
-    switch try await client.kernelApiReleaseLease(path: .init(id: entityID, owner: owner)) {
+    switch try await call({
+      try await client.kernelApiReleaseLease(path: .init(id: entityID, owner: owner))
+    }) {
     case .ok: return
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
@@ -132,35 +136,35 @@ public struct KernelClient: Sendable {
   // MARK: Steward
 
   public func agentStatus() async throws -> AgentStatus {
-    switch try await client.kernelApiGetAgentStatus() {
+    switch try await call({ try await client.kernelApiGetAgentStatus() }) {
     case .ok(let response): try response.body.json
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
 
   public func agentSessions() async throws -> [AgentSessionSummary] {
-    switch try await client.kernelApiListAgentSessions() {
+    switch try await call({ try await client.kernelApiListAgentSessions() }) {
     case .ok(let response): try response.body.json.sessions
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
 
   public func createAgentSession() async throws -> AgentSession {
-    switch try await client.kernelApiCreateAgentSession(body: .json(.init())) {
+    switch try await call({ try await client.kernelApiCreateAgentSession(body: .json(.init())) }) {
     case .ok(let response): try response.body.json
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
 
   public func agentSession(id: String) async throws -> AgentSession {
-    switch try await client.kernelApiGetAgentSession(path: .init(id: id)) {
+    switch try await call({ try await client.kernelApiGetAgentSession(path: .init(id: id)) }) {
     case .ok(let response): try response.body.json
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
 
   public func deleteAgentSession(id: String) async throws {
-    switch try await client.kernelApiDeleteAgentSession(path: .init(id: id)) {
+    switch try await call({ try await client.kernelApiDeleteAgentSession(path: .init(id: id)) }) {
     case .ok: return
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
@@ -170,15 +174,17 @@ public struct KernelClient: Sendable {
   /// on ``agentEvents(sessionID:)``.
   public func sendAgentMessage(sessionID: String, content: String) async throws -> AgentMessage {
     let body = Components.Schemas.SendAgentMessageRequest(content: content)
-    switch try await client.kernelApiSendAgentMessage(path: .init(id: sessionID), body: .json(body))
-    {
+    switch try await call({
+      try await client.kernelApiSendAgentMessage(path: .init(id: sessionID), body: .json(body))
+    }) {
     case .accepted(let response): return try response.body.json.userMessage
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
   }
 
   public func cancelAgentRun(sessionID: String) async throws {
-    switch try await client.kernelApiCancelAgentRun(path: .init(id: sessionID)) {
+    switch try await call({ try await client.kernelApiCancelAgentRun(path: .init(id: sessionID)) })
+    {
     case .ok: return
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
     }
@@ -188,16 +194,34 @@ public struct KernelClient: Sendable {
   public func agentEvents(sessionID: String) async throws -> some AsyncSequence<
     AgentStreamEvent, any Error
   > {
-    switch try await client.kernelApiStreamAgentSession(path: .init(id: sessionID)) {
+    switch try await call({
+      try await client.kernelApiStreamAgentSession(path: .init(id: sessionID))
+    }) {
     case .ok(let response): return AgentStreamEvent.decode(try response.body.textEventStream)
     case .undocumented(let status, let payload): throw await KernelError(status, payload)
+    }
+  }
+
+  /// Runs a generated-client call, unwrapping the runtime's `ClientError`:
+  /// a cancelled request throws `CancellationError`, and anything else throws
+  /// the underlying error, such as a `URLError` with the system's message.
+  private func call<Output>(_ operation: () async throws -> Output) async throws -> Output {
+    do {
+      return try await operation()
+    } catch let error as ClientError {
+      if Task.isCancelled || error.underlyingError is CancellationError
+        || (error.underlyingError as? URLError)?.code == .cancelled
+      {
+        throw CancellationError()
+      }
+      throw error.underlyingError
     }
   }
 
   /// The request for `GET /api/v1/ws`, the kernel's change feed.
   public func liveRequest() -> URLRequest {
     var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false)!
-    components.scheme = components.scheme == "https" ? "wss" : "ws"
+    components.scheme = components.scheme?.lowercased() == "https" ? "wss" : "ws"
     components.path =
       (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path)
       + "/api/v1/ws"
