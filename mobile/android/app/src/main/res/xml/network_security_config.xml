@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  domusd is local-first: most households reach it at a LAN address or a .local
+  name over plain HTTP, so cleartext is allowed. Prefer an https:// server URL
+  whenever the server sits behind TLS.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+  <base-config
+    cleartextTrafficPermitted="true"
+    tools:ignore="InsecureBaseConfiguration"
+  >
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+</network-security-config>

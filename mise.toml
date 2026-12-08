@@ -52,5 +52,12 @@ xcodebuild build \
   -quiet
 """
 
+[tasks."test:android"]
+description = "Build, lint and unit-test the Android app (needs the Android SDK)"
+depends = ["api-gen"]
+dir = "mobile/android"
+tools = { "core:java" = "temurin-25" }
+run = "./gradlew assembleDebug lint test"
+
 [hooks]
 postinstall = ["hk install --mise"]
