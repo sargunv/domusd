@@ -116,6 +116,9 @@ class ChatViewModel(
     }
   }
 
+  /** The error shown by the last failed [reload], which reattaching to the run clears. */
+  private var reloadError: UiText? = null
+
   private fun restart(block: suspend () -> Unit) {
     streamJob?.cancel()
     streamJob = viewModelScope.launch { block() }
@@ -129,7 +132,9 @@ class ChatViewModel(
     try {
       apply(api.agentSession(sessionId))
     } catch (e: ApiException) {
-      _uiState.update { it.copy(loading = false, error = e.toUiText()) }
+      val error = e.toUiText()
+      reloadError = error
+      _uiState.update { it.copy(loading = false, error = error) }
     }
     if (_uiState.value.running) follow()
   }
@@ -188,10 +193,11 @@ class ChatViewModel(
           _uiState.update { it.copy(running = false, liveParts = emptyList()) }
           ended()
         } else {
-          // Attached to the running reply again, so a reload error no longer applies.
+          // Attached to the running reply again, so a reload error no longer applies (a failed
+          // send or cancel still does).
           _uiState.update { state ->
             state.copy(
-              error = null,
+              error = state.error.takeUnless { it === reloadError },
               liveParts = event.activeRun?.orderedParts() ?: state.liveParts,
             )
           }
