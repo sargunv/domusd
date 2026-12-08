@@ -14,8 +14,8 @@ import dev.sargunv.domusd.data.LiveUpdate
 import dev.sargunv.domusd.ui.UiText
 import dev.sargunv.domusd.ui.toUiText
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,13 +49,21 @@ data class HomeUiState(
   val pendingPower: Map<String, Boolean> = emptyMap(),
   /** Entities with commands still on their way, or not yet reflected in [rooms]. */
   val writing: Set<String> = emptySet(),
+  /**
+   * Bumped whenever an entity's writes settle. [writing] can turn on and off within one frame, so
+   * controls watch this to drop a value the kernel didn't take.
+   */
+  val writesSettled: Long = 0,
   val live: Boolean = true,
 )
 
 class HomeViewModel(private val api: DomusdApi) : ViewModel() {
   private val state = MutableStateFlow(HomeUiState())
 
-  /** One refetch in flight and at most one waiting: sustained events can't starve it. */
+  /**
+   * One refetch in flight and at most one waiting: sustained events can't starve it. Each is
+   * followed by a short pause so a burst of events costs one or two fetches.
+   */
   private val refreshRequests =
     MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -79,7 +87,6 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
 
   /** Commands waiting per entity, in order, by what they change; the newest of each kind wins. */
   private val queued = mutableMapOf<String, LinkedHashMap<String, suspend () -> Unit>>()
-  private val writers = mutableMapOf<String, Job>()
 
   init {
     viewModelScope.launch { load() }
@@ -89,11 +96,18 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
         state.update { it.copy(homeName = health.homeName) }
       } catch (_: ApiException) {}
     }
-    viewModelScope.launch { refreshRequests.collect { load() } }
+    viewModelScope.launch {
+      refreshRequests.collect {
+        load()
+        delay(LIVE_COALESCE_MS)
+      }
+    }
   }
 
   fun refresh() {
-    state.update { it.copy(refreshing = true) }
+    state.update {
+      if (it.rooms.isEmpty()) it.copy(loading = true) else it.copy(refreshing = true)
+    }
     viewModelScope.launch { load() }
   }
 
@@ -145,15 +159,19 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
 
   /**
    * Sends an entity's commands one at a time, then reloads. Once nothing is left to send, the
-   * kernel's view includes every command, so the entity's pending power can go.
+   * kernel's view includes every command, so the entity's pending power can go. An entity has a
+   * queue exactly while its writer runs.
    */
   private fun enqueue(entity: EntityView, kind: String, call: suspend () -> Unit) {
-    val queue = queued.getOrPut(entity.id) { LinkedHashMap() }
-    queue.remove(kind)
-    queue[kind] = call
     state.update { it.copy(writing = it.writing + entity.id) }
-    if (writers[entity.id]?.isActive == true) return
-    writers[entity.id] = viewModelScope.launch {
+    queued[entity.id]?.let { queue ->
+      queue.remove(kind)
+      queue[kind] = call
+      return
+    }
+    val queue = linkedMapOf(kind to call)
+    queued[entity.id] = queue
+    viewModelScope.launch {
       while (true) {
         val next = queue.entries.firstOrNull()
         if (next != null) {
@@ -169,8 +187,13 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
         load()
         if (queue.isEmpty()) break
       }
+      queued.remove(entity.id)
       state.update {
-        it.copy(pendingPower = it.pendingPower - entity.id, writing = it.writing - entity.id)
+        it.copy(
+          pendingPower = it.pendingPower - entity.id,
+          writing = it.writing - entity.id,
+          writesSettled = it.writesSettled + 1,
+        )
       }
     }
   }
@@ -207,6 +230,8 @@ class HomeViewModel(private val api: DomusdApi) : ViewModel() {
   }
 
   companion object {
+    private const val LIVE_COALESCE_MS = 250L
+
     fun factory(api: DomusdApi) = viewModelFactory { initializer { HomeViewModel(api) } }
   }
 }

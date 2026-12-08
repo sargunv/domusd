@@ -146,6 +146,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
       unit = state.temperatureUnit,
       pendingPower = state.pendingPower[selected.id],
       writing = selected.id in state.writing,
+      writesSettled = state.writesSettled,
       onDismiss = { selectedId = null },
       onPowerChange = { viewModel.setPower(selected, it) },
       onBrightnessChange = { viewModel.setBrightness(selected, it) },

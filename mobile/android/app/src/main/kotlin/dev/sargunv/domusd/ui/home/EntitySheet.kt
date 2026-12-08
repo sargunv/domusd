@@ -49,6 +49,7 @@ fun EntitySheet(
   unit: TemperatureUnit,
   pendingPower: Boolean?,
   writing: Boolean,
+  writesSettled: Long,
   onDismiss: () -> Unit,
   onPowerChange: (Boolean) -> Unit,
   onBrightnessChange: (Float) -> Unit,
@@ -104,6 +105,7 @@ fun EntitySheet(
           format = { stringResource(R.string.percent, it.roundToInt()) },
           enabled = enabled,
           writing = writing,
+          writesSettled = writesSettled,
           onCommit = onBrightnessChange,
         )
       }
@@ -118,6 +120,7 @@ fun EntitySheet(
           format = { stringResource(R.string.kelvin, it.roundToInt()) },
           enabled = enabled,
           writing = writing,
+          writesSettled = writesSettled,
           onCommit = onColorTemperatureChange,
         )
       }
@@ -132,7 +135,8 @@ fun EntitySheet(
 
 /**
  * A slider that follows the device, except while it's dragged and until the command that ends the
- * drag settles ([writing] turns false). It's disabled with no value until the device reports one.
+ * drag settles ([writing] turns false, [writesSettled] moves on). It's disabled with no value until
+ * the device reports one.
  */
 @Composable
 private fun LevelSlider(
@@ -142,11 +146,12 @@ private fun LevelSlider(
   format: @Composable (Float) -> String,
   enabled: Boolean,
   writing: Boolean,
+  writesSettled: Long,
   onCommit: (Float) -> Unit,
 ) {
   var drag by remember { mutableStateOf<Float?>(null) }
   var dragging by remember { mutableStateOf(false) }
-  LaunchedEffect(reported, writing) { if (!dragging && !writing) drag = null }
+  LaunchedEffect(reported, writing, writesSettled) { if (!dragging && !writing) drag = null }
   val value = (drag ?: reported)?.coerceIn(range)
   val valueText = value?.let { format(it) }
   Column {
