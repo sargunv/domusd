@@ -11,6 +11,9 @@ final class StewardModel {
   private(set) var hasLoaded = false
   private(set) var loadError: String?
   var actionError: String?
+  /// Conversations deleted or being deleted, which loads leave out, so one
+  /// that started before a delete and lands after it can't bring one back.
+  private var deleted: Set<String> = []
 
   init(client: KernelClient) {
     self.client = client
@@ -20,7 +23,9 @@ final class StewardModel {
     do {
       async let status = client.agentStatus()
       async let sessions = client.agentSessions()
-      (self.status, self.sessions) = try await (status, sessions)
+      let loaded: [AgentSessionSummary]
+      (self.status, loaded) = try await (status, sessions)
+      self.sessions = loaded.filter { !deleted.contains($0.id) }
       loadError = nil
     } catch is CancellationError {
       return
@@ -43,18 +48,23 @@ final class StewardModel {
     }
   }
 
+  /// Deletes the conversations, each leaving the list once the server confirms.
   func delete(_ ids: Set<String>) async {
-    // Gone right away; the reload after brings back any that failed.
-    sessions.removeAll { ids.contains($0.id) }
+    var failed = false
     for id in ids {
+      deleted.insert(id)
       do {
         try await client.deleteAgentSession(id: id)
+        sessions.removeAll { $0.id == id }
       } catch {
+        deleted.remove(id)
+        failed = true
         actionError = String(
           localized: "Couldn't delete the conversation. \(error.localizedDescription)")
       }
     }
-    await load()
+    // Brings back any that a load left out while their delete was going.
+    if failed { await load() }
   }
 }
 
@@ -73,9 +83,10 @@ final class ChatModel {
   /// Whether the server is running a reply, so it can be stopped.
   var isRunning: Bool { run != nil }
   private(set) var isSending = false
-  /// Why the last run, send, or stop failed, or why the reply in progress
-  /// can't be followed, shown under the transcript.
+  /// Why the last run, send, or stop failed, shown under the transcript.
   private(set) var failure: String?
+  /// Why the reply in progress can't be followed, after a few tries.
+  private(set) var disconnect: String?
   private(set) var loadError: String?
   var draft = ""
   /// Changes when the view should attach again: after a send, or to retry.
@@ -95,6 +106,7 @@ final class ChatModel {
 
   func retry() {
     loadError = nil
+    disconnect = nil
     attachment += 1
   }
 
@@ -132,28 +144,31 @@ final class ChatModel {
   /// the network changes, reloads and reattaches, backing off while it can't,
   /// and says so after a few tries without giving up on the run.
   func attach() async {
+    // Tries in a row that didn't get an event from the stream. Only the
+    // stream's progress, or the run ending, resets them: a reload that works
+    // doesn't mean the stream will.
     var failures = 0
     while !Task.isCancelled {
+      let reason: String
       do {
         let session = try await client.agentSession(id: sessionID)
         try Task.checkCancellation()
         show(session)
-        failures = 0
         guard session.running else { return }
         // Reload once more after the run ends, for the final transcript and title.
-        if try await stream() { continue }
-        failures += 1
+        if try await stream(failures: &failures) { continue }
+        reason = String(localized: "The connection to the reply closed.")
       } catch {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
         if session == nil {
           loadError = error.localizedDescription
           return
         }
-        failures += 1
-        // Give a reconnecting network a few tries before saying so. The next
-        // load that works clears it.
-        if failures >= 3 { failure = error.localizedDescription }
+        reason = error.localizedDescription
       }
+      failures += 1
+      // Give a reconnecting network a few tries before saying so.
+      if failures >= 3 { disconnect = reason }
       do {
         try await Task.sleep(for: .seconds(min(1 << min(failures, 5), 30)))
       } catch { return }
@@ -166,6 +181,7 @@ final class ChatModel {
     loadError = nil
     if !session.running {
       run = nil
+      disconnect = nil
     } else if let active = session.activeRun {
       run = AgentRun(active.value1)
     } else if run == nil {
@@ -173,10 +189,13 @@ final class ChatModel {
     }
   }
 
-  /// Applies the run's events until it ends. Returns whether it did.
-  private func stream() async throws -> Bool {
+  /// Applies the run's events until it ends. Returns whether it did. Any
+  /// event clears the attach loop's `failures` and the disconnect.
+  private func stream(failures: inout Int) async throws -> Bool {
     for try await event in try await client.agentEvents(sessionID: sessionID) {
       try Task.checkCancellation()
+      failures = 0
+      disconnect = nil
       switch event {
       case .snapshot(let snapshot):
         // A run that ended before the stream opened left its outcome in the session.

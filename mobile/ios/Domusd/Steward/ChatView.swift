@@ -2,9 +2,13 @@ import DomusKit
 import SwiftUI
 
 struct ChatView: View {
-  @State var model: ChatModel
+  @State private var model: ChatModel
   @Environment(StewardModel.self) private var steward
   @Environment(\.scenePhase) private var scenePhase
+
+  init(client: KernelClient, sessionID: String) {
+    _model = State(initialValue: ChatModel(client: client, sessionID: sessionID))
+  }
 
   var body: some View {
     ScrollView {
@@ -16,18 +20,10 @@ struct ChatView: View {
           ReplyView(parts: run.parts, isStreaming: true)
         }
         if let failure = model.failure {
-          HStack {
-            Label(failure, systemImage: "exclamationmark.triangle.fill")
-              .foregroundStyle(.red)
-            Spacer()
-            // While a reply runs, a failure is a lost connection to it.
-            if model.isRunning {
-              Button("Try Again", action: model.retry)
-            }
-          }
-          .font(.subheadline)
-          .padding()
-          .background(.red.opacity(0.1), in: .rect(cornerRadius: 12))
+          FailureView(message: failure)
+        }
+        if let disconnect = model.disconnect {
+          FailureView(message: disconnect, retry: model.retry)
         }
       }
       .padding()
@@ -47,7 +43,9 @@ struct ChatView: View {
         } else {
           ProgressView()
         }
-      } else if model.messages.isEmpty && model.run == nil && model.failure == nil {
+      } else if model.messages.isEmpty && model.run == nil && model.failure == nil
+        && model.disconnect == nil
+      {
         ContentUnavailableView(
           "Ask the Steward", systemImage: "sparkles",
           description: Text("Try “Which lights are on?” or “Dim the bedroom lamp to 30%.”")
@@ -100,6 +98,25 @@ struct ChatView: View {
     }
     .padding(.horizontal)
     .padding(.bottom, 8)
+  }
+}
+
+private struct FailureView: View {
+  let message: String
+  var retry: (() -> Void)?
+
+  var body: some View {
+    HStack {
+      Label(message, systemImage: "exclamationmark.triangle.fill")
+        .foregroundStyle(.red)
+      Spacer()
+      if let retry {
+        Button("Try Again", action: retry)
+      }
+    }
+    .font(.subheadline)
+    .padding()
+    .background(.red.opacity(0.1), in: .rect(cornerRadius: 12))
   }
 }
 
