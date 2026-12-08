@@ -78,7 +78,8 @@ final class ChatModel {
   /// Changes when the view should attach again: after a send, or to retry.
   private(set) var attachment = 0
 
-  /// Called when a run finishes, so the conversation list can refresh.
+  /// Called when the conversation settles with no run going, so the
+  /// conversation list can refresh.
   @ObservationIgnored var onRunFinished: () async -> Void = {}
   @ObservationIgnored private var attached: Task<Void, Never>?
 
@@ -146,7 +147,6 @@ final class ChatModel {
   /// Reloads the session and streams its run until it ends. A stream that
   /// drops early, as when the network changes, reloads and reattaches.
   private func follow() async {
-    var ended = false
     var failures = 0
     while !Task.isCancelled {
       do {
@@ -156,7 +156,6 @@ final class ChatModel {
         guard session.running else { break }
         if try await stream() {
           // Reload once more for the final transcript and title.
-          ended = true
           failures = 0
           continue
         }
@@ -179,7 +178,8 @@ final class ChatModel {
         try await Task.sleep(for: .seconds(min(1 << failures, 30)))
       } catch { return }
     }
-    if ended { await onRunFinished() }
+    // The list may not know yet that a run ended, or the title it got.
+    if !Task.isCancelled { await onRunFinished() }
   }
 
   private func show(_ session: AgentSession) {
