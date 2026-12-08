@@ -17,9 +17,12 @@ lockfile_mode = "merge"
 auto = true
 
 [tasks.check]
+# vp-check type-checks against the generated web/src/gen/api.d.ts.
+depends = ["api-gen"]
 run = "hk check --all"
 
 [tasks.fix]
+depends = ["api-gen"]
 run = "hk fix --all"
 
 [tasks.test]
