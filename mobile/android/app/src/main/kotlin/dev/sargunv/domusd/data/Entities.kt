@@ -4,11 +4,8 @@ import dev.sargunv.domusd.api.models.EntityView
 import dev.sargunv.domusd.api.models.Lease
 import dev.sargunv.domusd.api.models.LeasePriority
 import dev.sargunv.domusd.api.models.ObservedTrait
-import dev.sargunv.domusd.api.models.TemperatureUnit
 import dev.sargunv.domusd.api.models.TraitKind
 import dev.sargunv.domusd.api.models.ValueQuality
-import java.text.NumberFormat
-import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -65,47 +62,6 @@ fun EntityView.kelvin(): Double? =
   inFlight(TraitKind.COLOR_TEMP)?.desired.number("kelvin")
     ?: observed(TraitKind.COLOR_TEMP)?.value.number("kelvin")
 
-/** A one-line summary of what the entity reports, e.g. "On · 60%" or "21.5 °C · 812 ppm CO₂". */
-fun EntityView.summary(unit: TemperatureUnit): String? {
-  if (isUnavailable) return "Unavailable"
-  val parts = buildList {
-    if (has(TraitKind.SWITCHABLE)) add(if (power().isOn) "On" else "Off")
-    if (has(TraitKind.DIMMABLE) && power().isOn) brightness()?.let { add("${it.roundToInt()}%") }
-    observed(TraitKind.CONTACT_SENSOR)?.value.bool("open")?.let {
-      add(if (it) "Open" else "Closed")
-    }
-    observed(TraitKind.BINARY_SENSOR)?.value.bool("active")?.let {
-      add(if (it) "Active" else "Clear")
-    }
-    observed(TraitKind.CLIMATE)?.value?.let { climate ->
-      climate.text("mode")?.let { add(it.replaceFirstChar(Char::uppercase)) }
-      climate.number("current_temp_c")?.let { add(formatTemperature(it, unit)) }
-    }
-    observed(TraitKind.MEDIA_PLAYER)?.value?.let { media ->
-      media.text("state")?.let { add(it.replaceFirstChar(Char::uppercase)) }
-      media.text("title")?.let(::add)
-    }
-    observed(TraitKind.AIR_QUALITY)?.value?.let { air ->
-      air.number("temp_c")?.let { add(formatTemperature(it, unit)) }
-      air.number("co2_ppm")?.let { add("${format(it, 0)} ppm CO₂") }
-      air.number("humidity_pct")?.let { add("${format(it, 0)}% RH") }
-    }
-    observed(TraitKind.SENSOR)?.value?.let { sensor ->
-      sensor.number("value")?.let { reading ->
-        val sensorUnit = sensor.text("unit").orEmpty().trim()
-        add(
-          if (sensorUnit in CELSIUS_UNITS) formatTemperature(reading, unit)
-          else "${format(reading, 1)} $sensorUnit".trim(),
-        )
-      }
-    }
-    observed(TraitKind.ENERGY_METER)?.value.number("power_w")?.let { add("${format(it, 0)} W") }
-    observed(TraitKind.NUMBER)?.value.number("value")?.let { add(format(it, 2)) }
-    observed(TraitKind.SELECT)?.value.text("value")?.let(::add)
-  }
-  return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
-}
-
 private val LeasePriority.rank: Int
   get() =
     when (this) {
@@ -115,22 +71,13 @@ private val LeasePriority.rank: Int
       LeasePriority.UNRECOGNIZED -> -1
     }
 
-private val CELSIUS_UNITS = setOf("°C", "C", "℃", "celsius")
-
-private fun formatTemperature(celsius: Double, unit: TemperatureUnit): String =
-  if (unit == TemperatureUnit.F) "${format(celsius * 9 / 5 + 32, 1)} °F"
-  else "${format(celsius, 1)} °C"
-
-private fun format(value: Double, maxDigits: Int): String =
-  NumberFormat.getNumberInstance().apply { maximumFractionDigits = maxDigits }.format(value)
-
 private fun Map<String, JsonElement>?.primitive(key: String): JsonPrimitive? =
   this?.get(key) as? JsonPrimitive
 
-private fun Map<String, JsonElement>?.bool(key: String): Boolean? = primitive(key)?.booleanOrNull
+internal fun Map<String, JsonElement>?.bool(key: String): Boolean? = primitive(key)?.booleanOrNull
 
-private fun Map<String, JsonElement>?.number(key: String): Double? =
+internal fun Map<String, JsonElement>?.number(key: String): Double? =
   primitive(key)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() }
 
-private fun Map<String, JsonElement>?.text(key: String): String? =
+internal fun Map<String, JsonElement>?.text(key: String): String? =
   primitive(key)?.takeIf { it.isString }?.content

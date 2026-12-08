@@ -42,6 +42,22 @@
   <string name="brightness">Brightness</string>
   <string name="color_temperature">Color temperature</string>
   <string name="resume_auto">Resume auto</string>
+  <string name="power_of">%1$s power</string>
+  <string name="change_failed">Couldn\'t change %1$s: %2$s</string>
+  <string name="summary_unavailable">Unavailable</string>
+  <string name="summary_on">On</string>
+  <string name="summary_off">Off</string>
+  <string name="summary_open">Open</string>
+  <string name="summary_closed">Closed</string>
+  <string name="summary_active">Active</string>
+  <string name="summary_clear">Clear</string>
+  <string name="percent">%1$d%%</string>
+  <string name="kelvin">%1$d K</string>
+  <string name="celsius">%1$s °C</string>
+  <string name="fahrenheit">%1$s °F</string>
+  <string name="co2_ppm">%1$s ppm CO₂</string>
+  <string name="humidity">%1$s%% RH</string>
+  <string name="watts">%1$s W</string>
 
   <!-- Steward -->
   <string name="steward_sessions_empty">No conversations yet</string>

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,8 +44,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,7 +59,7 @@ import dev.sargunv.domusd.api.models.TraitKind
 import dev.sargunv.domusd.data.has
 import dev.sargunv.domusd.data.isUnavailable
 import dev.sargunv.domusd.data.power
-import dev.sargunv.domusd.data.summary
+import dev.sargunv.domusd.ui.asString
 
 @Composable
 fun HomeScreen(viewModel: HomeViewModel) {
@@ -62,8 +68,9 @@ fun HomeScreen(viewModel: HomeViewModel) {
   val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
   var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
 
-  LaunchedEffect(state.message) {
-    val message = state.message ?: return@LaunchedEffect
+  val message = state.message?.asString()
+  LaunchedEffect(message) {
+    if (message == null) return@LaunchedEffect
     snackbarHostState.showSnackbar(message)
     viewModel.messageShown()
   }
@@ -93,7 +100,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
       state.error != null ->
         EmptyState(
           icon = R.drawable.ic_cloud_off,
-          title = state.error.orEmpty(),
+          title = state.error?.asString().orEmpty(),
           modifier = Modifier.padding(padding),
           action = {
             Button(onClick = viewModel::refresh) { Text(stringResource(R.string.retry)) }
@@ -103,19 +110,28 @@ fun HomeScreen(viewModel: HomeViewModel) {
         PullToRefreshBox(
           isRefreshing = state.refreshing,
           onRefresh = viewModel::refresh,
-          modifier = Modifier.fillMaxSize().padding(padding),
+          modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
         ) {
           if (state.rooms.isEmpty()) {
             EmptyState(
               icon = R.drawable.ic_lightbulb,
               title = stringResource(R.string.home_empty),
               body = stringResource(R.string.home_empty_body),
+              modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
             )
           } else {
+            val layoutDirection = LocalLayoutDirection.current
             RoomList(
               state = state,
               onPowerChange = viewModel::setPower,
               onOpen = { selectedId = it.id },
+              // The list scrolls behind the system bars, ending clear of them.
+              contentPadding =
+                PaddingValues(
+                  start = padding.calculateStartPadding(layoutDirection) + 16.dp,
+                  end = padding.calculateEndPadding(layoutDirection) + 16.dp,
+                  bottom = padding.calculateBottomPadding() + 16.dp,
+                ),
             )
           }
         }
@@ -129,6 +145,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
       entity = selected,
       unit = state.temperatureUnit,
       pendingPower = state.pendingPower[selected.id],
+      writing = selected.id in state.writing,
       onDismiss = { selectedId = null },
       onPowerChange = { viewModel.setPower(selected, it) },
       onBrightnessChange = { viewModel.setBrightness(selected, it) },
@@ -143,10 +160,11 @@ private fun RoomList(
   state: HomeUiState,
   onPowerChange: (EntityView, Boolean) -> Unit,
   onOpen: (EntityView) -> Unit,
+  contentPadding: PaddingValues,
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+    contentPadding = contentPadding,
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     if (!state.live) {
@@ -178,12 +196,13 @@ private fun RoomList(
           modifier =
             Modifier.widthIn(max = 720.dp)
               .fillMaxWidth()
-              .padding(start = 16.dp, top = 20.dp, bottom = 8.dp),
+              .padding(start = 16.dp, top = 20.dp, bottom = 8.dp)
+              .semantics { heading() },
         )
       }
       itemsIndexed(
         room.entities,
-        key = { _, entity -> entity.id },
+        key = { _, entity -> "entity:${entity.id}" },
         contentType = { _, _ -> "entity" },
       ) { index, entity ->
         EntityRow(
@@ -194,7 +213,10 @@ private fun RoomList(
           count = room.entities.size,
           onPowerChange = { onPowerChange(entity, it) },
           onClick = { onOpen(entity) },
-          modifier = Modifier.widthIn(max = 720.dp).padding(bottom = 2.dp).animateItem(),
+          modifier =
+            Modifier.widthIn(max = 720.dp)
+              .padding(bottom = ListItemDefaults.SegmentedGap)
+              .animateItem(),
         )
       }
     }
@@ -222,10 +244,12 @@ private fun EntityRow(
     trailingContent =
       if (switchable) {
         {
+          val label = stringResource(R.string.power_of, entity.name)
           Switch(
             checked = isOn,
             onCheckedChange = onPowerChange,
             enabled = !entity.isUnavailable,
+            modifier = Modifier.semantics { contentDescription = label },
           )
         }
       } else null,
