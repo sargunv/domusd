@@ -157,12 +157,22 @@ pub fn spawn_webos_drivers(
         handles.push(tokio::spawn(async move {
             let driver_name = format!("webos:{}", target.id);
             let mut prefer_wss = true;
+            let mut signed_manifest = true;
 
             loop {
                 match connect_ssap(&target.host, &tls, prefer_wss).await {
                     Ok((ws, used_wss)) => {
                         prefer_wss = used_wss;
-                        run_session(ws, &target, &driver_name, &tx, &mut cmd_rx, &connected).await;
+                        run_session(
+                            ws,
+                            &target,
+                            &driver_name,
+                            &tx,
+                            &mut cmd_rx,
+                            &connected,
+                            &mut signed_manifest,
+                        )
+                        .await;
                         connected.store(false, Ordering::Relaxed);
                     }
                     Err(err) => {
@@ -194,6 +204,10 @@ pub fn spawn_webos_drivers(
 }
 
 /// Runs one registered SSAP session until the socket closes or errors.
+///
+/// `signed_manifest` persists across sessions: registration starts with the
+/// manifest that last worked and switches to the other one once on rejection.
+#[allow(clippy::too_many_arguments)]
 async fn run_session(
     mut ws: SsapStream,
     target: &WebOsDeviceTarget,
@@ -201,8 +215,10 @@ async fn run_session(
     tx: &mpsc::Sender<DriverEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<WebOsCommand>,
     connected: &AtomicBool,
+    signed_manifest: &mut bool,
 ) {
-    let reg = build_register_payload(target.client_key.as_deref());
+    let mut retried_registration = false;
+    let reg = build_register_payload(target.client_key.as_deref(), *signed_manifest);
     if ws
         .send(Message::Text(reg.to_string().into()))
         .await
@@ -283,6 +299,18 @@ async fn run_session(
                             .get("error")
                             .and_then(Value::as_str)
                             .unwrap_or("SSAP error");
+                        // Newer firmware rejects the signed manifest ("blacklisted
+                        // certificate"); older firmware needs it. Try the other one once.
+                        *signed_manifest = !*signed_manifest;
+                        if !retried_registration {
+                            retried_registration = true;
+                            debug!(target_id = %target.id, error = err_msg, signed = *signed_manifest, "webOS registration rejected, retrying with the other manifest");
+                            let reg = build_register_payload(target.client_key.as_deref(), *signed_manifest);
+                            if ws.send(Message::Text(reg.to_string().into())).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         send_health(tx, driver_name, DriverStatus::Degraded, err_msg).await;
                     }
                     Some("error") => {
@@ -513,8 +541,9 @@ pub async fn send_wake_on_lan(mac: &str) -> anyhow::Result<()> {
 }
 
 /// Signature of LG's "LG Remote App" manifest below. Every common webOS client
-/// (`aiowebostv`, `lgtv2`, `PyWebOSTV`) registers with this manifest; newer
-/// firmware rejects unsigned manifests or limits them to a few permissions.
+/// (`aiowebostv`, `lgtv2`, `PyWebOSTV`) registers with this manifest. Older
+/// firmware requires it; newer firmware rejects it as a blacklisted
+/// certificate and accepts the same manifest unsigned.
 const LG_REMOTE_APP_SIGNATURE: &str = concat!(
     "eyJhbGdvcml0aG0iOiJSU0EtU0hBMjU2Iiwia2V5SWQiOiJ0ZXN0LXNpZ25pbm",
     "ctY2VydCIsInNpZ25hdHVyZVZlcnNpb24iOjF9.hrVRgjCwXVvE2OOSpDZ58hR",
@@ -526,7 +555,9 @@ const LG_REMOTE_APP_SIGNATURE: &str = concat!(
     "oa7NQnAtw==",
 );
 
-pub fn build_register_payload(client_key: Option<&str>) -> Value {
+/// Builds the SSAP `register` message. Without `signed`, sends the manifest
+/// unsigned with its signed permissions merged in, as `aiowebostv` does.
+pub fn build_register_payload(client_key: Option<&str>, signed: bool) -> Value {
     let mut payload = json!({
         "forcePairing": false,
         "pairingType": "PROMPT",
@@ -597,6 +628,24 @@ pub fn build_register_payload(client_key: Option<&str>) -> Value {
             }
         }
     });
+    if !signed && let Some(manifest) = payload["manifest"].as_object_mut() {
+        manifest.remove("signatures");
+        let mut permissions: Vec<Value> = manifest
+            .remove("signed")
+            .and_then(|signed| signed.get("permissions").cloned())
+            .and_then(|p| p.as_array().cloned())
+            .unwrap_or_default();
+        if let Some(Value::Array(base)) = manifest.get("permissions") {
+            permissions.extend(base.iter().cloned());
+        }
+        let mut permissions: Vec<String> = permissions
+            .into_iter()
+            .filter_map(|p| p.as_str().map(ToString::to_string))
+            .collect();
+        permissions.sort();
+        permissions.dedup();
+        manifest.insert("permissions".to_string(), json!(permissions));
+    }
     if let Some(key) = client_key
         && let Some(obj) = payload.as_object_mut()
     {
@@ -639,7 +688,7 @@ mod tests {
 
     #[test]
     fn register_payload_uses_signed_manifest_and_client_key() {
-        let reg = build_register_payload(Some("abc"));
+        let reg = build_register_payload(Some("abc"), true);
         assert_eq!(reg["id"], REGISTER_ID);
         assert_eq!(reg["payload"]["client-key"], "abc");
         let manifest = &reg["payload"]["manifest"];
@@ -655,10 +704,34 @@ mod tests {
                 .contains(&json!("READ_POWER_STATE"))
         );
         assert!(
-            build_register_payload(None)["payload"]
+            build_register_payload(None, true)["payload"]
                 .get("client-key")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn unsigned_register_payload_merges_signed_permissions() {
+        let reg = build_register_payload(Some("abc"), false);
+        assert_eq!(reg["payload"]["client-key"], "abc");
+        let manifest = &reg["payload"]["manifest"];
+        assert!(manifest.get("signatures").is_none());
+        assert!(manifest.get("signed").is_none());
+        let permissions: Vec<&str> = manifest["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        // From the base list, from the signed list, and in both (deduplicated).
+        for p in [
+            "READ_POWER_STATE",
+            "READ_LGE_TV_INPUT_EVENTS",
+            "CONTROL_POWER",
+        ] {
+            assert_eq!(permissions.iter().filter(|x| **x == p).count(), 1, "{p}");
+        }
+        assert!(permissions.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
